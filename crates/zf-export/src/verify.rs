@@ -1,0 +1,421 @@
+//! Output verification (S3): container and codec checks via ffprobe, metadata checks via the
+//! box walker.
+
+use crate::boxes::{BoxInfo, walk_boxes};
+use crate::encode::{Profile, find_tool, install_hint};
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use zf_core::{Issue, Outcome, Reported};
+
+/// What a finished file must look like.
+#[derive(Debug, Clone)]
+pub struct Expect {
+    pub profile: Profile,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frames: u32,
+}
+
+impl Expect {
+    /// `frames_at_60fps` is the scene frame count at 60 fps; draft keeps every second frame.
+    pub fn for_profile(profile: Profile, frames_at_60fps: u32) -> Self {
+        let (width, height) = profile.size();
+        let frames = match profile {
+            Profile::Draft => frames_at_60fps.div_ceil(2),
+            _ => frames_at_60fps,
+        };
+        Self {
+            profile,
+            width,
+            height,
+            fps: profile.fps(),
+            frames,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Check {
+    pub id: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct VerifyReport {
+    pub file: PathBuf,
+    pub passed: bool,
+    pub summary: String,
+    pub checks: Vec<Check>,
+}
+
+impl VerifyReport {
+    /// One error issue (`verify.<check_id>`) per failed check.
+    pub fn issues(&self) -> Vec<Issue> {
+        self.checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| {
+                Issue::new(
+                    format!("verify.{}", c.id),
+                    "",
+                    format!("{}: {}", c.id, c.detail),
+                    hint_for(&c.id),
+                )
+            })
+            .collect()
+    }
+}
+
+fn hint_for(id: &str) -> &'static str {
+    match id {
+        "denylist" | "metadata_boxes" | "mdat_sei" => {
+            "re-export with `zapframe render`; the scrub flags remove encoder tags and the x264 SEI"
+        }
+        "faststart" => {
+            "re-export with `zapframe render`; it muxes with +faststart so moov precedes mdat"
+        }
+        "color_tags" => "re-export with `zapframe render`; it tags BT.709 limited range",
+        "frames" | "fps" | "size" => {
+            "verify with the same --profile used to render, and check the scene fps and duration"
+        }
+        "codec" | "profile" | "pix_fmt" => "re-export with `zapframe render` (H.264 High, yuv420p)",
+        _ => "re-export with `zapframe render` and verify again",
+    }
+}
+
+const DENYLIST: &[&str] = &[
+    "lavf",
+    "lavc",
+    "x264",
+    "ffmpeg",
+    "openai",
+    "anthropic",
+    "claude",
+    "midjourney",
+    "stable diffusion",
+    "generated",
+    "generator",
+    "prompt",
+    "c2pa",
+    "jumbf",
+    "trainedalgorithmicmedia",
+    "digitalsourcetype",
+    "hyperframes",
+    "zapframe",
+];
+
+fn push(checks: &mut Vec<Check>, id: &str, ok: bool, detail: impl Into<String>) {
+    checks.push(Check {
+        id: id.to_string(),
+        ok,
+        detail: detail.into(),
+    });
+}
+
+fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Whole-word, case-insensitive `ai` (input already lowercased).
+fn has_word_ai(hay: &[u8]) -> bool {
+    hay.windows(2).enumerate().any(|(i, w)| {
+        w == b"ai"
+            && (i == 0 || !hay[i - 1].is_ascii_alphanumeric())
+            && hay.get(i + 2).is_none_or(|b| !b.is_ascii_alphanumeric())
+    })
+}
+
+/// True when the bytes hold a run of at least 4 printable ASCII characters with a letter.
+fn has_text(bytes: &[u8]) -> bool {
+    let mut run = 0usize;
+    let mut letter = false;
+    for &b in bytes {
+        if (0x20..=0x7e).contains(&b) {
+            run += 1;
+            letter |= b.is_ascii_alphabetic();
+            if run >= 4 && letter {
+                return true;
+            }
+        } else {
+            run = 0;
+            letter = false;
+        }
+    }
+    false
+}
+
+fn ffprobe_missing() -> Issue {
+    Issue::new(
+        "export.ffprobe_missing",
+        "",
+        "ffprobe was not found on PATH (or $ZAPFRAME_FFPROBE does not point to a file)",
+        format!("ffprobe ships with ffmpeg: {}", install_hint()),
+    )
+}
+
+fn parse_rate(v: &str) -> Option<f64> {
+    match v.split_once('/') {
+        Some((n, d)) => {
+            let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
+            (d != 0.0).then_some(n / d)
+        }
+        None => v.parse().ok(),
+    }
+}
+
+/// Run every S3 check. `Err` only when the tooling itself cannot run; failed checks are
+/// reported in the returned `VerifyReport`.
+pub fn run_checks(path: &Path, expect: &Expect) -> Result<VerifyReport, Vec<Issue>> {
+    let probe = find_tool("ZAPFRAME_FFPROBE", "ffprobe")
+        .or_else(|| {
+            // Next to an explicitly chosen ffmpeg.
+            let ff = std::env::var_os("ZAPFRAME_FFMPEG")?;
+            let p = Path::new(&ff).with_file_name(if cfg!(windows) {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            });
+            p.is_file().then_some(p)
+        })
+        .ok_or_else(|| vec![ffprobe_missing()])?;
+    let data = std::fs::read(path).map_err(|e| {
+        vec![Issue::new(
+            "verify.unreadable",
+            "",
+            format!("cannot read {}: {e}", path.display()),
+            "pass the path of an exported MP4",
+        )]
+    })?;
+    let out = Command::new(&probe)
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,profile,pix_fmt,width,height,avg_frame_rate,color_space,color_primaries,color_transfer,nb_read_frames",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|e| {
+            vec![Issue::new(
+                "verify.ffprobe",
+                "",
+                format!("cannot run {}: {e}", probe.display()),
+                install_hint(),
+            )]
+        })?;
+    let stream = if out.status.success() {
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .ok()
+            .and_then(|v| v["streams"].get(0).cloned())
+    } else {
+        None
+    };
+    let Some(stream) = stream else {
+        return Err(vec![Issue::new(
+            "verify.ffprobe",
+            "",
+            format!(
+                "ffprobe could not read a video stream: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            "the file is not a valid MP4; re-export with `zapframe render`",
+        )]);
+    };
+    let text = |k: &str| stream[k].as_str().unwrap_or("").to_string();
+    let mut checks = Vec::new();
+
+    let codec = text("codec_name");
+    push(
+        &mut checks,
+        "codec",
+        codec == "h264",
+        format!("codec_name={codec}, expected h264"),
+    );
+    let profile = text("profile");
+    push(
+        &mut checks,
+        "profile",
+        profile == "High",
+        format!("profile={profile}, expected High"),
+    );
+    let pix = text("pix_fmt");
+    push(
+        &mut checks,
+        "pix_fmt",
+        pix == "yuv420p",
+        format!("pix_fmt={pix}, expected yuv420p"),
+    );
+    let (w, h) = (
+        stream["width"].as_u64().unwrap_or(0),
+        stream["height"].as_u64().unwrap_or(0),
+    );
+    push(
+        &mut checks,
+        "size",
+        w == expect.width as u64 && h == expect.height as u64,
+        format!("{w}x{h}, expected {}x{}", expect.width, expect.height),
+    );
+    let rate = text("avg_frame_rate");
+    let fps = parse_rate(&rate).unwrap_or(0.0);
+    push(
+        &mut checks,
+        "fps",
+        (fps - expect.fps as f64).abs() < 0.01,
+        format!("avg_frame_rate={rate}, expected {}", expect.fps),
+    );
+    let frames: u64 = text("nb_read_frames").parse().unwrap_or(0);
+    push(
+        &mut checks,
+        "frames",
+        frames == expect.frames as u64,
+        format!("{frames} frames, expected {}", expect.frames),
+    );
+    let (cs, cp, ct) = (
+        text("color_space"),
+        text("color_primaries"),
+        text("color_transfer"),
+    );
+    push(
+        &mut checks,
+        "color_tags",
+        cs == "bt709" && cp == "bt709" && ct == "bt709",
+        format!("colorspace={cs}, primaries={cp}, transfer={ct}, expected bt709 for all"),
+    );
+
+    match walk_boxes(&data) {
+        Err(e) => {
+            for id in ["faststart", "metadata_boxes", "denylist", "mdat_sei"] {
+                push(&mut checks, id, false, format!("box tree unreadable: {e}"));
+            }
+        }
+        Ok(boxes) => {
+            let top: Vec<&BoxInfo> = boxes.iter().filter(|b| b.depth == 0).collect();
+            let pos = |k: &[u8; 4]| top.iter().position(|b| b.kind == *k);
+            let (moov, mdat) = (pos(b"moov"), pos(b"mdat"));
+            push(
+                &mut checks,
+                "faststart",
+                matches!((moov, mdat), (Some(a), Some(b)) if a < b),
+                format!(
+                    "top-level order: {}",
+                    top.iter().map(|b| b.name()).collect::<Vec<_>>().join(", ")
+                ),
+            );
+
+            let mut flagged = Vec::new();
+            for b in &boxes {
+                let k = b.name();
+                let carries = match k.as_str() {
+                    // The `hdlr` of an empty `meta` (`mdir`/`appl`) is ffmpeg scaffolding, not a tag.
+                    "udta" | "meta" | "ilst" => boxes.iter().any(|c| {
+                        !c.container
+                            && c.kind != *b"hdlr"
+                            && c.start >= b.payload_start
+                            && c.end <= b.end
+                            && has_text(&data[c.payload_start..c.end])
+                    }),
+                    "XMP_" | "uuid" | "jumb" | "c2pa" => has_text(&data[b.payload_start..b.end]),
+                    _ => false,
+                };
+                if carries {
+                    flagged.push(b.path.clone());
+                }
+            }
+            push(
+                &mut checks,
+                "metadata_boxes",
+                flagged.is_empty(),
+                if flagged.is_empty() {
+                    "no udta/meta/XMP_/uuid/jumb/c2pa box carries text".to_string()
+                } else {
+                    format!("boxes carry text: {}", flagged.join(", "))
+                },
+            );
+
+            let mut meta_bytes = Vec::new();
+            for b in &top {
+                if b.kind != *b"mdat" {
+                    meta_bytes.extend_from_slice(&data[b.start..b.end]);
+                }
+            }
+            meta_bytes.make_ascii_lowercase();
+            let mut hits: Vec<&str> = DENYLIST
+                .iter()
+                .copied()
+                .filter(|t| find_sub(&meta_bytes, t.as_bytes()).is_some())
+                .collect();
+            if has_word_ai(&meta_bytes) {
+                hits.push("ai");
+            }
+            push(
+                &mut checks,
+                "denylist",
+                hits.is_empty(),
+                if hits.is_empty() {
+                    "no denylisted string outside mdat".to_string()
+                } else {
+                    format!("denylisted strings outside mdat: {}", hits.join(", "))
+                },
+            );
+
+            let sei = top
+                .iter()
+                .filter(|b| b.kind == *b"mdat")
+                .any(|b| find_sub(&data[b.payload_start..b.end], b"x264 - core").is_some());
+            push(
+                &mut checks,
+                "mdat_sei",
+                !sei,
+                if sei {
+                    "mdat contains the x264 SEI signature `x264 - core`".to_string()
+                } else {
+                    "mdat has no x264 SEI signature".to_string()
+                },
+            );
+        }
+    }
+
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| c.id.as_str())
+        .collect();
+    let summary = if failed.is_empty() {
+        format!("all {} checks passed", checks.len())
+    } else {
+        format!(
+            "{} of {} checks failed: {}",
+            failed.len(),
+            checks.len(),
+            failed.join(", ")
+        )
+    };
+    Ok(VerifyReport {
+        file: path.to_path_buf(),
+        passed: failed.is_empty(),
+        summary,
+        checks,
+    })
+}
+
+/// Verify a finished MP4. Any failed check is an error issue `verify.<check_id>`.
+pub fn verify(path: &Path, expect: &Expect) -> Outcome<VerifyReport> {
+    let report = run_checks(path, expect)?;
+    if report.passed {
+        Ok(Reported::clean(report))
+    } else {
+        Err(report.issues())
+    }
+}

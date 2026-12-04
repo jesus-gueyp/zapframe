@@ -19,7 +19,14 @@ zf-core.workspace = true
 zf-scene.workspace = true
 zf-project.workspace = true
 zf-doctor.workspace = true
+zf-render.workspace = true
+zf-export.workspace = true
+zf-hyperframes.workspace = true
+blake3 = "1"
 
 [[bin]]
 name = "zapframe"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,22 @@
+[package]
+name = "zf-render"
+description = "GPU (wgpu) pixel-art renderer for zapframe scenes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+zf-core.workspace = true
+zf-scene.workspace = true
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "vulkan", "dx12", "gles", "wgsl"] }
+pollster = "1"
+bytemuck = "1"
+
+[dev-dependencies]
+sha2 = "0.10"

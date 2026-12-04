@@ -543,6 +543,16 @@ fn exe(env: &Env, name: &str) -> String {
     }
 }
 
+/// The HyperFrames binary that `doctor` accepts (same lookup order), or `None` when it is
+/// missing or unusable. A version other than the pinned one is still returned (doctor warns).
+pub fn find_hyperframes() -> Option<PathBuf> {
+    let c = check_hyperframes(&SystemRunner, &Env::from_system());
+    match c.status {
+        Status::Ok | Status::Warn => c.path.map(PathBuf::from),
+        _ => None,
+    }
+}
+
 fn check_hyperframes(r: &dyn Runner, env: &Env) -> Check {
     let pinned = HYPERFRAMES_VERSION.to_string();
     let hint = install_hint(&env.os, "hyperframes", &env.data_dir);

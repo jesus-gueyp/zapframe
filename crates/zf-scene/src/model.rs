@@ -26,6 +26,9 @@ pub struct Scene {
     /// Pixel-art sprites that `sprite_instance` layers refer to by id.
     #[serde(default)]
     pub sprites: Vec<Sprite>,
+    /// Text overlays drawn by HyperFrames above the pixel art (1080x1920 output coordinates).
+    #[serde(default)]
+    pub overlays: Vec<Overlay>,
 }
 
 /// Internal render size, upscale factor and timing. Output is always 1080x1920.
@@ -509,4 +512,57 @@ pub struct Sprite {
     /// Whether the sprite blocks shadow-casting lights. Defaults to false.
     #[serde(default)]
     pub occludes_light: bool,
+}
+
+/// One overlay, composited over the finished pixel art. The `type` field selects the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Overlay {
+    /// Wrapped, centred text in the bundled pixel font.
+    Text(TextOverlay),
+}
+
+impl Overlay {
+    /// The overlay's unique id.
+    pub fn id(&self) -> &str {
+        match self {
+            Overlay::Text(o) => &o.id,
+        }
+    }
+}
+
+/// `text` overlay. Coordinates are in the 1080x1920 output, not the internal canvas. The text wraps
+/// inside an 840 px column (120 px side margins).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextOverlay {
+    /// Unique id across layers and overlays.
+    pub id: String,
+    /// Text to show; must not be empty.
+    pub text: String,
+    /// Output y of the text block's centre, 0 to 1920.
+    pub y_px: f64,
+    /// Font size in output pixels, 24 to 120.
+    pub size_px: u32,
+    /// Text colour as `#rrggbb`. Overlays sit above the pixel art, so any hex value is allowed: it
+    /// does NOT have to be in the palette.
+    pub color: String,
+    /// Opacity from 0 to 1. Defaults to 1.
+    #[serde(default = "default_opacity")]
+    pub opacity: f64,
+    /// Soft drop shadow behind the text. Defaults to true.
+    #[serde(default = "default_shadow")]
+    pub shadow: bool,
+    /// Time the text starts fading in (seconds).
+    pub start_s: f64,
+    /// Time the text has finished fading out (seconds); `start_s < end_s <= duration_s`.
+    pub end_s: f64,
+}
+
+fn default_opacity() -> f64 {
+    1.0
+}
+
+fn default_shadow() -> bool {
+    true
 }
