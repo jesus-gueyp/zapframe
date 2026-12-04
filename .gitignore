@@ -4,3 +4,6 @@ node_modules/
 *.mp4
 *.wav
 .DS_Store
+bakeoff/out/
+bakeoff/**/node_modules/
+bakeoff/**/target/

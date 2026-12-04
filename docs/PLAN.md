@@ -21,7 +21,7 @@ Status: plan, not started. Decisions are recorded in `docs/adr/`.
 | D8 | Metadata | Output files carry **no AI-related metadata**. Encoder tags and SEI are stripped too, and a verifier proves it. | 0006 |
 | D9 | Hardware floor | Integrated GPUs and Intel Macs are supported (slower renders are acceptable). | — |
 | D10 | Art styles | Pixel art only in v1. Other styles (ASCII first) come after M8; no plug-in boundary is built before then. | — |
-| D11 | Repo visibility | The GitHub repo starts **private**, with the plan and ADRs included. It becomes public (D7) only when the user says so. | — |
+| D11 | Repo visibility | The GitHub repo is **public** with the plan and ADRs included (user, 2026-12-04: "hazlo publico"). | — |
 
 ## 2. Architecture
 
