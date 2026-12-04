@@ -62,11 +62,11 @@ Branch: m0/foundation (based on bakeoff/render). Delivery: single-pr. Test runne
 
 ## Tasks
 - T1 S2 workspace skeleton, zf-core envelope, CLI wiring (`doctor`, `schema`, `validate`, `init`) and crate stubs: inline, done.
-- T2 S6 CI workflow: inline.
-- T3 S3 zf-scene: delegated (writer trigger: parallel unit with T4 and T5, disjoint surface `crates/zf-scene`, `examples/scenes`).
-- T4 S4 zf-project: delegated (parallel, `crates/zf-project`).
-- T5 S5 zf-doctor: delegated (parallel, `crates/zf-doctor`).
-- T6 S1 seam check (full suite, run the CLI, CI on GitHub), commit and push: inline.
+- T2 S6 CI workflow: inline, done.
+- T3 S3 zf-scene: done, delegated (writer trigger: parallel unit with T4 and T5, disjoint surface `crates/zf-scene`, `examples/scenes`).
+- T4 S4 zf-project: done, delegated (parallel, `crates/zf-project`).
+- T5 S5 zf-doctor: done, delegated (parallel, `crates/zf-doctor`).
+- T6 S1 seam check, commit and push: inline, done (CI run 47438102800 green on 3 OS).
 
 ## Log
 - L1 2026-12-04 User: "arranca" (start M0 after choosing the wgpu engine).
@@ -76,3 +76,4 @@ Branch: m0/foundation (based on bakeoff/render). Delivery: single-pr. Test runne
   - `zf_doctor::{run, DoctorReport::{ok, errors, warnings, human}}`
 - L3 2026-12-04 T2-T5 done. Writers: zf-scene (34 tests; the lantern light colour in the fixture became #ffd27a because #ffbe6e is off-palette), zf-project (9 tests), zf-doctor (15 tests, wgpu 31 adapter probe). Parent added crates/zapframe/tests/cli.rs (5 contract tests: envelope keys, exit codes 0/1/2, all schemas, all doctor check ids) and .github/workflows/ci.yml. Seam check: fmt, clippy -D warnings, 64 tests pass. Doctor on this Mac: everything ok except hyperframes missing from the managed prefix (required, exit 1) and earshot (optional).
 - L4 2026-12-04 Review (balanced) found 1 major and 4 minor issues: the doctor pipe-read timeout, the CI exact-id assertion and python name, the init no-overwrite race, the scene BOM and io path, and a usage error with no JSON envelope. All 5 were fixed by one balanced writer. The parent fixed 2 follow-ups: a temp-name collision between threads in zf-project (a counter was added) and a Windows path-separator assertion in a doctor test (failed CI run 47437535553). 68 tests pass locally.
+- L5 2026-12-04 M0 exit criteria met: CI run 47438102800 succeeded on ubuntu, macos and windows; `zapframe doctor --json` reports all 8 checks.
