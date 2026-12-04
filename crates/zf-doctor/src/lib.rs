@@ -439,8 +439,10 @@ fn install_hint(os: &str, id: &str, data_dir: &Path) -> String {
             "curl -LsSf https://astral.sh/uv/install.sh | sh",
             "winget install astral-sh.uv",
         ),
+        // Install from the Leonxlnx repo: the PyPI name `earshot` belongs to an unrelated
+        // voice-activity-detection package.
         "earshot" => format!(
-            "uv venv {venv}, then install earshot into it with uv pip install --python {venv}",
+            "uv venv --python 3.12 {venv}, then: uv pip install --python {venv} \"earshot @ git+https://github.com/Leonxlnx/earshot@v1.0.0\"",
             venv = q("earshot/.venv")
         ),
         "gpu" => pick(
