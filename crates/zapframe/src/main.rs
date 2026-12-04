@@ -83,8 +83,48 @@ fn emit<T: Serialize>(json: bool, env: &Envelope<T>, human: impl FnOnce(&T) -> S
     }
 }
 
+/// Report a clap parse failure. Help and version print as clap does (exit 0); with `--json` any
+/// other failure becomes an envelope on stdout, otherwise clap's own text goes to stderr. Exit 2.
+fn usage_error(e: &clap::Error) -> ExitCode {
+    use clap::error::ErrorKind;
+    if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        let _ = e.print();
+        return ExitCode::SUCCESS;
+    }
+    if std::env::args_os().any(|a| a == "--json") {
+        let rendered = e.to_string();
+        let message = rendered
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches("error: ")
+            .to_string();
+        let env = Envelope::<serde_json::Value> {
+            ok: false,
+            data: None,
+            errors: vec![Issue::new(
+                "cli.usage",
+                "",
+                message,
+                "run `zapframe --help` for valid commands and flags",
+            )],
+            warnings: Vec::new(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string(&env).expect("envelope serializes")
+        );
+        return ExitCode::from(2);
+    }
+    let _ = e.print();
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return usage_error(&e),
+    };
     match cli.command {
         Command::Doctor => {
             let report = zf_doctor::run();

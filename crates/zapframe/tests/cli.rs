@@ -90,3 +90,14 @@ fn usage_error_exits_2() {
     let (code, _) = zapframe(&["no-such-command"]);
     assert_eq!(code, 2);
 }
+
+#[test]
+fn usage_error_with_json_is_an_envelope_with_exit_2() {
+    let (code, v) = zapframe(&["--json", "no-such-command"]);
+    assert_eq!(code, 2);
+    assert_envelope(&v);
+    assert_eq!(v["ok"], false);
+    assert!(v["data"].is_null());
+    assert_eq!(v["errors"][0]["code"], "cli.usage");
+    assert!(!v["errors"][0]["hint"].as_str().unwrap().is_empty());
+}

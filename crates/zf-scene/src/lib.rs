@@ -48,11 +48,12 @@ pub fn load_and_validate(path: &Path) -> Outcome<SceneSummary> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         vec![Issue::new(
             "scene.io",
-            "",
+            path.display().to_string(),
             format!("cannot read {}: {e}", path.display()),
             "Pass the path of an existing, readable UTF-8 JSON scene file.",
         )]
     })?;
-    let Reported { data: scene, .. } = parse_str(&text)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Reported { data: scene, .. } = parse_str(text)?;
     validate(&scene)
 }

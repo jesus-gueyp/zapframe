@@ -63,6 +63,15 @@ fn fixture_validates_with_correct_summary() {
 fn missing_file_is_scene_io() {
     let e = load_and_validate(&PathBuf::from("/definitely/not/here.json")).unwrap_err();
     assert_eq!(e[0].code, "scene.io");
+    assert_eq!(e[0].path, "/definitely/not/here.json");
+}
+
+#[test]
+fn load_accepts_a_utf8_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("bom.json");
+    std::fs::write(&p, format!("\u{feff}{}", fixture())).unwrap();
+    assert_eq!(load_and_validate(&p).unwrap().data.name, "lake-drop");
 }
 
 #[test]

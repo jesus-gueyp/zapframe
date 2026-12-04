@@ -245,37 +245,49 @@ impl Runner for SystemRunner {
             .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
         let mut out = child.stdout.take().expect("piped stdout");
         let mut err = child.stderr.take().expect("piped stderr");
-        let t_out = std::thread::spawn(move || {
+        // Detached reader threads: the deadline covers the reads too, so a grandchild that
+        // keeps a pipe open cannot block doctor. They are never joined.
+        let (tx_out, rx_out) = mpsc::channel();
+        let (tx_err, rx_err) = mpsc::channel();
+        std::thread::spawn(move || {
             let mut s = String::new();
             let _ = out.read_to_string(&mut s);
-            s
+            let _ = tx_out.send(s);
         });
-        let t_err = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let mut s = String::new();
             let _ = err.read_to_string(&mut s);
-            s
+            let _ = tx_err.send(s);
         });
         let deadline = Instant::now() + PROBE_TIMEOUT;
+        let timed_out = |child: &mut std::process::Child| {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!(
+                "{} timed out after {}s",
+                program.display(),
+                PROBE_TIMEOUT.as_secs()
+            ))
+        };
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st,
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "{} timed out after {}s",
-                        program.display(),
-                        PROBE_TIMEOUT.as_secs()
-                    ));
-                }
+                Ok(None) if Instant::now() >= deadline => return timed_out(&mut child),
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) => return Err(format!("cannot wait for {}: {e}", program.display())),
             }
         };
+        let remaining = |d: Instant| d.saturating_duration_since(Instant::now());
+        let Ok(stdout) = rx_out.recv_timeout(remaining(deadline)) else {
+            return timed_out(&mut child);
+        };
+        let Ok(stderr) = rx_err.recv_timeout(remaining(deadline)) else {
+            return timed_out(&mut child);
+        };
         Ok(CmdOutput {
             success: status.success(),
-            stdout: t_out.join().unwrap_or_default(),
-            stderr: t_err.join().unwrap_or_default(),
+            stdout,
+            stderr,
         })
     }
 
@@ -799,6 +811,20 @@ mod tests {
         r.checks.iter().find(|c| c.id == id).unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn probe_timeout_covers_reads_when_a_grandchild_holds_the_pipe() {
+        // The shell exits at once but its background `sleep` keeps stdout open.
+        let start = Instant::now();
+        let r = SystemRunner.run(Path::new("/bin/sh"), &["-c", "sleep 30 & exit 0"]);
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(r.unwrap_err().contains("timed out"));
+    }
+
     #[test]
     fn parses_real_world_versions() {
         let v = |s: &str| parse_version(s).map(|v| v.text);
@@ -884,7 +910,10 @@ mod tests {
     #[test]
     fn hyperframes_prefers_data_dir_over_path() {
         let mut f = Fake::healthy();
-        let local = PathBuf::from("/data/zapframe/node/node_modules/.bin/hyperframes");
+        // Built with the same joins as the lookup, so separators match on Windows too.
+        let local = PathBuf::from("/data/zapframe")
+            .join("node/node_modules/.bin")
+            .join("hyperframes");
         f.existing.insert(local.clone());
         let r = run_with(&f, &env());
         assert_eq!(

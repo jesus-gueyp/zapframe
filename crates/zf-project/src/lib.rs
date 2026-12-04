@@ -163,28 +163,49 @@ fn absolute(dir: &Path) -> Result<PathBuf, Issue> {
     std::path::absolute(dir).map_err(|e| io_issue(dir, "resolve the absolute path", &e))
 }
 
-/// Write `contents` to `target` by creating a temp file next to it and renaming it into place.
-fn write_atomic(target: &Path, contents: &[u8]) -> std::io::Result<()> {
+/// Publish `contents` at `target` without ever replacing an existing file.
+///
+/// Writes a temp file next to it and hard-links it into place; the link fails with
+/// `AlreadyExists` when another writer won the race. Where hard links are unsupported it falls
+/// back to creating `target` exclusively and writing it directly.
+fn write_new(target: &Path, contents: &[u8]) -> std::io::Result<()> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    // pid + per-process counter + time: unique across threads and processes, so concurrent
+    // writers never share (or delete) each other's temp file.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = target.with_file_name(format!(
-        ".{PROJECT_FILE}.tmp-{}-{nanos}",
+        ".{PROJECT_FILE}.tmp-{}-{seq}-{nanos}",
         std::process::id()
     ));
-    let result = (|| {
+    let written = (|| {
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)?;
         f.write_all(contents)?;
-        f.sync_all()?;
-        fs::rename(&tmp, target)
+        f.sync_all()
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let result = written.and_then(|()| match fs::hard_link(&tmp, target) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?;
+            f.write_all(contents)?;
+            f.sync_all()
+        }
+        other => other,
+    });
+    let _ = fs::remove_file(&tmp);
     result
 }
 
@@ -210,9 +231,15 @@ pub fn init(dir: &Path, name: Option<&str>) -> Outcome<ProjectInfo> {
     let root = absolute(dir).map_err(|i| vec![i])?;
     let file = project_file_of(&root);
 
-    if file.exists() {
+    let existing = |root: PathBuf, file: PathBuf| -> Outcome<ProjectInfo> {
         let project = read_project(&file).map_err(|i| vec![i])?;
-        return Ok(Reported::clean(info(&project, root, file, false)));
+        Ok(Reported::clean(info(&project, root, file, false)))
+    };
+    if file
+        .try_exists()
+        .map_err(|e| vec![io_issue(&file, "check for the project file", &e)])?
+    {
+        return existing(root, file);
     }
 
     let name = match name {
@@ -251,9 +278,12 @@ pub fn init(dir: &Path, name: Option<&str>) -> Outcome<ProjectInfo> {
         .map_err(|e| vec![io_issue(&state_dir, "create the state directory", &e)])?;
     let mut text = serde_json::to_string_pretty(&project).expect("project serializes");
     text.push('\n');
-    write_atomic(&file, text.as_bytes())
-        .map_err(|e| vec![io_issue(&file, "write the project file", &e)])?;
-    Ok(Reported::clean(info(&project, root, file, true)))
+    match write_new(&file, text.as_bytes()) {
+        Ok(()) => Ok(Reported::clean(info(&project, root, file, true))),
+        // Another process created it between the precheck and now: open theirs.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => existing(root, file),
+        Err(e) => Err(vec![io_issue(&file, "write the project file", &e)]),
+    }
 }
 
 /// Read and validate `.zapframe/project.json` in `dir`.
@@ -298,6 +328,27 @@ mod tests {
         assert!(!second.created);
         assert_eq!(second.name, "clip");
         assert_eq!(fs::read(&first.project_file).unwrap(), before);
+    }
+
+    #[test]
+    fn concurrent_inits_create_exactly_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(8);
+        let created: Vec<bool> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        init(tmp.path(), Some("clip")).unwrap().data.created
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(created.iter().filter(|c| **c).count(), 1);
+        assert_eq!(load(tmp.path()).unwrap().data.name, "clip");
+        let leftovers = fs::read_dir(tmp.path().join(STATE_DIR)).unwrap().count();
+        assert_eq!(leftovers, 1, "temp files must be cleaned up");
     }
 
     #[test]
