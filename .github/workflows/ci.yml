@@ -65,11 +65,12 @@ jobs:
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import json; d=json.load(open('doctor.json')); assert {'ok','data','errors','warnings'} <= d.keys(); ids=[c['id'] for c in d['data']['checks']]; need=['node','hyperframes','ffmpeg','ffprobe','python3','uv','earshot','gpu']; assert len(ids)==len(set(ids)), ids; assert sorted(ids)==sorted(need), ids"
       - name: render the M1 skeleton twice (verify + determinism)
+        timeout-minutes: 20
         shell: bash
         run: |
           cargo build --release -p zapframe
           bin=target/release/zapframe
-          $bin render examples/scenes/m1-skeleton.json --out out-a
+          $bin render examples/scenes/m1-skeleton.json --out out-a --keep-work
           $bin render examples/scenes/m1-skeleton.json --out out-b
           $bin verify out-a/m1-skeleton-master.mp4
           PY=$(command -v python3 || command -v python)
