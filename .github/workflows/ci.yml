@@ -23,7 +23,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       # setup-ffmpeg ships x64 builds only (and 7.0.2 on Linux, below zapframe's 7.1 floor),
-      # so: Homebrew on macOS, BtbN 7.1 on Linux (the oldest supported, exercising the scrub on
+      # so: Homebrew on macOS, BtbN 8.1 on Linux (the oldest BtbN release line, exercising the scrub on
       # an older ffmpeg than macOS's), the action on Windows.
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
@@ -33,12 +33,12 @@ jobs:
       - name: ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
-      - name: ffmpeg 7.1 (Linux)
+      - name: ffmpeg 8.1 (Linux)
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/ff.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-linux64-gpl-7.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/ff.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
           tar -xf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-n7.1-latest-linux64-gpl-7.1/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/ffmpeg-n8.1-latest-linux64-gpl-8.1/bin" >> "$GITHUB_PATH"
       - name: software Vulkan adapter (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
