@@ -48,7 +48,7 @@ Branch: m1/walking-skeleton (based on m0/foundation). Delivery: single-pr. Test 
 - S5 CLI.
   - `zapframe render <scene> [--out DIR] [--profile master|social|draft] [--keep-work]` validates the scene, renders, composites the overlay, encodes, scrubs and verifies.
     - It writes `<out>/<name>-<profile>.mp4` and `<out>/<name>-<profile>.report.json`.
-    - The report holds the frame count, the SHA-256 over all raw pixel-layer frames, the overlay SHA-256, the adapter, timings per stage, and the verify result.
+    - The report holds `frames` (pixel-layer frames), `output_frames` (frames in the delivered file; `verify` reads it and `--frames` overrides it), `frames_blake3` (BLAKE3 over all raw pixel-layer frames), the overlay SHA-256, the adapter, timings per stage, and the verify result.
     - The envelope `data` is that report. The exit code is 1 when validation, render, encode or verify fail.
   - `zapframe verify <mp4> [--profile ...]` runs the S3 verification alone.
   - Both commands have human output and `--json`.
@@ -59,7 +59,7 @@ Branch: m1/walking-skeleton (based on m0/foundation). Delivery: single-pr. Test 
   - Linux installs mesa lavapipe (`mesa-vulkan-drivers`) for a software Vulkan adapter, plus ffmpeg.
   - macOS uses brew ffmpeg; Windows uses choco or winget ffmpeg.
   - Node 22 plus hyperframes 0.9.104 are installed into the managed prefix (`$ZAPFRAME_HOME/node`).
-  - The run renders twice and asserts that the raw-frame SHA-256 is identical.
+  - The run renders twice and asserts that the raw-frame BLAKE3 (`frames_blake3`) is identical.
 
 ## Interfaces (the parent wires the CLI; writers keep these signatures)
 - `zf_render::Renderer::new(&Scene) -> Result<Renderer, Vec<Issue>>`, plus these methods:
@@ -84,3 +84,4 @@ Branch: m1/walking-skeleton (based on m0/foundation). Delivery: single-pr. Test 
 ## Log
 - L1 2026-12-04 User: "procede" (install deps and start M1). Installed hyperframes 0.9.104 into `~/Library/Application Support/zapframe/node`. Installed earshot v1.0.0 from git into `…/zapframe/earshot/.venv` (Python 3.12), because the PyPI name `earshot` is an unrelated VAD package. Doctor hint fixed (6e029ca). Doctor is all green on this Mac.
 - L2 2026-12-04 T1-T3 done by writers. zf-render: 7 tests, 600 frames in 0.31 s on Apple M4/Metal. zf-export: 9 tests; added `-metadata:s:v:0 encoder=` and a `setparams` filter because ffmpeg 9.1 kept the encoder tag and dropped the colour tags. zf-hyperframes plus scene overlays: Pixelify Sans OFL font; the overlay renders 10 s in 15.7 s on an idle machine (260 s under build contention). T4 done inline: `find_hyperframes`, `render_cmd.rs` (render, verify and report), the m1-skeleton fixture. The raw-frame hash is BLAKE3 instead of SHA-256 for speed: 5 GB of frames per 10 s clip. Local result: master render 17.7 s total (overlay 14.0, render+encode 3.2, verify 0.5), verify 11/11 passed, `frames_blake3` f0977c03… and `overlay_sha256` 9c197d9e… identical across runs, draft profile ok. Only stream/format tags: handler VideoHandler, isom brands. 100 workspace tests pass.
+- L3 2026-12-04 The deep review found 3 major issues (the `ai` denylist false positives in binary tables, the wrong expected frames for draft/30 fps, no cleanup on failure) and 5 minor ones. One balanced writer fixed all of them; 107 tests pass. CI run 47442380038 failed in two places: on macOS, setup-ffmpeg is x64-only, so macOS now uses brew; on Linux, ffmpeg 7 re-applies the stream encoder tag, so verify found lavc/x264 outside mdat. Fix: `zf_export::scrub_remux`, a second stream-copy pass that drops all metadata, run in `Encoder::finish`. The Linux CI job keeps ffmpeg 7 to cover this.

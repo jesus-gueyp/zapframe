@@ -22,10 +22,17 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: ffmpeg (recent static build)
+      # setup-ffmpeg ships x64 builds only; the macOS runner is arm64, so use Homebrew there.
+      # Linux/Windows get ffmpeg 7.x from the action, which also exercises the scrub on an
+      # older ffmpeg than the 9.x used on macOS.
+      - name: ffmpeg (Linux/Windows)
+        if: runner.os != 'macOS'
         uses: FedericoCarboni/setup-ffmpeg@v3
         with:
           ffmpeg-version: release
+      - name: ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
       - name: software Vulkan adapter (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers

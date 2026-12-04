@@ -59,7 +59,7 @@ enum Command {
         mp4: PathBuf,
         #[arg(long, value_enum, default_value = "master")]
         profile: ProfileArg,
-        /// Expected frame count at 60 fps; defaults to the one in the sibling `.report.json`.
+        /// Expected frame count of the output file; defaults to `output_frames` in the sibling `.report.json`.
         #[arg(long)]
         frames: Option<u32>,
     },

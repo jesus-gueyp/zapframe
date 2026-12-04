@@ -4,7 +4,7 @@ use crate::FRAME_BYTES;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -91,6 +91,56 @@ pub(crate) fn find_tool(env_var: &str, name: &str) -> Option<PathBuf> {
         return p.is_file().then_some(p);
     }
     which::which(name).ok()
+}
+
+/// Second scrub pass: stream-copy the encoded file into a fresh MP4 with every global and
+/// per-stream metadata entry dropped, then replace the original. Needed because some ffmpeg
+/// versions (7.x) re-apply the stream `encoder` tag ("Lavc … libx264") after user metadata,
+/// so the encode pass alone cannot guarantee a clean file. A stream copy has no encoder, so
+/// nothing is re-added. Payload bytes are unchanged.
+pub fn scrub_remux(path: &Path) -> Result<(), Issue> {
+    let ffmpeg = find_ffmpeg()?;
+    let tmp = path.with_extension("scrub.mp4");
+    let out = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-y", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-map_metadata",
+            "-1",
+            "-map_metadata:s:v",
+            "-1",
+            "-map_metadata:s:a",
+            "-1",
+            "-metadata:s:v:0",
+            "encoder=",
+            "-fflags",
+            "+bitexact",
+            "-flags:v",
+            "+bitexact",
+            "-flags:a",
+            "+bitexact",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ])
+        .arg(&tmp)
+        .output()
+        .map_err(|e| ffmpeg_failure(&format!("scrub remux could not start: {e}"), &[]))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        return Err(ffmpeg_failure("scrub remux failed", &lines));
+    }
+    std::fs::rename(&tmp, path)
+        .map_err(|e| ffmpeg_failure(&format!("cannot replace the encoded file: {e}"), &[]))
 }
 
 pub(crate) fn find_ffmpeg() -> Result<PathBuf, Issue> {
@@ -224,6 +274,8 @@ pub fn build_args(spec: &EncodeSpec) -> Vec<String> {
         .iter()
         .map(|v| s(v)),
     );
+    // Explicit muxer: the output may be a `.partial` file whose extension ffmpeg cannot map.
+    a.extend(["-f", "mp4"].iter().map(|v| s(v)));
     a.push(spec.out.to_string_lossy().into_owned());
     a
 }
@@ -237,6 +289,23 @@ pub struct Encoder {
     spec: EncodeSpec,
     pushed: u32,
     started: Instant,
+    /// Set once `finish` has reaped the child; `Drop` then has nothing to clean up.
+    finished: bool,
+}
+
+impl Drop for Encoder {
+    /// Abandoned without `finish`: close the pipe, kill ffmpeg, reap it and join the reader.
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(h) = self.stderr.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 fn tail(lines: &[String]) -> String {
@@ -315,6 +384,7 @@ impl Encoder {
             spec,
             pushed: 0,
             started: Instant::now(),
+            finished: false,
         })
     }
 
@@ -352,6 +422,7 @@ impl Encoder {
             .child
             .wait()
             .map_err(|e| vec![ffmpeg_failure(&format!("wait failed: {e}"), &[])])?;
+        self.finished = true;
         let lines = self
             .stderr
             .take()
@@ -374,6 +445,7 @@ impl Encoder {
                 "push exactly EncodeSpec.frames frames before finish()",
             )]);
         }
+        scrub_remux(&self.spec.out).map_err(|e| vec![e])?;
         let bytes = std::fs::metadata(&self.spec.out)
             .map(|m| m.len())
             .map_err(|e| vec![ffmpeg_failure(&format!("output missing: {e}"), &lines)])?;

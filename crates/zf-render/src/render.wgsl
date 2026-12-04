@@ -120,6 +120,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 for (var j = 0u; j < cnt; j++) {
                     if (D[so + j * 4u] == gid.x && D[so + j * 4u + 1u] == gid.y) {
                         col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]);
+                        dith = 0.0; // only the sky is dithered
                     }
                 }
             }
@@ -129,6 +130,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (hr > 0.0 && d < hr) {
                     let k = 1.0 - d / hr;
                     col += rgb3(b + 8u) * (fw(b + 11u) * k * k);
+                    if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
                 }
                 if (d <= fw(b + 3u)) { col = rgb3(b + 4u); dith = 0.0; }
             }

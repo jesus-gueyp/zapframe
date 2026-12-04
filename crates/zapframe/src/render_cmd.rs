@@ -5,7 +5,9 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use zf_core::{Issue, Outcome, Reported};
-use zf_export::{EncodeReport, EncodeSpec, Encoder, Expect, Profile, VerifyReport};
+use zf_export::{
+    EncodeReport, EncodeSpec, Encoder, Expect, Profile, VerifyReport, output_frame_count,
+};
 use zf_render::{AdapterReport, Renderer};
 use zf_scene::Scene;
 
@@ -28,6 +30,8 @@ pub struct RenderReport {
     pub report_file: PathBuf,
     /// Frames rendered by the pixel layer (scene fps × duration).
     pub frames: u32,
+    /// Frames in the delivered file: `frames * profile fps / scene fps`, rounded like ffmpeg's `fps` filter.
+    pub output_frames: u32,
     /// BLAKE3 over every raw RGBA 1080x1920 pixel-layer frame, in order, before encoding.
     /// Identical across runs on the same machine (determinism check).
     pub frames_blake3: String,
@@ -67,6 +71,91 @@ pub struct RenderArgs<'a> {
     pub keep_work: bool,
 }
 
+/// What the render stages produce before verification.
+struct Staged {
+    overlay_s: f64,
+    overlay: Option<zf_hyperframes::OverlayOutput>,
+    frames: u32,
+    frames_blake3: String,
+    adapter: AdapterReport,
+    render_encode_s: f64,
+    encode: EncodeReport,
+}
+
+/// Stages 1 and 2: overlay, then GPU frames streamed into ffmpeg. The MP4 is written to
+/// `partial` and renamed to `output` once the encoder finished; on any error `partial` is gone.
+fn stage(
+    scene: &Scene,
+    profile: Profile,
+    work: &Path,
+    partial: &Path,
+    output: &Path,
+) -> Result<Staged, Vec<Issue>> {
+    // 1. Overlay (HyperFrames), only when the scene has overlays.
+    let t_overlay = Instant::now();
+    let overlay = if scene.overlays.is_empty() {
+        None
+    } else {
+        let bin = zf_doctor::find_hyperframes().ok_or_else(|| {
+            vec![issue(
+                "overlay.hyperframes_missing",
+                "/overlays",
+                "the scene has text overlays but HyperFrames is not installed",
+                "run `zapframe doctor` and follow the hyperframes hint",
+            )]
+        })?;
+        zf_hyperframes::render_overlay(scene, work, &bin)?.data
+    };
+    let overlay_s = t_overlay.elapsed().as_secs_f64();
+
+    // 2. Pixel layer on the GPU, streamed into ffmpeg.
+    let t_render = Instant::now();
+    let mut renderer = Renderer::new(scene)?;
+    let frames = renderer.frame_count();
+    let encoded = (|| {
+        let mut encoder = Encoder::start(EncodeSpec {
+            profile,
+            fps: scene.canvas.fps,
+            frames,
+            overlay: overlay.as_ref().map(|o| o.seq.clone()),
+            out: partial.to_path_buf(),
+        })?;
+        let mut hasher = blake3::Hasher::new();
+        // An error here drops `encoder`, which kills ffmpeg.
+        renderer.render_all(&mut |_, rgba| {
+            hasher.update(rgba);
+            encoder.push_frame(rgba)
+        })?;
+        let mut encode = encoder.finish()?;
+        std::fs::rename(partial, output).map_err(|e| {
+            vec![issue(
+                "render.io",
+                output.display().to_string(),
+                format!("cannot move the finished video into place: {e}"),
+                "check permissions of --out",
+            )]
+        })?;
+        encode.out = output.to_path_buf();
+        Ok::<_, Vec<Issue>>((encode, hasher.finalize().to_hex().to_string()))
+    })();
+    let (encode, frames_blake3) = match encoded {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(partial);
+            return Err(e);
+        }
+    };
+    Ok(Staged {
+        overlay_s,
+        overlay,
+        frames,
+        frames_blake3,
+        adapter: renderer.adapter(),
+        render_encode_s: t_render.elapsed().as_secs_f64(),
+        encode,
+    })
+}
+
 pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     let t0 = Instant::now();
     let (scene, warnings) = load_scene(args.scene)?;
@@ -92,70 +181,47 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     })?;
     let stem = format!("{}-{}", scene.name, args.profile.name());
     let output = args.out.join(format!("{stem}.mp4"));
+    let partial = args.out.join(format!("{stem}.mp4.partial"));
     let report_file = args.out.join(format!("{stem}.report.json"));
     let work = args.out.join(format!(".work-{stem}"));
+    // Nothing from a previous run may be mistaken for this run's result.
+    let _ = std::fs::remove_file(&report_file);
+    let _ = std::fs::remove_file(&partial);
     let _ = std::fs::remove_dir_all(&work);
 
-    // 1. Overlay (HyperFrames), only when the scene has overlays.
-    let t_overlay = Instant::now();
-    let overlay = if scene.overlays.is_empty() {
-        None
-    } else {
-        let bin = zf_doctor::find_hyperframes().ok_or_else(|| {
-            vec![issue(
-                "overlay.hyperframes_missing",
-                "/overlays",
-                "the scene has text overlays but HyperFrames is not installed",
-                "run `zapframe doctor` and follow the hyperframes hint",
-            )]
-        })?;
-        zf_hyperframes::render_overlay(&scene, &work, &bin)?.data
-    };
-    let overlay_s = t_overlay.elapsed().as_secs_f64();
-
-    // 2. Pixel layer on the GPU, streamed into ffmpeg.
-    let t_render = Instant::now();
-    let mut renderer = Renderer::new(&scene)?;
-    let frames = renderer.frame_count();
-    let mut encoder = Encoder::start(EncodeSpec {
-        profile: args.profile,
-        fps: scene.canvas.fps,
-        frames,
-        overlay: overlay.as_ref().map(|o| o.seq.clone()),
-        out: output.clone(),
-    })?;
-    let mut hasher = blake3::Hasher::new();
-    renderer.render_all(&mut |_, rgba| {
-        hasher.update(rgba);
-        encoder.push_frame(rgba)
-    })?;
-    let encode = encoder.finish()?;
-    let render_encode_s = t_render.elapsed().as_secs_f64();
-
-    // 3. Verify the delivered file.
-    let t_verify = Instant::now();
-    let verify = zf_export::run_checks(&output, &Expect::for_profile(args.profile, frames))?;
-    let verify_s = t_verify.elapsed().as_secs_f64();
-
+    let staged = stage(&scene, args.profile, &work, &partial, &output);
     if !args.keep_work {
         let _ = std::fs::remove_dir_all(&work);
     }
+    let staged = staged?;
+    let frames = staged.frames;
+    let output_frames = output_frame_count(args.profile, scene.canvas.fps, frames);
+
+    // 3. Verify the delivered file.
+    let t_verify = Instant::now();
+    let verify = zf_export::run_checks(
+        &output,
+        &Expect::with_output_frames(args.profile, output_frames),
+    )?;
+    let verify_s = t_verify.elapsed().as_secs_f64();
+
     let report = RenderReport {
         scene: scene.name.clone(),
         profile: args.profile,
         output,
         report_file: report_file.clone(),
         frames,
-        frames_blake3: hasher.finalize().to_hex().to_string(),
-        overlay_sha256: overlay.map(|o| o.sha256),
-        adapter: renderer.adapter(),
+        output_frames,
+        frames_blake3: staged.frames_blake3,
+        overlay_sha256: staged.overlay.map(|o| o.sha256),
+        adapter: staged.adapter,
         timings: Timings {
-            overlay_s,
-            render_encode_s,
+            overlay_s: staged.overlay_s,
+            render_encode_s: staged.render_encode_s,
             verify_s,
             total_s: t0.elapsed().as_secs_f64(),
         },
-        encode,
+        encode: staged.encode,
         verify,
     };
     let json = serde_json::to_string_pretty(&report).expect("report serializes");
@@ -176,11 +242,12 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     })
 }
 
-/// Frame count for `verify` when `--frames` is not given: read the sibling render report.
+/// Expected output frame count for `verify` when `--frames` is not given: read
+/// `output_frames` from the sibling render report.
 fn frames_from_report(mp4: &Path) -> Option<u32> {
     let report = mp4.with_extension("report.json");
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(report).ok()?).ok()?;
-    v.get("frames")?.as_u64().map(|n| n as u32)
+    v.get("output_frames")?.as_u64().map(|n| n as u32)
 }
 
 pub fn verify(mp4: &Path, profile: Profile, frames: Option<u32>) -> Outcome<VerifyReport> {
@@ -189,10 +256,10 @@ pub fn verify(mp4: &Path, profile: Profile, frames: Option<u32>) -> Outcome<Veri
             "verify.frames_unknown",
             mp4.display().to_string(),
             "the expected frame count is unknown",
-            "pass --frames <n> (scene fps × duration), or keep the .report.json written by `zapframe render` next to the video",
+            "pass --frames <n> (frames in the output file), or keep the .report.json written by `zapframe render` next to the video",
         )]
     })?;
-    zf_export::verify(mp4, &Expect::for_profile(profile, frames))
+    zf_export::verify(mp4, &Expect::with_output_frames(profile, frames))
 }
 
 pub fn human(r: &RenderReport) -> String {

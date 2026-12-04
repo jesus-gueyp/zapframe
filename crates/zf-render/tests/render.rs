@@ -158,6 +158,56 @@ fn every_pixel_is_a_palette_colour() {
 }
 
 #[test]
+fn star_pixels_are_not_dithered() {
+    // Same sky with and without dithering, stars on top. Wherever a star changes a pixel, the
+    // dithered render must equal the undithered one (nearest palette colour): only the sky dithers.
+    let scene = |dither: &str, stars: bool| {
+        let star = r##"{ "type": "stars", "id": "stars", "count": 400, "x_range": [0, 270], "y_range": [0, 230],
+            "twinkle_hz_range": [0.15, 0.6], "min_level": 0.35, "color": "#33447a" },"##;
+        format!(
+            r##"{{ "version": 0, "name": "s", "seed": 5,
+  "canvas": {{ "internal_w": 270, "internal_h": 480, "scale": 4, "fps": 60, "duration_s": 1.0 }},
+  "palette": {PALETTE},
+  "layers": [
+    {{ "type": "sky_gradient", "id": "sky", "y0": 0, "y1": 262, "dither": "{dither}",
+       "gradient": [{{"y": 0, "color": "#05060f"}}, {{"y": 262, "color": "#111733"}}] }}{}
+  ] }}"##,
+            if stars {
+                format!(",{}", star.trim_end_matches(','))
+            } else {
+                String::new()
+            }
+        )
+    };
+    let (Some(mut dithered), Some(mut flat), Some(mut sky_only)) = (
+        renderer(&scene("bayer4", true)),
+        renderer(&scene("none", true)),
+        renderer(&scene("none", false)),
+    ) else {
+        return;
+    };
+    let (d, f, s) = (
+        frame(&mut dithered, 0),
+        frame(&mut flat, 0),
+        frame(&mut sky_only, 0),
+    );
+    let mut stars = 0;
+    for y in 0..OUT_H as usize {
+        for x in 0..OUT_W as usize {
+            if pixel(&f, x, y) != pixel(&s, x, y) {
+                stars += 1;
+                assert_eq!(
+                    pixel(&d, x, y),
+                    pixel(&f, x, y),
+                    "star pixel ({x},{y}) dithered"
+                );
+            }
+        }
+    }
+    assert!(stars > 0, "no star pixel found");
+}
+
+#[test]
 fn output_is_an_exact_nearest_upscale() {
     let Some(mut r) = renderer(&full_scene(1.0, 60)) else {
         return;
