@@ -1,0 +1,6 @@
+/target
+node_modules/
+.zapframe/
+*.mp4
+*.wav
+.DS_Store
