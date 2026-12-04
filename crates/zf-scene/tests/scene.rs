@@ -1,0 +1,401 @@
+//! Public-interface tests: the fixture is valid and every validation rule reports its code and path.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use zf_core::Issue;
+use zf_scene::{SceneSummary, load_and_validate, parse_str, schema, validate};
+
+fn fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scenes/lake-drop.json")
+}
+
+fn fixture() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(fixture_path()).unwrap()).unwrap()
+}
+
+/// Parse then validate scene JSON, returning errors (parse stops early, validation collects all).
+fn errors(v: &Value) -> Vec<Issue> {
+    match parse_str(&v.to_string()).and_then(|r| validate(&r.data)) {
+        Ok(_) => Vec::new(),
+        Err(e) => e,
+    }
+}
+
+fn warnings(v: &Value) -> Vec<Issue> {
+    let scene = parse_str(&v.to_string()).expect("parses").data;
+    validate(&scene).expect("valid").warnings
+}
+
+fn find<'a>(issues: &'a [Issue], code: &str, path: &str) -> &'a Issue {
+    issues
+        .iter()
+        .find(|i| i.code == code && i.path == path)
+        .unwrap_or_else(|| panic!("no {code} at {path} in {issues:#?}"))
+}
+
+fn mutated(pointer: &str, value: Value) -> Value {
+    let mut v = fixture();
+    *v.pointer_mut(pointer)
+        .unwrap_or_else(|| panic!("no {pointer}")) = value;
+    v
+}
+
+#[test]
+fn fixture_validates_with_correct_summary() {
+    let r = load_and_validate(&fixture_path()).expect("fixture is valid");
+    assert!(r.warnings.is_empty(), "{:#?}", r.warnings);
+    assert_eq!(
+        r.data,
+        SceneSummary {
+            name: "lake-drop".into(),
+            duration_s: 6.0,
+            fps: 60,
+            frames: 360,
+            internal: [270, 480],
+            scale: 4,
+            palette_len: 32,
+            layers: 12,
+        }
+    );
+}
+
+#[test]
+fn missing_file_is_scene_io() {
+    let e = load_and_validate(&PathBuf::from("/definitely/not/here.json")).unwrap_err();
+    assert_eq!(e[0].code, "scene.io");
+}
+
+#[test]
+fn load_reads_a_file_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("s.json");
+    std::fs::write(&p, fixture().to_string()).unwrap();
+    assert_eq!(load_and_validate(&p).unwrap().data.name, "lake-drop");
+}
+
+#[test]
+fn schema_is_an_object_naming_every_layer_and_light_type() {
+    let s = schema();
+    assert!(s.is_object());
+    let text = s.to_string();
+    for t in [
+        "sky_gradient",
+        "stars",
+        "disc",
+        "silhouette",
+        "water",
+        "rect",
+        "sprite_instance",
+        "ambient",
+        "directional",
+        "point",
+    ] {
+        assert!(text.contains(&format!("\"{t}\"")), "schema lacks {t}");
+    }
+    assert!(
+        text.contains("Scene format version"),
+        "doc comments reach the schema"
+    );
+}
+
+#[test]
+fn syntax_error_is_scene_parse() {
+    let e = parse_str("{ \"version\": ").unwrap_err();
+    assert_eq!(e[0].code, "scene.parse");
+    assert!(e[0].hint.contains("line"));
+}
+
+#[test]
+fn trailing_garbage_is_scene_parse() {
+    let e = parse_str(&format!("{} x", fixture())).unwrap_err();
+    assert_eq!(e[0].code, "scene.parse");
+}
+
+#[test]
+fn type_error_has_path() {
+    let e = errors(&mutated("/canvas/fps", json!("fast")));
+    find(&e, "scene.parse", "/canvas/fps");
+}
+
+#[test]
+fn type_error_inside_a_layer_has_full_path() {
+    let e = errors(&mutated("/layers/4/sim/grid_scale", json!("x")));
+    find(&e, "scene.parse", "/layers/4/sim/grid_scale");
+}
+
+#[test]
+fn bad_colour_type_explains_both_forms() {
+    let e = errors(&mutated("/layers/1/color", json!(-1)));
+    let i = find(&e, "scene.parse", "/layers/1/color");
+    assert!(i.hint.contains("palette index") && i.hint.contains("#rrggbb"));
+}
+
+#[test]
+fn missing_field() {
+    let mut v = fixture();
+    v.as_object_mut().unwrap().remove("seed");
+    find(&errors(&v), "scene.missing_field", "/seed");
+    let mut v = fixture();
+    v["layers"][4]["sim"]
+        .as_object_mut()
+        .unwrap()
+        .remove("damping_per_s");
+    find(
+        &errors(&v),
+        "scene.missing_field",
+        "/layers/4/sim/damping_per_s",
+    );
+}
+
+#[test]
+fn unknown_field_lists_allowed_fields() {
+    let mut v = fixture();
+    v["canvas"]["bogus"] = json!(1);
+    let e = errors(&v);
+    let i = find(&e, "scene.unknown_field", "/canvas/bogus");
+    assert!(
+        i.hint.contains("`internal_w`") && i.hint.contains("`duration_s`"),
+        "{}",
+        i.hint
+    );
+}
+
+#[test]
+fn unknown_field_deep_inside_a_layer_has_full_path() {
+    let mut v = fixture();
+    v["layers"][4]["sim"]["bogus"] = json!(1);
+    let e = errors(&v);
+    let i = find(&e, "scene.unknown_field", "/layers/4/sim/bogus");
+    assert!(i.hint.contains("`grid_scale`"));
+    let mut v = fixture();
+    v["lights"][2]["flicker"][0]["bogus"] = json!(1);
+    find(
+        &errors(&v),
+        "scene.unknown_field",
+        "/lights/2/flicker/0/bogus",
+    );
+}
+
+#[test]
+fn unknown_layer_type_lists_types() {
+    let e = errors(&mutated("/layers/1/type", json!("nope")));
+    let i = find(&e, "scene.unknown_type", "/layers/1/type");
+    assert!(i.hint.contains("`sky_gradient`") && i.hint.contains("`sprite_instance`"));
+}
+
+#[test]
+fn version_must_be_zero() {
+    find(
+        &errors(&mutated("/version", json!(1))),
+        "scene.version",
+        "/version",
+    );
+}
+
+#[test]
+fn name_must_be_kebab_case() {
+    for bad in ["Lake Drop", "", "-a", "a--b", &"a".repeat(65)] {
+        find(
+            &errors(&mutated("/name", json!(bad))),
+            "scene.name.invalid",
+            "/name",
+        );
+    }
+    assert!(errors(&mutated("/name", json!("a-1"))).is_empty());
+}
+
+#[test]
+fn output_size_must_be_1080x1920() {
+    let mut v = fixture();
+    v["canvas"]["scale"] = json!(3);
+    let e = errors(&v);
+    let i = find(&e, "scene.canvas.output_size", "/canvas");
+    assert!(
+        i.hint.contains("270x480x4")
+            && i.hint.contains("360x640x3")
+            && i.hint.contains("540x960x2")
+    );
+    let mut v = fixture();
+    v["canvas"] =
+        json!({"internal_w": 360, "internal_h": 640, "scale": 3, "fps": 30, "duration_s": 10});
+    assert!(errors(&v).is_empty());
+}
+
+#[test]
+fn fps_must_be_30_or_60() {
+    let e = errors(&mutated("/canvas/fps", json!(24)));
+    assert!(
+        find(&e, "scene.canvas.fps", "/canvas/fps")
+            .hint
+            .contains("30 or 60")
+    );
+}
+
+#[test]
+fn duration_must_be_within_5_and_90() {
+    for bad in [4.9, 90.1] {
+        find(
+            &errors(&mutated("/canvas/duration_s", json!(bad))),
+            "scene.canvas.duration_s",
+            "/canvas/duration_s",
+        );
+    }
+    assert!(errors(&mutated("/canvas/duration_s", json!(90))).is_empty());
+    assert!(errors(&mutated("/canvas/duration_s", json!(5))).is_empty());
+}
+
+#[test]
+fn palette_needs_2_to_64_entries() {
+    let e = errors(&mutated("/palette", json!(["#000000"])));
+    find(&e, "scene.palette.size", "/palette");
+    let many: Vec<String> = (0..65).map(|i| format!("#0000{i:02x}")).collect();
+    find(
+        &errors(&mutated("/palette", json!(many))),
+        "scene.palette.size",
+        "/palette",
+    );
+}
+
+#[test]
+fn palette_entries_must_be_hex() {
+    let e = errors(&mutated("/palette/3", json!("blue")));
+    find(&e, "scene.palette.invalid_hex", "/palette/3");
+}
+
+#[test]
+fn duplicate_palette_entry_is_a_warning() {
+    let w = warnings(&mutated("/palette/31", json!("#1A2347")));
+    let i = find(&w, "scene.palette.duplicate", "/palette/31");
+    assert!(i.hint.contains("/palette/31"));
+}
+
+#[test]
+fn colour_not_in_palette_names_nearest_in_oklab() {
+    let e = errors(&mutated("/layers/2/color", json!("#e8ecf6")));
+    let i = find(&e, "scene.color.not_in_palette", "/layers/2/color");
+    assert!(
+        i.hint.contains("#e8ecf5") && i.hint.contains("index 9"),
+        "{}",
+        i.hint
+    );
+}
+
+#[test]
+fn colour_index_out_of_range() {
+    let e = errors(&mutated("/lights/0/color", json!(32)));
+    let i = find(&e, "scene.color.index_out_of_range", "/lights/0/color");
+    assert!(i.hint.contains("0 to 31"));
+}
+
+#[test]
+fn colour_hex_must_be_valid() {
+    let e = errors(&mutated("/layers/3/color", json!("#12")));
+    find(&e, "scene.color.invalid_hex", "/layers/3/color");
+}
+
+#[test]
+fn colour_index_and_hex_forms_both_work() {
+    let v = mutated("/layers/3/color", json!(11));
+    assert!(errors(&v).is_empty());
+    assert!(errors(&mutated("/layers/3/color", json!("#04080C"))).is_empty());
+}
+
+#[test]
+fn duplicate_ids() {
+    let e = errors(&mutated("/layers/1/id", json!("sky")));
+    find(&e, "scene.layer.duplicate_id", "/layers/1/id");
+    let e = errors(&mutated("/lights/1/id", json!("ambient")));
+    find(&e, "scene.light.duplicate_id", "/lights/1/id");
+    let mut v = fixture();
+    let sprite = v["sprites"][0].clone();
+    v["sprites"].as_array_mut().unwrap().push(sprite);
+    find(&errors(&v), "scene.sprite.duplicate_id", "/sprites/1/id");
+}
+
+#[test]
+fn sprite_instance_needs_a_known_sprite() {
+    let e = errors(&mutated("/layers/11/sprite", json!("ghost")));
+    let i = find(
+        &e,
+        "scene.sprite_instance.unknown_sprite",
+        "/layers/11/sprite",
+    );
+    assert!(i.hint.contains("character"));
+}
+
+#[test]
+fn water_reflection_source_must_exist() {
+    let e = errors(&mutated(
+        "/layers/4/reflection/columns/0/source",
+        json!("sun"),
+    ));
+    let i = find(
+        &e,
+        "scene.water.unknown_source",
+        "/layers/4/reflection/columns/0/source",
+    );
+    assert!(i.hint.contains("moon") && i.hint.contains("lantern-light"));
+}
+
+#[test]
+fn sprite_rows_must_have_equal_width() {
+    let e = errors(&mutated("/sprites/0/grid/4", json!("...hh")));
+    let i = find(&e, "scene.sprite.row_width", "/sprites/0/grid/4");
+    assert!(i.hint.contains("10"));
+}
+
+#[test]
+fn sprite_chars_must_be_in_legend() {
+    let e = errors(&mutated("/sprites/0/grid/0", json!("...hhz....")));
+    let i = find(&e, "scene.sprite.unknown_char", "/sprites/0/grid/0");
+    assert!(i.hint.contains("`z`"));
+}
+
+#[test]
+fn sprite_legend_index_must_exist() {
+    let e = errors(&mutated("/sprites/0/legend/h", json!(99)));
+    find(&e, "scene.sprite.legend_index", "/sprites/0/legend/h");
+}
+
+#[test]
+fn sprite_legend_keys_are_single_chars_and_grid_not_empty() {
+    let mut v = fixture();
+    v["sprites"][0]["legend"]["xy"] = json!(1);
+    find(
+        &errors(&v),
+        "scene.sprite.legend_key",
+        "/sprites/0/legend/xy",
+    );
+    let e = errors(&mutated("/sprites/0/grid", json!([])));
+    find(&e, "scene.sprite.empty", "/sprites/0/grid");
+}
+
+#[test]
+fn geometry_outside_canvas_is_a_warning() {
+    let w = warnings(&mutated("/layers/2/x", json!(300)));
+    find(&w, "scene.geometry.out_of_bounds", "/layers/2");
+    let w = warnings(&mutated("/lights/2/y", json!(-5)));
+    find(&w, "scene.geometry.out_of_bounds", "/lights/2");
+}
+
+#[test]
+fn all_validation_errors_are_collected() {
+    let mut v = fixture();
+    v["version"] = json!(3);
+    v["canvas"]["fps"] = json!(24);
+    v["layers"][2]["color"] = json!("#ff0000");
+    v["layers"][11]["sprite"] = json!("ghost");
+    let e = errors(&v);
+    find(&e, "scene.version", "/version");
+    find(&e, "scene.canvas.fps", "/canvas/fps");
+    find(&e, "scene.color.not_in_palette", "/layers/2/color");
+    find(
+        &e,
+        "scene.sprite_instance.unknown_sprite",
+        "/layers/11/sprite",
+    );
+    assert!(
+        e.iter()
+            .all(|i| i.code.starts_with("scene.") && !i.hint.is_empty())
+    );
+}

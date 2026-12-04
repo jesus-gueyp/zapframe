@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+      - name: doctor --json is a valid envelope
+        shell: bash
+        run: |
+          set +e
+          cargo run -q -p zapframe -- --json doctor > doctor.json
+          code=$?
+          set -e
+          cat doctor.json
+          test "$code" = 0 -o "$code" = 1
+          python3 -c "import json; d=json.load(open('doctor.json')); assert {'ok','data','errors','warnings'} <= d.keys(); ids={c['id'] for c in d['data']['checks']}; need={'node','hyperframes','ffmpeg','ffprobe','python3','uv','earshot','gpu'}; assert need <= ids, need - ids"

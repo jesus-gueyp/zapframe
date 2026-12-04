@@ -1,0 +1,58 @@
+//! Scene specification v0: typed model, JSON Schema and validation.
+//!
+//! `parse_str` turns JSON text into a [`Scene`], reporting syntax, type and unknown-field errors with
+//! JSON-pointer paths. `validate` then checks the rules JSON Schema cannot express and collects every
+//! error with an actionable hint.
+
+mod model;
+mod parse;
+mod validate;
+
+pub use model::*;
+pub use parse::parse_str;
+pub use validate::validate;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::path::Path;
+use zf_core::{Issue, Outcome, Reported};
+
+/// Facts about a valid scene, returned by `zapframe validate`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SceneSummary {
+    /// Scene name.
+    pub name: String,
+    /// Clip length in seconds.
+    pub duration_s: f64,
+    /// Frames per second.
+    pub fps: u32,
+    /// Total frames: `round(duration_s * fps)`.
+    pub frames: u32,
+    /// Internal resolution `[width, height]`.
+    pub internal: [u32; 2],
+    /// Upscale factor to the 1080x1920 output.
+    pub scale: u32,
+    /// Number of palette entries.
+    pub palette_len: usize,
+    /// Number of layers.
+    pub layers: usize,
+}
+
+/// JSON Schema of the scene format.
+pub fn schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Scene)).expect("scene schema serializes")
+}
+
+/// Load a scene file, parse it and validate it.
+pub fn load_and_validate(path: &Path) -> Outcome<SceneSummary> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        vec![Issue::new(
+            "scene.io",
+            "",
+            format!("cannot read {}: {e}", path.display()),
+            "Pass the path of an existing, readable UTF-8 JSON scene file.",
+        )]
+    })?;
+    let Reported { data: scene, .. } = parse_str(&text)?;
+    validate(&scene)
+}
