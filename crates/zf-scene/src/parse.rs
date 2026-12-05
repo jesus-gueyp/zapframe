@@ -17,7 +17,7 @@ pub fn parse_str(text: &str) -> Outcome<Scene> {
 fn refine(text: &str, path: &str, err: &serde_json::Error) -> Issue {
     let fallback = || convert(path, err);
     let mut parts = path.split('/').skip(1);
-    let (Some(list @ ("layers" | "lights")), Some(idx), None) =
+    let (Some(list @ ("layers" | "lights" | "overlays")), Some(idx), None) =
         (parts.next(), parts.next(), parts.next())
     else {
         return fallback();
@@ -55,6 +55,7 @@ fn refine(text: &str, path: &str, err: &serde_json::Error) -> Issue {
         ("lights", "ambient") => variant!(Ambient),
         ("lights", "directional") => variant!(Directional),
         ("lights", "point") => variant!(Point),
+        ("overlays", "text") => variant!(TextOverlay),
         _ => None,
     };
     match found {

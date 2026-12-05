@@ -543,6 +543,16 @@ fn exe(env: &Env, name: &str) -> String {
     }
 }
 
+/// The HyperFrames binary that `doctor` accepts (same lookup order), or `None` when it is
+/// missing or unusable. A version other than the pinned one is still returned (doctor warns).
+pub fn find_hyperframes() -> Option<PathBuf> {
+    let c = check_hyperframes(&SystemRunner, &Env::from_system());
+    match c.status {
+        Status::Ok | Status::Warn => c.path.map(PathBuf::from),
+        _ => None,
+    }
+}
+
 fn check_hyperframes(r: &dyn Runner, env: &Env) -> Check {
     let pinned = HYPERFRAMES_VERSION.to_string();
     let hint = install_hint(&env.os, "hyperframes", &env.data_dir);
@@ -591,8 +601,9 @@ fn check_ffmpeg(r: &dyn Runner, env: &Env) -> Check {
         names: &["ffmpeg"],
         extra: Vec::new(),
         args: &["-version"],
-        min: Some((7, 0)),
-        required_version: Some(">= 7 with libx264".into()),
+        // 7.0.x drops the last frame when compositing the overlay sequence (seen on 7.0.2).
+        min: Some((7, 1)),
+        required_version: Some(">= 7.1 with libx264".into()),
     };
     let (mut c, path) = probe_tool(r, env, &spec);
     if let (Status::Ok, Some(path)) = (c.status, path) {
@@ -702,8 +713,8 @@ pub fn run_with(runner: &dyn Runner, env: &Env) -> DoctorReport {
             true,
             &["ffprobe"],
             &["-version"],
-            Some((7, 0)),
-            Some(">= 7".into()),
+            Some((7, 1)),
+            Some(">= 7.1".into()),
         ),
         simple(
             "python3",
@@ -940,6 +951,17 @@ mod tests {
         assert!(!r.ok());
         assert_eq!(get(&r, "ffmpeg").status, Status::Error);
         assert_eq!(r.errors()[0].code, "doctor.ffmpeg.error");
+    }
+
+    #[test]
+    fn ffmpeg_7_0_is_outdated() {
+        let f = Fake::healthy().out(
+            "ffmpeg",
+            "-version",
+            "ffmpeg version 7.0.2-static https://johnvansickle.com/ffmpeg/",
+        );
+        let r = run_with(&f, &env());
+        assert_eq!(get(&r, "ffmpeg").status, Status::Outdated);
     }
 
     #[test]

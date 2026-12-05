@@ -1,0 +1,250 @@
+{
+ "version": 0,
+ "name": "m1-skeleton",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10.0
+ },
+ "seed": 1337,
+ "palette": [
+  "#05060f",
+  "#0a0d1f",
+  "#111733",
+  "#1a2347",
+  "#253260",
+  "#33447a",
+  "#4a5f99",
+  "#6a7fb5",
+  "#9fb0d8",
+  "#e8ecf5",
+  "#fffbe9",
+  "#04080c",
+  "#0a1418",
+  "#10222a",
+  "#183340",
+  "#224656",
+  "#2f5d6e",
+  "#46798a",
+  "#74a3b0",
+  "#b8d4dc",
+  "#1c1410",
+  "#3a2618",
+  "#5e3c22",
+  "#8a5a2e",
+  "#c27a34",
+  "#f0a849",
+  "#ffd27a",
+  "#fff1c4",
+  "#2a1f2e",
+  "#4b3550",
+  "#7a5560",
+  "#d9a07a"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "sky",
+   "y0": 0,
+   "y1": 262,
+   "gradient": [
+    {
+     "y": 0,
+     "color": "#05060f"
+    },
+    {
+     "y": 150,
+     "color": "#111733"
+    },
+    {
+     "y": 262,
+     "color": "#33447a"
+    }
+   ],
+   "dither": "bayer4"
+  },
+  {
+   "type": "stars",
+   "id": "stars",
+   "count": 60,
+   "x_range": [
+    0,
+    270
+   ],
+   "y_range": [
+    0,
+    230
+   ],
+   "twinkle_hz_range": [
+    0.15,
+    0.6
+   ],
+   "min_level": 0.35,
+   "color": "#e8ecf5"
+  },
+  {
+   "type": "disc",
+   "id": "moon",
+   "x": 205,
+   "y": 70,
+   "r": 10,
+   "color": "#e8ecf5",
+   "halo": {
+    "r": 26,
+    "color": 8,
+    "strength": 0.35
+   }
+  },
+  {
+   "type": "silhouette",
+   "id": "treeline",
+   "color": "#04080c",
+   "base_y": 262,
+   "seed": 7,
+   "min_h": 6,
+   "max_h": 22,
+   "segment_w": 3
+  },
+  {
+   "type": "rect",
+   "id": "ground",
+   "x0": 0,
+   "y0": 262,
+   "x1": 270,
+   "y1": 480,
+   "color": "#10222a"
+  },
+  {
+   "type": "rect",
+   "id": "post-1",
+   "x0": 18,
+   "y0": 312,
+   "x1": 21,
+   "y1": 332,
+   "color": "#1c1410",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "post-2",
+   "x0": 58,
+   "y0": 312,
+   "x1": 61,
+   "y1": 332,
+   "color": "#1c1410",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "post-3",
+   "x0": 98,
+   "y0": 312,
+   "x1": 101,
+   "y1": 332,
+   "color": "#1c1410",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "planks",
+   "x0": 0,
+   "y0": 305,
+   "x1": 110,
+   "y1": 312,
+   "color": "#3a2618",
+   "edge_color": "#5e3c22",
+   "gaps": {
+    "every_px": 9,
+    "color": "#1c1410"
+   },
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "lantern-body",
+   "x0": 38,
+   "y0": 290,
+   "x1": 42,
+   "y1": 297,
+   "color": "#8a5a2e",
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "lantern-glass",
+   "x0": 39,
+   "y0": 291,
+   "x1": 41,
+   "y1": 294,
+   "color": "#ffd27a"
+  },
+  {
+   "type": "sprite_instance",
+   "id": "character",
+   "sprite": "character",
+   "x": 56,
+   "y": 305,
+   "anchor": "bottom_left",
+   "breath": {
+    "rows": [
+     0,
+     8
+    ],
+    "amplitude_px": 1,
+    "period_s": 3.0,
+    "shape": "sine"
+   }
+  }
+ ],
+ "lights": [],
+ "sprites": [
+  {
+   "id": "character",
+   "legend": {
+    ".": null,
+    "h": 28,
+    "c": 29,
+    "l": 30,
+    "s": 31,
+    "k": 20
+   },
+   "grid": [
+    "...hhh....",
+    "..hhhhh...",
+    "..hhhcs...",
+    "..hhhcs...",
+    "...hhh....",
+    "..hcccc...",
+    ".hccccll..",
+    ".hcccclls.",
+    ".hcccllll.",
+    ".hhccllll.",
+    ".hhhcclll.",
+    "..hhhccc..",
+    "..hk..kk..",
+    "..k....k..",
+    "..kk...kk."
+   ],
+   "occludes_light": true
+  }
+ ],
+ "overlays": [
+  {
+   "type": "text",
+   "id": "message",
+   "text": "Recuerda tomar un descanso.",
+   "y_px": 1450,
+   "size_px": 48,
+   "color": "#fff1dc",
+   "opacity": 0.85,
+   "shadow": true,
+   "start_s": 0.5,
+   "end_s": 9.5
+  }
+ ]
+}

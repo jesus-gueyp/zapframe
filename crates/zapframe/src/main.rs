@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
+mod render_cmd;
+
 #[derive(Parser)]
 #[command(
     name = "zapframe",
@@ -40,6 +42,44 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Render a scene to a verified MP4 (GPU pixel layer, text overlays, scrubbed metadata).
+    Render {
+        scene: PathBuf,
+        /// Output directory for `<name>-<profile>.mp4` and its `.report.json`.
+        #[arg(long, default_value = "out")]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value = "master")]
+        profile: ProfileArg,
+        /// Keep the intermediate work directory (overlay project and frames).
+        #[arg(long)]
+        keep_work: bool,
+    },
+    /// Verify an exported MP4: codec, size, fps, frame count, faststart and no identifying metadata.
+    Verify {
+        mp4: PathBuf,
+        #[arg(long, value_enum, default_value = "master")]
+        profile: ProfileArg,
+        /// Expected frame count of the output file; defaults to `output_frames` in the sibling `.report.json`.
+        #[arg(long)]
+        frames: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Master,
+    Social,
+    Draft,
+}
+
+impl From<ProfileArg> for zf_export::Profile {
+    fn from(p: ProfileArg) -> Self {
+        match p {
+            ProfileArg::Master => Self::Master,
+            ProfileArg::Social => Self::Social,
+            ProfileArg::Draft => Self::Draft,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -161,6 +201,30 @@ fn main() -> ExitCode {
         Command::Init { dir, name } => {
             let env = Envelope::from_outcome(zf_project::init(&dir, name.as_deref()));
             emit(cli.json, &env, |p| format!("project ready: {}", p.name))
+        }
+        Command::Render {
+            scene,
+            out,
+            profile,
+            keep_work,
+        } => {
+            let env = Envelope::from_outcome(render_cmd::render(render_cmd::RenderArgs {
+                scene: &scene,
+                out: &out,
+                profile: profile.into(),
+                keep_work,
+            }));
+            emit(cli.json, &env, render_cmd::human)
+        }
+        Command::Verify {
+            mp4,
+            profile,
+            frames,
+        } => {
+            let env = Envelope::from_outcome(render_cmd::verify(&mp4, profile.into(), frames));
+            emit(cli.json, &env, |v| {
+                format!("{}: {}", v.file.display(), v.summary)
+            })
         }
     }
 }

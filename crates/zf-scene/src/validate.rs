@@ -68,6 +68,7 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.references();
     v.sprites();
     v.geometry();
+    v.overlays();
     if !v.errors.is_empty() {
         return Err(v.errors);
     }
@@ -211,6 +212,19 @@ impl Validator<'_> {
                     format!("/layers/{i}/id"),
                     format!("layer id `{}` is used more than once", l.id()),
                     "Give every layer a unique `id`.",
+                );
+            }
+        }
+        for (i, o) in s.overlays.iter().enumerate() {
+            if !layers.insert(o.id()) {
+                self.err(
+                    "scene.overlay.duplicate_id",
+                    format!("/overlays/{i}/id"),
+                    format!(
+                        "overlay id `{}` is already used by a layer or overlay",
+                        o.id()
+                    ),
+                    "Give every layer and overlay a unique `id`.",
                 );
             }
         }
@@ -502,6 +516,67 @@ impl Validator<'_> {
                 format!("{what} extends outside the {w}x{h} internal canvas"),
                 format!("Keep x within 0..{w} and y within 0..{h}; anything outside is clipped."),
             );
+        }
+    }
+}
+
+impl Validator<'_> {
+    fn overlays(&mut self) {
+        let duration = self.scene.canvas.duration_s;
+        for (i, o) in self.scene.overlays.iter().enumerate() {
+            let Overlay::Text(t) = o;
+            let at = |f: &str| format!("/overlays/{i}/{f}");
+            if t.text.trim().is_empty() {
+                self.err(
+                    "scene.overlay.text_empty",
+                    at("text"),
+                    "overlay text is empty",
+                    "Write the text to show, or remove the overlay.",
+                );
+            }
+            if !(24..=120).contains(&t.size_px) {
+                self.err(
+                    "scene.overlay.size_px",
+                    at("size_px"),
+                    format!("size_px {} is outside 24..120", t.size_px),
+                    "Set `size_px` between 24 and 120.",
+                );
+            }
+            if !(0.0..=1920.0).contains(&t.y_px) {
+                self.err(
+                    "scene.overlay.y_px",
+                    at("y_px"),
+                    format!("y_px {} is outside 0..1920", t.y_px),
+                    "Set `y_px` (the text centre, in 1080x1920 output pixels) between 0 and 1920.",
+                );
+            }
+            if !(t.start_s >= 0.0 && t.start_s < t.end_s && t.end_s <= duration) {
+                self.err(
+                    "scene.overlay.time",
+                    at("end_s"),
+                    format!(
+                        "times {}..{} s do not satisfy 0 <= start_s < end_s <= {duration}",
+                        t.start_s, t.end_s
+                    ),
+                    format!("Set `start_s` and `end_s` so that 0 <= start_s < end_s <= {duration} (the scene duration)."),
+                );
+            }
+            if !(0.0..=1.0).contains(&t.opacity) {
+                self.err(
+                    "scene.overlay.opacity",
+                    at("opacity"),
+                    format!("opacity {} is outside 0..1", t.opacity),
+                    "Set `opacity` between 0 and 1.",
+                );
+            }
+            if parse_hex(&t.color).is_none() {
+                self.err(
+                    "scene.overlay.color",
+                    at("color"),
+                    format!("`{}` is not a valid colour", t.color),
+                    "Write the colour as `#rrggbb` with six hex digits; it need not be in the palette.",
+                );
+            }
         }
     }
 }

@@ -408,3 +408,122 @@ fn all_validation_errors_are_collected() {
             .all(|i| i.code.starts_with("scene.") && !i.hint.is_empty())
     );
 }
+
+fn with_overlay(patch: Value) -> Value {
+    let mut v = fixture();
+    let mut o = json!({
+        "type": "text", "id": "caption", "text": "Hola", "y_px": 1450, "size_px": 48,
+        "color": "#fff1dc", "start_s": 1.0, "end_s": 5.0
+    });
+    for (k, val) in patch.as_object().unwrap() {
+        o[k] = val.clone();
+    }
+    v["overlays"] = json!([o]);
+    v
+}
+
+#[test]
+fn overlay_parses_with_defaults_and_validates() {
+    let v = with_overlay(json!({}));
+    let scene = parse_str(&v.to_string()).expect("parses").data;
+    let zf_scene::Overlay::Text(t) = &scene.overlays[0];
+    assert_eq!((t.opacity, t.shadow), (1.0, true));
+    validate(&scene).expect("valid");
+    assert!(
+        parse_str(&fixture().to_string())
+            .unwrap()
+            .data
+            .overlays
+            .is_empty()
+    );
+}
+
+#[test]
+fn overlay_colour_need_not_be_in_the_palette() {
+    let v = with_overlay(json!({"color": "#123456"}));
+    assert!(errors(&v).is_empty());
+}
+
+#[test]
+fn overlay_type_error_has_full_path() {
+    let e = errors(&with_overlay(json!({"size_px": "big"})));
+    find(&e, "scene.parse", "/overlays/0/size_px");
+    let e = errors(&with_overlay(json!({"bogus": 1})));
+    find(&e, "scene.unknown_field", "/overlays/0/bogus");
+}
+
+#[test]
+fn overlay_empty_text() {
+    let e = errors(&with_overlay(json!({"text": "  "})));
+    let i = find(&e, "scene.overlay.text_empty", "/overlays/0/text");
+    assert!(!i.hint.is_empty());
+}
+
+#[test]
+fn overlay_size_range() {
+    for s in [23, 121] {
+        find(
+            &errors(&with_overlay(json!({"size_px": s}))),
+            "scene.overlay.size_px",
+            "/overlays/0/size_px",
+        );
+    }
+    assert!(errors(&with_overlay(json!({"size_px": 24}))).is_empty());
+    assert!(errors(&with_overlay(json!({"size_px": 120}))).is_empty());
+}
+
+#[test]
+fn overlay_y_range() {
+    for y in [-1.0, 1920.5] {
+        find(
+            &errors(&with_overlay(json!({"y_px": y}))),
+            "scene.overlay.y_px",
+            "/overlays/0/y_px",
+        );
+    }
+    assert!(errors(&with_overlay(json!({"y_px": 0}))).is_empty());
+    assert!(errors(&with_overlay(json!({"y_px": 1920}))).is_empty());
+}
+
+#[test]
+fn overlay_time_order_and_duration() {
+    for (a, b) in [(-0.5, 2.0), (3.0, 3.0), (4.0, 2.0), (1.0, 6.5)] {
+        let e = errors(&with_overlay(json!({"start_s": a, "end_s": b})));
+        let i = find(&e, "scene.overlay.time", "/overlays/0/end_s");
+        assert!(i.hint.contains("duration"), "{}", i.hint);
+    }
+    assert!(errors(&with_overlay(json!({"start_s": 0, "end_s": 6}))).is_empty());
+}
+
+#[test]
+fn overlay_opacity_range() {
+    for o in [-0.1, 1.1] {
+        find(
+            &errors(&with_overlay(json!({"opacity": o}))),
+            "scene.overlay.opacity",
+            "/overlays/0/opacity",
+        );
+    }
+}
+
+#[test]
+fn overlay_colour_must_be_hex() {
+    for c in ["red", "#fff", "#gggggg"] {
+        find(
+            &errors(&with_overlay(json!({"color": c}))),
+            "scene.overlay.color",
+            "/overlays/0/color",
+        );
+    }
+}
+
+#[test]
+fn overlay_id_unique_across_layers_and_overlays() {
+    let layer_id = fixture()["layers"][0]["id"].as_str().unwrap().to_string();
+    let e = errors(&with_overlay(json!({"id": layer_id})));
+    find(&e, "scene.overlay.duplicate_id", "/overlays/0/id");
+    let mut v = with_overlay(json!({}));
+    let first = v["overlays"][0].clone();
+    v["overlays"].as_array_mut().unwrap().push(first);
+    find(&errors(&v), "scene.overlay.duplicate_id", "/overlays/1/id");
+}

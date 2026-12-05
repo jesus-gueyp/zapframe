@@ -18,6 +18,9 @@ zf-core = { path = "crates/zf-core" }
 zf-scene = { path = "crates/zf-scene" }
 zf-project = { path = "crates/zf-project" }
 zf-doctor = { path = "crates/zf-doctor" }
+zf-render = { path = "crates/zf-render" }
+zf-export = { path = "crates/zf-export" }
+zf-hyperframes = { path = "crates/zf-hyperframes" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

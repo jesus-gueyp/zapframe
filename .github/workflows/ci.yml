@@ -22,6 +22,37 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # setup-ffmpeg ships x64 builds only (and 7.0.2 on Linux, below zapframe's 7.1 floor),
+      # so: Homebrew on macOS, BtbN 8.1 on Linux (the oldest BtbN release line, exercising the scrub on
+      # an older ffmpeg than macOS's), the action on Windows.
+      - name: ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        uses: FedericoCarboni/setup-ffmpeg@v3
+        with:
+          ffmpeg-version: release
+      - name: ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: ffmpeg 8.1 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ff.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
+          tar -xf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-n8.1-latest-linux64-gpl-8.1/bin" >> "$GITHUB_PATH"
+      - name: software Vulkan adapter (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: hyperframes (managed prefix)
+        shell: bash
+        run: |
+          echo "ZAPFRAME_HOME=$RUNNER_TEMP/zapframe-home" >> "$GITHUB_ENV"
+          npm install --prefix "$RUNNER_TEMP/zapframe-home/node" hyperframes@0.9.104
+          bin="$RUNNER_TEMP/zapframe-home/node/node_modules/.bin/hyperframes"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$bin.cmd"; fi
+          "$bin" browser ensure
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -39,3 +70,20 @@ jobs:
           test "$code" = 0 -o "$code" = 1
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import json; d=json.load(open('doctor.json')); assert {'ok','data','errors','warnings'} <= d.keys(); ids=[c['id'] for c in d['data']['checks']]; need=['node','hyperframes','ffmpeg','ffprobe','python3','uv','earshot','gpu']; assert len(ids)==len(set(ids)), ids; assert sorted(ids)==sorted(need), ids"
+      - name: render the M1 skeleton twice (verify + determinism)
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          cargo build --release -p zapframe
+          bin=target/release/zapframe
+          $bin render examples/scenes/m1-skeleton.json --out out-a --keep-work
+          $bin render examples/scenes/m1-skeleton.json --out out-b
+          $bin verify out-a/m1-skeleton-master.mp4
+          PY=$(command -v python3 || command -v python)
+          $PY -c "import json; a=json.load(open('out-a/m1-skeleton-master.report.json')); b=json.load(open('out-b/m1-skeleton-master.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']==b['frames_blake3'], 'pixel frames differ between runs'; assert a['overlay_sha256']==b['overlay_sha256'], 'overlay frames differ between runs'"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m1-skeleton-${{ matrix.os }}
+          path: out-a/
+          if-no-files-found: ignore
