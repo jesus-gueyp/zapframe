@@ -9,7 +9,12 @@
 //! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
 //!   5 rect, 6 sprite); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
 //!   the rest are kind specific; a water layer has the simulation block offset (0 when it is not
-//!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour
+//!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour,
+//!   then words 15..19: Fresnel far and near, the offset of its reflection columns block (0 when
+//!   none) and of its splash record (0 when none)
+//! - reflection columns block: column count, then 4 words per column: source kind (0 disc layer,
+//!   1 point light), index of the source layer or light, half width, sideways distortion
+//! - splash record: DYN slot of the particles (x, y per particle), particle count, linear rgb
 //! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
 //!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
 //!   (point: x, y; directional: unit direction), linear rgb (ambient and directional pre-multiplied
@@ -59,6 +64,7 @@ pub(crate) struct SceneData {
     sprites: Vec<SpriteDyn>,
     lights: Vec<LightDyn>,
     falling: Vec<FallingDyn>,
+    splashes: Vec<SplashDyn>,
     /// Whether any light casts shadows, so the occluder pass has to run.
     pub has_shadows: bool,
     /// `canvas.loop`: signals are periodic over `period_s` and the last frames crossfade.
@@ -75,6 +81,18 @@ struct FallingDyn {
     off: usize,
     /// `(x, y, t_impact, fall_time_s, fall_from_y)` per drop.
     drops: Vec<(f64, f64, f64, f64, f64)>,
+}
+
+/// Ballistic splash of one water layer: every drop impact throws `particles` 1 px specks over the
+/// upper half circle (SEMANTICS v2), each with a fixed launch velocity.
+struct SplashDyn {
+    off: usize,
+    gravity: f64,
+    life: f64,
+    /// `(x, y, t_impact)` per drop.
+    drops: Vec<(f64, f64, f64)>,
+    /// Launch velocity `(vx, vy)` in px/s of every particle, per drop; `vy` points up (negative).
+    launch: Vec<Vec<(f64, f64)>>,
 }
 
 /// Schedule of the wave simulation. Simulation step `s` advances the lake from `s` to `s + 1`
@@ -206,6 +224,7 @@ impl SceneData {
         // Word 0 of the per-frame buffer is the time, then the crossfade slot and weight.
         let mut dyn_len = DYN_FIXED;
         let mut falling = Vec::new();
+        let mut splashes = Vec::new();
         let mut sim: Option<SimPlan> = None;
         let mut sim_off = 0usize;
         let frames = (cv.duration_s * f64::from(cv.fps)).round() as u32;
@@ -307,18 +326,80 @@ impl SceneData {
                         0
                     };
                     l.push(layer_sim_off as u32);
+                    let falling_off = dyn_len;
                     l.push(dyn_len as u32);
                     l.push(w.drops.len() as u32);
+                    dyn_len += 2 * w.drops.len();
                     push_rgb(&mut l, color(&w.drop_color));
+                    push_f(&mut l, w.reflection.fresnel_far);
+                    push_f(&mut l, w.reflection.fresnel_near);
+                    // Reflection columns: the source is a disc layer or a point light.
+                    let mut cols: Vec<u32> = Vec::new();
+                    for c in &w.reflection.columns {
+                        let layer = scene
+                            .layers
+                            .iter()
+                            .position(|x| matches!(x, Layer::Disc(_)) && x.id() == c.source);
+                        let light = scene
+                            .lights
+                            .iter()
+                            .position(|x| matches!(x, Light::Point(_)) && x.id() == c.source);
+                        let (kind, index) = match (layer, light) {
+                            (Some(i), _) => (0, i),
+                            (None, Some(i)) => (1, i),
+                            (None, None) => continue,
+                        };
+                        cols.extend([kind, index as u32]);
+                        push_f(&mut cols, c.halfwidth_px);
+                        push_f(&mut cols, c.distort_px);
+                    }
+                    if cols.is_empty() {
+                        l.push(0);
+                    } else {
+                        l.push((body_base + body.len()) as u32);
+                        body.push(cols.len() as u32 / 4);
+                        body.extend(cols);
+                    }
+                    match &w.splash {
+                        Some(sp) if !w.drops.is_empty() && sp.particles > 0 => {
+                            l.push((body_base + body.len()) as u32);
+                            body.push(dyn_len as u32);
+                            body.push(sp.particles * w.drops.len() as u32);
+                            push_rgb(&mut body, color(&sp.color));
+                            let launch = (0..w.drops.len())
+                                .map(|di| {
+                                    let mut r =
+                                        Mulberry32::new(scene.seed.wrapping_add(di as u32 + 1));
+                                    (0..sp.particles)
+                                        .map(|i| {
+                                            let ang = std::f64::consts::PI * f64::from(i + 1)
+                                                / f64::from(sp.particles + 1);
+                                            let speed = sp.speed_px_s[0]
+                                                + (sp.speed_px_s[1] - sp.speed_px_s[0]) * r.next();
+                                            (ang.cos() * speed, -ang.sin() * speed)
+                                        })
+                                        .collect()
+                                })
+                                .collect();
+                            splashes.push(SplashDyn {
+                                off: dyn_len,
+                                gravity: sp.gravity_px_s2,
+                                life: sp.life_s,
+                                drops: w.drops.iter().map(|d| (d.x, d.y, d.t_impact)).collect(),
+                                launch,
+                            });
+                            dyn_len += 2 * (sp.particles as usize) * w.drops.len();
+                        }
+                        _ => l.push(0),
+                    }
                     falling.push(FallingDyn {
-                        off: dyn_len,
+                        off: falling_off,
                         drops: w
                             .drops
                             .iter()
                             .map(|d| (d.x, d.y, d.t_impact, d.fall_time_s, d.fall_from_y))
                             .collect(),
                     });
-                    dyn_len += 2 * w.drops.len();
                     lit = has_lights;
                 }
                 Layer::Rect(r) => {
@@ -474,6 +555,7 @@ impl SceneData {
             stars: stars_dyn,
             sprites: sprites_dyn,
             falling,
+            splashes,
             looped,
             period_s: period,
             blend_frames: if looped {
@@ -522,6 +604,29 @@ impl SceneData {
                 }
                 out[layer.off + 2 * j] = pos.0 as u32;
                 out[layer.off + 2 * j + 1] = pos.1 as u32;
+            }
+        }
+        for sp in &self.splashes {
+            let mut at = sp.off;
+            for (di, &(x, y, t_impact)) in sp.drops.iter().enumerate() {
+                for &(vx, vy) in &sp.launch[di] {
+                    // Hidden marker (y = i32::MIN) unless the particle is in flight.
+                    let mut pos = (0i32, i32::MIN);
+                    for k in ks {
+                        let age = t + f64::from(*k) * self.period_s - t_impact;
+                        if age < 0.0 || age > sp.life {
+                            continue;
+                        }
+                        let py = y + vy * age + 0.5 * sp.gravity * age * age;
+                        // Back below the spawn height the particle is gone.
+                        if py <= y {
+                            pos = ((x + vx * age).floor() as i32, py.floor() as i32);
+                        }
+                    }
+                    out[at] = pos.0 as u32;
+                    out[at + 1] = pos.1 as u32;
+                    at += 2;
+                }
             }
         }
         for s in &self.sprites {

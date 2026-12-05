@@ -1,0 +1,361 @@
+{
+ "version": 0,
+ "name": "lake-drop",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10.0,
+  "loop": true
+ },
+ "seed": 2025,
+ "palette": [
+  "#01030e",
+  "#01081b",
+  "#011129",
+  "#001b36",
+  "#022642",
+  "#06314d",
+  "#0f3c58",
+  "#1a4762",
+  "#25526d",
+  "#315e77",
+  "#3e6980",
+  "#4f788c",
+  "#618698",
+  "#7b9fae",
+  "#a0bdc7",
+  "#c6dce2",
+  "#e6f1f3",
+  "#f9fcff",
+  "#261704",
+  "#482b0e",
+  "#6f4017",
+  "#9e5c1a",
+  "#c97f23",
+  "#eaaa40",
+  "#f6d480",
+  "#fcf2cd",
+  "#110602",
+  "#241104",
+  "#3d210b",
+  "#5d381e",
+  "#000205",
+  "#361e3b",
+  "#63355a",
+  "#9d587a",
+  "#190c07"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "sky",
+   "y0": 0,
+   "y1": 262,
+   "gradient": [
+    {
+     "y": 0,
+     "color": "#01030e"
+    },
+    {
+     "y": 120,
+     "color": "#011129"
+    },
+    {
+     "y": 200,
+     "color": "#06314d"
+    },
+    {
+     "y": 262,
+     "color": "#315e77"
+    }
+   ],
+   "dither": "bayer4"
+  },
+  {
+   "type": "stars",
+   "id": "stars",
+   "count": 70,
+   "x_range": [
+    0,
+    270
+   ],
+   "y_range": [
+    0,
+    215
+   ],
+   "twinkle_hz_range": [
+    0.2,
+    0.6
+   ],
+   "min_level": 0.3,
+   "color": "#c6dce2"
+  },
+  {
+   "type": "disc",
+   "id": "moon",
+   "x": 190,
+   "y": 104,
+   "r": 11,
+   "color": "#f9fcff",
+   "halo": {
+    "r": 34,
+    "color": 11,
+    "strength": 0.45
+   }
+  },
+  {
+   "type": "silhouette",
+   "id": "treeline",
+   "color": "#000205",
+   "base_y": 262,
+   "seed": 7,
+   "min_h": 7,
+   "max_h": 26,
+   "segment_w": 3
+  },
+  {
+   "type": "water",
+   "id": "lake",
+   "y0": 262,
+   "y1": 480,
+   "color_far": "#315e77",
+   "color_near": "#06314d",
+   "sim": {
+    "grid_scale": 2,
+    "wave_speed_px_s": 50.0,
+    "damping_per_s": 0.5,
+    "squash_far": 0.25,
+    "squash_near": 0.6,
+    "normal_strength": 8.0
+   },
+   "reflection": {
+    "fresnel_far": 0.6,
+    "fresnel_near": 0.25,
+    "columns": [
+     {
+      "source": "moon",
+      "halfwidth_px": 7,
+      "distort_px": 8
+     },
+     {
+      "source": "lantern-light",
+      "halfwidth_px": 5,
+      "distort_px": 5
+     }
+    ]
+   },
+   "drops": [
+    {
+     "x": 172,
+     "y": 396,
+     "t_impact": 1.2,
+     "fall_from_y": 150,
+     "fall_time_s": 0.5,
+     "radius_px": 2.5,
+     "strength": 1.0
+    },
+    {
+     "x": 206,
+     "y": 424,
+     "t_impact": 2.2,
+     "fall_from_y": 150,
+     "fall_time_s": 0.5,
+     "radius_px": 2.5,
+     "strength": 1.0
+    },
+    {
+     "x": 128,
+     "y": 372,
+     "t_impact": 5.0,
+     "fall_from_y": 150,
+     "fall_time_s": 0.5,
+     "radius_px": 2.2,
+     "strength": 0.9
+    },
+    {
+     "x": 160,
+     "y": 430,
+     "t_impact": 6.0,
+     "fall_from_y": 150,
+     "fall_time_s": 0.5,
+     "radius_px": 2.5,
+     "strength": 1.0
+    }
+   ],
+   "drop_color": "#c6dce2",
+   "splash": {
+    "particles": 10,
+    "speed_px_s": [
+     55,
+     115
+    ],
+    "gravity_px_s2": 330,
+    "life_s": 0.55,
+    "color": "#c6dce2"
+   }
+  },
+  {
+   "type": "rect",
+   "id": "post-1",
+   "x0": 18,
+   "y0": 312,
+   "x1": 21,
+   "y1": 336,
+   "color": "#110602",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "post-2",
+   "x0": 58,
+   "y0": 312,
+   "x1": 61,
+   "y1": 336,
+   "color": "#110602",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "post-3",
+   "x0": 98,
+   "y0": 312,
+   "x1": 101,
+   "y1": 336,
+   "color": "#110602",
+   "lit": true,
+   "occludes_light": true
+  },
+  {
+   "type": "rect",
+   "id": "planks",
+   "x0": 0,
+   "y0": 305,
+   "x1": 120,
+   "y1": 312,
+   "color": "#5d381e",
+   "edge_color": "#6f4017",
+   "gaps": {
+    "every_px": 9,
+    "color": "#110602"
+   },
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "lantern-body",
+   "x0": 38,
+   "y0": 298,
+   "x1": 42,
+   "y1": 305,
+   "color": "#5d381e",
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "lantern-glass",
+   "x0": 39,
+   "y0": 299,
+   "x1": 41,
+   "y1": 302,
+   "color": "#fcf2cd"
+  },
+  {
+   "type": "sprite_instance",
+   "id": "character",
+   "sprite": "character",
+   "x": 56,
+   "y": 305,
+   "anchor": "bottom_left",
+   "normals": "bevel",
+   "rim": {
+    "color": "#eaaa40",
+    "strength": 0.6
+   },
+   "breath": {
+    "rows": [
+     0,
+     8
+    ],
+    "amplitude_px": 1,
+    "period_s": 2.5,
+    "shape": "sine"
+   }
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "ambient",
+   "color": "#3e6980",
+   "strength": 0.5
+  },
+  {
+   "type": "directional",
+   "id": "moonlight",
+   "dir": [
+    -0.45,
+    0.35,
+    0.82
+   ],
+   "color": "#618698",
+   "strength": 0.6
+  },
+  {
+   "type": "point",
+   "id": "lantern-light",
+   "x": 40,
+   "y": 300.5,
+   "color": "#eaaa40",
+   "radius": 84,
+   "intensity": 1.8,
+   "flicker": [
+    {
+     "amp": 0.12,
+     "hz": 7.0,
+     "phase": 0.0
+    },
+    {
+     "amp": 0.08,
+     "hz": 11.0,
+     "phase": 1.3
+    }
+   ],
+   "casts_shadows": true
+  }
+ ],
+ "sprites": [
+  {
+   "id": "character",
+   "legend": {
+    ".": null,
+    "h": 31,
+    "c": 32,
+    "l": 33,
+    "s": 22,
+    "k": 34
+   },
+   "grid": [
+    "...hhh....",
+    "..hhhhh...",
+    "..hhhcs...",
+    "..hhhcs...",
+    "...hhh....",
+    "..hcccc...",
+    ".hccccll..",
+    ".hcccclls.",
+    ".hcccllll.",
+    ".hhccllll.",
+    ".hhhcclll.",
+    "..hhhccc..",
+    "..hk..kk..",
+    "..k....k..",
+    "..kk...kk."
+   ],
+   "occludes_light": true
+  }
+ ]
+}

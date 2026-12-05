@@ -164,8 +164,10 @@ fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
     return l;
 }
 
-// albedo * (ambient + sum directional * max(0, n.dir) + sum point), lights in scene order.
-fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
+// albedo * (ambient + sum directional * max(0, n.dir) + sum point), lights in scene order. Water
+// skips the point lights (`points` false): it has no diffuse response to them, only glints and
+// reflection columns, so a lantern never paints a lit disc on the lake.
+fn shade_sel(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, points: bool) -> vec3<f32> {
     let lb = D[7];
     var l = vec3<f32>(0.0);
     for (var k = 0u; k < D[lb]; k++) {
@@ -173,10 +175,14 @@ fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<
         switch D[o] {
             case 0u: { l += rgb3(o + 4u); }
             case 1u: { l += rgb3(o + 4u) * max(0.0, dot(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)))); }
-            default: { l += point_term(o, p, ipx, n); }
+            default: { if (points) { l += point_term(o, p, ipx, n); } }
         }
     }
     return albedo * l;
+}
+
+fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
+    return shade_sel(albedo, n, p, ipx, true);
 }
 
 // Rim of a sprite pixel: an edge pixel (an empty 4-neighbour) glows towards each point light that
@@ -360,12 +366,98 @@ fn water_glints(n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
     return g;
 }
 
-// A water pixel: diffuse light plus glints when the scene has lights, else the plain albedo.
-fn finish_water(b: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32> {
+// ---------------------------------------------------------------- reflections
+
+// A reflected pixel is read this far (px) sideways and vertically per unit of the ripple normal, so
+// the mirror image wobbles with the ripples.
+const REFLECT_DX: f32 = 14.0;
+const REFLECT_DY: f32 = 8.0;
+// Rows a light column's segments move per unit of the ripple normal's y.
+const COLUMN_ROW_K: f32 = 5.0;
+
+// Stable 32-bit integer hash (PCG family) and a value in [0, 1) from two integers. World-stable
+// means the inputs are pixel rows and column indices, never the frame.
+fn hash_u(x: u32) -> u32 {
+    var h = x * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    return (h >> 22u) ^ h;
+}
+
+fn rand01(a: u32, b: u32) -> f32 {
+    return f32(hash_u(a * 0x9E3779B9u ^ hash_u(b)) & 0xFFFFFFu) / 16777216.0;
+}
+
+// Everything the water reflects: the layers before layer `wl` that sit above the waterline and
+// need no lighting (sky, stars, disc and halo, silhouette), composed at pixel (px, py). No dither:
+// a reflection is mixed into the water by the Fresnel factor.
+fn backdrop(wl: u32, px: i32, py: i32) -> vec3<f32> {
+    var c = vec4<f32>(0.0);
+    for (var i = 0u; i < wl; i++) {
+        let b = D[5] + i * LW;
+        if (D[b] <= 3u) { c = bg_layer(b, px, py, c); }
+    }
+    return c.rgb;
+}
+
+// Light columns (the moon, the lantern): per-row segments of the light's colour below its source.
+// Each row has its own hash for the segment's offset, width and whether it lights at all, so the
+// column breaks into dashes; the ripple normal moves a dash sideways and shifts which hash a row
+// sees. The column narrows, dims and thins out with distance below the source.
+fn column_light(b: u32, p: vec2<f32>, n: vec3<f32>, f: f32) -> vec3<f32> {
+    let cb = D[b + 17u];
+    if (cb == 0u) { return vec3<f32>(0.0); }
+    let y1 = fw(b + 2u);
+    let tilt = length(n.xy);
+    var add = vec3<f32>(0.0);
+    for (var k = 0u; k < D[cb]; k++) {
+        let o = cb + 1u + k * 4u;
+        var sx = 0.0;
+        var top = fw(b + 1u);
+        var tint = vec3<f32>(0.0);
+        var level = 1.0;
+        if (D[o] == 0u) {
+            let lb = D[5] + D[o + 1u] * LW;
+            sx = fw(lb + 1u);
+            tint = rgb3(lb + 4u);
+        } else {
+            let lo = D[7] + 8u + D[o + 1u] * 12u;
+            sx = fw(lo + 1u);
+            // A light hangs LIGHT_H px above the surface, so its column starts that far below it.
+            top = fw(lo + 2u) + LIGHT_H;
+            tint = rgb3(lo + 4u);
+            level = bitcast<f32>(DYN[D[lo + 10u]]);
+        }
+        if (p.y <= top) { continue; }
+        let hw = fw(o + 2u);
+        let nt = clamp((p.y - top) / max(y1 - top, 1.0), 0.0, 1.0);
+        let row = u32(max(i32(floor(p.y + n.y * COLUMN_ROW_K)), 0));
+        let h_off = rand01(row, k * 3u);
+        let h_wid = rand01(row, k * 3u + 1u);
+        let h_on = rand01(row, k * 3u + 2u);
+        let cover = 0.7 - 0.4 * nt + min(tilt * 6.0, 0.3);
+        let half = hw * (1.0 - 0.7 * nt) * (0.3 + 0.7 * h_wid);
+        let cx = sx + (h_off - 0.5) * hw * 1.2 + n.x * fw(o + 3u);
+        if (h_on < cover && abs(p.x - cx) < half) {
+            add += tint * (level * f * 0.9 * (1.0 - 0.55 * nt));
+        }
+    }
+    return add;
+}
+
+// A water pixel: diffuse light (ambient and directional) plus glints, mixed toward the mirrored scene by Fresnel, plus the
+// light columns. Without lights the plain albedo (flat water does not reflect).
+fn finish_water(b: u32, wl: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32> {
     if (!lights_on()) { return atmo(albedo, b); }
     let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
     let ipx = vec2<i32>(px, py);
-    return atmo(shade(albedo, n, p, ipx) + water_glints(n, p, ipx), b);
+    let lit = atmo(shade_sel(albedo, n, p, ipx, false) + water_glints(n, p, ipx), b);
+    let y0 = fw(b + 1u);
+    let t = clamp((p.y - y0) / max(fw(b + 2u) - y0, 1e-6), 0.0, 1.0);
+    let f = mix(fw(b + 15u), fw(b + 16u), t);
+    let ym = 2.0 * y0 - p.y + n.y * REFLECT_DY;
+    let my = clamp(i32(floor(ym)), 0, max(i32(floor(y0)) - 1, 0));
+    let mx = clamp(i32(floor(p.x + n.x * REFLECT_DX)), 0, i32(D[0]) - 1);
+    return mix(lit, backdrop(wl, mx, my), f) + column_light(b, p, n, f);
 }
 
 // ---------------------------------------------------------------- passes
@@ -408,6 +500,53 @@ fn occlude(@builtin(global_invocation_id) gid: vec3<u32>) {
     OCC[gid.y * w + gid.x] = hit;
 }
 
+// One backdrop layer (kinds 0..3: sky, stars, disc + halo, silhouette) applied at pixel (px, py)
+// over `c` (rgb linear colour, w the dither flag). Shared by `compose` and the water reflection.
+fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
+    let fx = f32(px) + 0.5;
+    let fy = f32(py) + 0.5;
+    let ry = f32(py);
+    var col = c0.rgb;
+    var dith = c0.w;
+    switch D[b] {
+        case 0u: { // sky_gradient
+            if (ry >= fw(b + 1u) && ry < fw(b + 2u)) {
+                col = atmo(sky_color(b, fy), b);
+                dith = select(0.0, 1.0, D[b + 5u] == 1u);
+            }
+        }
+        case 1u: { // stars (additive, 1 px)
+            let cnt = D[b + 1u];
+            let so = D[b + 2u];
+            for (var j = 0u; j < cnt; j++) {
+                if (D[so + j * 4u] == u32(px) && D[so + j * 4u + 1u] == u32(py)) {
+                    col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]) * fade(b);
+                    dith = 0.0; // only the sky is dithered
+                }
+            }
+        }
+        case 2u: { // disc + additive halo
+            let d = length(vec2<f32>(fx - fw(b + 1u), fy - fw(b + 2u)));
+            let hr = fw(b + 7u);
+            if (hr > 0.0 && d < hr) {
+                let k = 1.0 - d / hr;
+                col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
+                if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
+            }
+            if (d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
+        }
+        default: { // silhouette
+            let ci = u32(px) / D[b + 2u];
+            if (ci < D[b + 4u]) {
+                let hh = f32(D[D[b + 3u] + ci]);
+                let base = fw(b + 1u);
+                if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
+            }
+        }
+    }
+    return vec4<f32>(col, dith);
+}
+
 @compute @workgroup_size(8, 8)
 fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = D[0];
@@ -424,39 +563,10 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < D[4]; i++) {
         let b = D[5] + i * LW;
         switch D[b] {
-            case 0u: { // sky_gradient
-                if (ry >= fw(b + 1u) && ry < fw(b + 2u)) {
-                    col = atmo(sky_color(b, fy), b);
-                    dith = select(0.0, 1.0, D[b + 5u] == 1u);
-                }
-            }
-            case 1u: { // stars (additive, 1 px)
-                let cnt = D[b + 1u];
-                let so = D[b + 2u];
-                for (var j = 0u; j < cnt; j++) {
-                    if (D[so + j * 4u] == gid.x && D[so + j * 4u + 1u] == gid.y) {
-                        col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]) * fade(b);
-                        dith = 0.0; // only the sky is dithered
-                    }
-                }
-            }
-            case 2u: { // disc + additive halo
-                let d = length(vec2<f32>(fx - fw(b + 1u), fy - fw(b + 2u)));
-                let hr = fw(b + 7u);
-                if (hr > 0.0 && d < hr) {
-                    let k = 1.0 - d / hr;
-                    col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
-                    if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
-                }
-                if (d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
-            }
-            case 3u: { // silhouette
-                let ci = u32(px) / D[b + 2u];
-                if (ci < D[b + 4u]) {
-                    let hh = f32(D[D[b + 3u] + ci]);
-                    let base = fw(b + 1u);
-                    if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
-                }
+            case 0u, 1u, 2u, 3u: { // sky, stars, disc + halo, silhouette
+                let c = bg_layer(b, px, py, vec4<f32>(col, dith));
+                col = c.rgb;
+                dith = c.w;
             }
             case 4u: { // water: vertical gradient, lit by the height normal when simulated
                 let y0 = fw(b + 1u);
@@ -465,7 +575,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let t = clamp((fy - y0) / max(y1 - y0, 1e-6), 0.0, 1.0);
                     var wn = FLAT;
                     if (D[b + 9u] != 0u) { wn = water_normal(D[b + 9u], vec2<f32>(fx, fy)); }
-                    col = finish_water(b, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
+                    col = finish_water(b, i, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
                     dith = 0.0;
                 }
                 // Falling drops: 1x2 px specks of the drop colour, anywhere on the canvas.
@@ -473,6 +583,15 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let dy = bitcast<i32>(DYN[D[b + 10u] + j * 2u + 1u]);
                     if (dy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[b + 10u] + j * 2u]) && (py == dy || py == dy + 1)) {
                         col = rgb3(b + 12u);
+                        dith = 0.0;
+                    }
+                }
+                // Splash particles: 1 px of the splash colour, emissive (computed per frame on the CPU).
+                let sr = D[b + 18u];
+                for (var j = 0u; sr != 0u && j < D[sr + 1u]; j++) {
+                    let sy = bitcast<i32>(DYN[D[sr] + j * 2u + 1u]);
+                    if (sy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[sr] + j * 2u]) && py == sy) {
+                        col = rgb3(sr + 2u);
                         dith = 0.0;
                     }
                 }

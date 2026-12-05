@@ -4,7 +4,9 @@
 //! pixel (ambient, directional and point lights with flicker, cast shadows, bevel normals, rim
 //! light) and `atmosphere` fades deep layers, all in linear light before palette quantization. The
 //! water of a lit scene runs a damped 2D wave simulation on a grid finer than the pixels; its height
-//! gradient is the surface normal. The CPU precomputes the RNG-driven data (stars, silhouette
+//! gradient is the surface normal. The lake mirrors the sky, stars, moon and treeline by Fresnel (read
+//! at the ripple-displaced mirrored pixel), adds broken light columns for the moon and the lantern and
+//! draws ballistic splash particles; see `docs/scene-semantics.md`. The CPU precomputes the RNG-driven data (stars, silhouette
 //! heights, sprite atlas and normals, light records); the GPU runs `occlude` (only with shadow
 //! casters), `compose` (layers per internal pixel), `blend` (only in the crossfade window of a
 //! looping clip), `quantize` (nearest palette colour in OKLab, Bayer-4 dither on the sky) and
