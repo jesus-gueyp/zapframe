@@ -328,7 +328,7 @@ fn fire_pixel(b: u32, px: i32, py: i32, c0: vec3<f32>) -> vec4<f32> {
             let idx = min(u32(s * f32(sn)), sn - 1u);
             var lit = rgb3(D[b + 8u] + idx * 3u);
             if (D[b + 21u] == 1u && lights_on()) {
-                lit = shade_sel(lit, FLAT, vec2<f32>(fx, fy), vec2<i32>(px, py), false);
+                lit = shade_sel(lit, FLAT, vec2<f32>(fx, fy), vec2<i32>(px, py), false, 0u);
             }
             col = mix(col, atmo(lit, b), a);
             painted = 1.0;

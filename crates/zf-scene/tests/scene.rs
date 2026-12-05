@@ -557,6 +557,9 @@ fn schema_names_the_lighting_fields() {
         "shadow_strength",
         "normals",
         "bevel",
+        "dome",
+        "lit_dither",
+        "reflect_base_y",
         "rim",
     ] {
         assert!(
@@ -571,8 +574,11 @@ fn lighting_fields_are_accepted_when_valid() {
     let mut v = fixture();
     v["atmosphere"] = json!({ "color": "#6a7fb5", "strength": 0.6 });
     v["layers"][3]["depth"] = json!(0.8);
-    v["layers"][11]["normals"] = json!("bevel");
+    v["layers"][11]["normals"] = json!("dome");
     v["layers"][11]["lit"] = json!(true);
+    v["layers"][11]["lit_dither"] = json!(true);
+    v["layers"][11]["reflect_base_y"] = json!(336.0);
+    v["layers"][4]["lit_dither"] = json!(true);
     v["layers"][11]["rim"] = json!({ "color": "#ffd27a", "strength": 0.7 });
     v["lights"][2]["shadow_strength"] = json!(0.3);
     assert!(errors(&v).is_empty(), "{:#?}", errors(&v));

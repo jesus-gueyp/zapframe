@@ -6,7 +6,7 @@
 // DYN : per-frame data (crossfade slot and weight, breath shifts, star levels, light intensities,
 //       falling drops), written by the CPU every frame.
 // PIX : two blocks of one u32 per internal pixel: the palette index (IDX, words 0..w*h) and, after
-//       it, 1 where a layer that occludes light covers the pixel (OCC).
+//       it, the number plus 1 of the layer that occludes light at the pixel, 0 where none does (OCC).
 // SIM : the shared simulation state, f32 words, written only by the sim kernels. The lake's height
 //       field comes first (two levels A then B of gw * gh cells; every frame boundary has H(t) in A
 //       and H(t - dt) in B), then the step clock, then every fire and cloth; their offsets are in D
@@ -66,10 +66,12 @@ fn nearest(col: vec3<f32>) -> u32 {
     return best;
 }
 
+const BAYER2 = array<f32, 4>(0.0, 2.0, 3.0, 1.0);
 const BAYER4 = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
 
-// Pick between the two nearest palette colours with a Bayer-4 threshold (SEMANTICS.md).
-fn nearest_dither(col: vec3<f32>, x: u32, y: u32) -> u32 {
+// Pick between the two nearest palette colours with a Bayer-4 threshold (SEMANTICS.md). `amp` is
+// the share of the step between the two colours that is dithered (0.5 for the sky).
+fn nearest_dither(col: vec3<f32>, x: u32, y: u32, amp: f32) -> u32 {
     let lab = oklab(col);
     var a = 0u;
     var ad = 1e9;
@@ -84,7 +86,40 @@ fn nearest_dither(col: vec3<f32>, x: u32, y: u32) -> u32 {
     let ac = PLAB[c].xyz - A;
     let t = dot(lab - A, ac) / max(dot(ac, ac), 1e-12);
     let b = BAYER4[(y & 3u) * 4u + (x & 3u)] / 16.0 - 0.5;
-    return select(a, c, t + b * 0.5 > 0.5);
+    return select(a, c, t + b * amp > 0.5);
+}
+
+// Ordered dither of a lit surface or of the water: `a` is the nearest palette colour and `c` the
+// one that brackets the colour best with it, i.e. whose segment a-c passes closest to the colour
+// with the colour between the two, a short segment preferred. A light falloff or a reflected
+// gradient then fades from one ramp step into the next as a Bayer-4 pattern (the full range of the
+// step with 64 levels, world-stable) instead of snapping, and a colour between unrelated hues does not pick a
+// stray neighbour.
+fn nearest_dither_ramp(col: vec3<f32>, x: u32, y: u32) -> u32 {
+    let lab = oklab(col);
+    var a = 0u;
+    var ad = 1e9;
+    for (var i = 0u; i < D[3]; i++) {
+        let d = d2(lab, PLAB[i].xyz);
+        if (d < ad) { ad = d; a = i; }
+    }
+    let A = PLAB[a].xyz;
+    let v = lab - A;
+    var c = a;
+    var best = 1e9;
+    var tc = 0.0;
+    for (var i = 0u; i < D[3]; i++) {
+        let e = PLAB[i].xyz - A;
+        let ee = dot(e, e);
+        let t = dot(v, e) / max(ee, 1e-12);
+        if (i == a || t <= 0.0 || t > 1.0) { continue; }
+        let cost = d2(v, e * t) + 0.25 * ee;
+        if (cost < best) { best = cost; c = i; tc = t; }
+    }
+    // Bayer-8 (64 levels: the 4x4 matrix scaled up, plus the 2x2 matrix on its 4x4 tiles).
+    let m8 = 4.0 * BAYER4[(y & 3u) * 4u + (x & 3u)] + BAYER2[((y >> 2u) & 1u) * 2u + ((x >> 2u) & 1u)];
+    let b = (m8 + 0.5) / 64.0 - 0.5;
+    return select(a, c, tc + b > 0.5);
 }
 
 // ---------------------------------------------------------------- shapes
@@ -117,6 +152,18 @@ fn sprite_src(b: u32, px: i32, py: i32) -> i32 {
     return src * sw + gx;
 }
 
+// Colour of a rect layer's pixel (edge row, plank gaps), before lighting.
+fn rect_color(b: u32, px: i32, py: i32) -> vec3<f32> {
+    var c = rgb3(b + 5u);
+    if (D[b + 8u] == 1u && f32(py) < fw(b + 2u) + 1.0) { c = rgb3(b + 9u); }
+    let every = D[b + 12u];
+    if (every > 0u) {
+        let dx = px - i32(ceil(fw(b + 1u)));
+        if (dx >= 0 && (u32(dx) + 1u) % every == 0u) { c = rgb3(b + 13u); }
+    }
+    return c;
+}
+
 fn sprite_solid(b: u32, px: i32, py: i32) -> bool {
     let i = sprite_src(b, px, py);
     return i >= 0 && D[D[b + 5u] + u32(i)] != NONE;
@@ -136,18 +183,25 @@ fn sprite_normal(b: u32, idx: i32) -> vec3<f32> {
 // Lights block (D[7], 0 when absent): 8 header words, then 12 words per light.
 fn lights_on() -> bool { return D[7] != 0u && D[D[7]] > 0u; }
 
-fn occ_at(q: vec2<i32>) -> bool {
-    if (q.x < 0 || q.y < 0 || q.x >= i32(D[0]) || q.y >= i32(D[1])) { return false; }
-    return PIX[D[0] * D[1] + u32(q.y) * D[0] + u32(q.x)] != 0u;
+// Layer number plus 1 of the topmost layer that occludes light at pixel q, 0 where none does.
+fn occ_at(q: vec2<i32>) -> u32 {
+    if (q.x < 0 || q.y < 0 || q.x >= i32(D[0]) || q.y >= i32(D[1])) { return 0u; }
+    return PIX[D[0] * D[1] + u32(q.y) * D[0] + u32(q.x)];
 }
 
-// March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow.
-fn shadowed(p: vec2<f32>, ipx: vec2<i32>, dir: vec2<f32>, dist: f32) -> bool {
+// The id `occlude` writes for layer record b (and `me` for the layer being lit, 0 for none).
+fn layer_id(b: u32) -> u32 { return (b - D[5]) / LW + 1u; }
+
+// March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow, except
+// one of the layer being lit (`me`): a sprite never shadows itself, its own normals shade it, so
+// the side of a knight that faces the fire is lit and not eclipsed by the rest of the knight.
+fn shadowed(p: vec2<f32>, ipx: vec2<i32>, dir: vec2<f32>, dist: f32, me: u32) -> bool {
     var i = 1.0;
     loop {
         if (i >= dist) { break; }
         let q = vec2<i32>(floor(p + dir * i));
-        if (any(q != ipx) && occ_at(q)) { return true; }
+        let o = occ_at(q);
+        if (any(q != ipx) && o != 0u && o != me) { return true; }
         i += 1.0;
     }
     return false;
@@ -162,7 +216,7 @@ fn light_level(o: u32) -> f32 {
 }
 
 // Light of the point light record at o reaching pixel p with surface normal n.
-fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
+fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>, me: u32) -> vec3<f32> {
     let r = fw(o + 7u);
     let dv = vec2<f32>(fw(o + 1u), fw(o + 2u)) - p;
     let dist = length(dv);
@@ -171,14 +225,14 @@ fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
     k = k * k;
     let ndl = max(0.0, dot(n, normalize(vec3<f32>(dv, fw(o + 3u)))));
     var l = rgb3(o + 4u) * (light_level(o) * k * ndl);
-    if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
+    if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist, me)) { l = l * fw(o + 8u); }
     return l;
 }
 
 // albedo * (ambient + sum directional * max(0, n.dir) + sum point), lights in scene order. Water
 // skips the point lights (`points` false): it has no diffuse response to them, only glints and
 // reflection columns, so a lantern never paints a lit disc on the lake.
-fn shade_sel(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, points: bool) -> vec3<f32> {
+fn shade_sel(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, points: bool, me: u32) -> vec3<f32> {
     let lb = D[7];
     var l = vec3<f32>(0.0);
     for (var k = 0u; k < D[lb]; k++) {
@@ -186,14 +240,14 @@ fn shade_sel(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, poin
         switch D[o] {
             case 0u: { l += rgb3(o + 4u); }
             case 1u: { l += rgb3(o + 4u) * max(0.0, dot(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)))); }
-            default: { if (points) { l += point_term(o, p, ipx, n); } }
+            default: { if (points) { l += point_term(o, p, ipx, n, me); } }
         }
     }
     return albedo * l;
 }
 
-fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
-    return shade_sel(albedo, n, p, ipx, true);
+fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, me: u32) -> vec3<f32> {
+    return shade_sel(albedo, n, p, ipx, true, me);
 }
 
 // Rim of a sprite pixel: an edge pixel (an empty 4-neighbour) glows towards each point light that
@@ -237,12 +291,18 @@ fn atmo(c: vec3<f32>, b: u32) -> vec3<f32> {
 // Additive layers (stars, halo) fade by the same factor instead of mixing.
 fn fade(b: u32) -> f32 { return 1.0 - haze(b); }
 
+// Dither flag value (HDR.w) of a layer: 2 when its lit result is dithered (flag bit 0 of word 23),
+// else 0. Unlit layers and scenes without lights never dither.
+fn lit_dither(b: u32) -> f32 {
+    return select(0.0, 2.0, (D[b + 23u] & 1u) != 0u && D[b + 21u] == 1u && lights_on());
+}
+
 // A lit layer's colour at a pixel (sprites add their rim light); unlit layers and scenes without lights pass albedo through.
 fn finish(b: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32> {
     var c = albedo;
     if (D[b + 21u] == 1u && lights_on()) {
         let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
-        c = shade(albedo, n, p, vec2<i32>(px, py));
+        c = shade(albedo, n, p, vec2<i32>(px, py), layer_id(b));
         if (D[b] == 6u && D[b + 11u] == 1u) { c += rim_term(b, px, py, p); }
     }
     return atmo(c, b);
@@ -370,7 +430,7 @@ fn water_glints(n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
             var f = 1.0 - dist / r;
             f = f * f;
             var l = rgb3(o + 4u) * (light_level(o) * f * glint(n, vec3<f32>(dv, fw(o + 3u))));
-            if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
+            if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist, 0u)) { l = l * fw(o + 8u); }
             g += l;
         }
     }
@@ -385,6 +445,11 @@ const REFLECT_DX: f32 = 14.0;
 const REFLECT_DY: f32 = 8.0;
 // Rows a light column's segments move per unit of the ripple normal's y.
 const COLUMN_ROW_K: f32 = 5.0;
+// Fresnel gain of a mirrored object over the sky's (a near object reflects more of itself).
+const OBJECT_REFLECT_GAIN: f32 = 2.2;
+// Share of rows lit, and brightness (times Fresnel), of a disc's glitter slivers.
+const GLITTER_COVER: f32 = 0.7;
+const GLITTER_GAIN: f32 = 1.6;
 
 // Stable 32-bit integer hash (PCG family) and a value in [0, 1) from two integers. World-stable
 // means the inputs are pixel rows and column indices, never the frame.
@@ -401,13 +466,53 @@ fn rand01(a: u32, b: u32) -> f32 {
 // Everything the water reflects: the layers before layer `wl` that sit above the waterline and
 // need no lighting (sky, stars, disc and halo, silhouette), composed at pixel (px, py). No dither:
 // a reflection is mixed into the water by the Fresnel factor.
+// A disc that a light column names as its source is not mirrored as a disc: the column draws its
+// reflection as glitter (see `column_light`).
+fn is_column_source(wb: u32, layer: u32) -> bool {
+    let cb = D[wb + 17u];
+    for (var k = 0u; cb != 0u && k < D[cb]; k++) {
+        if (D[cb + 1u + k * 4u] == 0u && D[cb + 2u + k * 4u] == layer) { return true; }
+    }
+    return false;
+}
+
 fn backdrop(wl: u32, px: i32, py: i32) -> vec3<f32> {
+    let wb = D[5] + wl * LW;
     var c = vec4<f32>(0.0);
     for (var i = 0u; i < wl; i++) {
         let b = D[5] + i * LW;
-        if (D[b] <= 3u) { c = bg_layer(b, px, py, c); }
+        if (D[b] <= 3u) { c = bg_layer(b, px, py, c, !(D[b] == 2u && is_column_source(wb, i))); }
     }
     return c.rgb;
+}
+
+// Lit objects the water mirrors: the layers after the water that carry `reflect_base_y` (flag bit
+// 1 of word 23, the base line in word 19), later layers over earlier ones. Pixel p of the water
+// shows the object pixel mirrored about the object's own base line, where it meets the water, so
+// posts and a dock standing in the lake continue below their base. Returns the object's lit colour
+// and w = 1 on a hit, 0 when no object is there.
+fn reflected_objects(wl: u32, p: vec2<f32>, n: vec3<f32>) -> vec4<f32> {
+    var r = vec4<f32>(0.0);
+    for (var i = wl + 1u; i < D[4]; i++) {
+        let b = D[5] + i * LW;
+        if ((D[b + 23u] & 2u) == 0u || (D[b] != 5u && D[b] != 6u)) { continue; }
+        let base = fw(b + 19u);
+        let sy = 2.0 * base - p.y + n.y * REFLECT_DY;
+        if (sy >= base) { continue; }
+        let sx = clamp(i32(floor(p.x + n.x * REFLECT_DX)), 0, i32(D[0]) - 1);
+        let sp = vec2<i32>(sx, i32(floor(sy)));
+        if (sp.y < 0) { continue; }
+        if (D[b] == 5u && rect_hit(b, f32(sp.x), f32(sp.y))) {
+            r = vec4<f32>(finish(b, rect_color(b, sp.x, sp.y), FLAT, sp.x, sp.y), 1.0);
+        } else if (D[b] == 6u) {
+            let src = sprite_src(b, sp.x, sp.y);
+            if (src >= 0 && D[D[b + 5u] + u32(src)] != NONE) {
+                let v = D[D[b + 5u] + u32(src)];
+                r = vec4<f32>(finish(b, pal_lin(v), sprite_normal(b, src), sp.x, sp.y), 1.0);
+            }
+        }
+    }
+    return r;
 }
 
 // Light columns (the moon, the lantern): per-row segments of the light's colour below its source.
@@ -451,6 +556,23 @@ fn column_light(b: u32, p: vec2<f32>, n: vec3<f32>, f: f32) -> vec3<f32> {
         if (h_on < cover && abs(p.x - cx) < half) {
             add += tint * (level * f * 0.9 * (1.0 - 0.55 * nt));
         }
+        // A disc's own reflection is part of its column: where the mirrored disc would be, rows
+        // widen to its chord and light up as slivers, hash-broken like the rest of the column.
+        if (D[o] == 0u) {
+            let lb = D[5] + D[o + 1u] * LW;
+            let r = fw(lb + 3u);
+            let dy = p.y + n.y * COLUMN_ROW_K - (2.0 * fw(b + 1u) - fw(lb + 2u));
+            if (abs(dy) < r) {
+                let chord = sqrt(r * r - dy * dy);
+                let s_off = rand01(row, k * 3u + 100u);
+                let s_wid = rand01(row, k * 3u + 101u);
+                let s_on = rand01(row, k * 3u + 102u);
+                let sc = sx + (s_off - 0.5) * chord * 0.6 + n.x * fw(o + 3u);
+                if (s_on < GLITTER_COVER + min(tilt * 6.0, 0.2) && abs(p.x - sc) < chord * (0.25 + 0.75 * s_wid)) {
+                    add += tint * min(f * GLITTER_GAIN, 1.0);
+                }
+            }
+        }
     }
     return add;
 }
@@ -461,14 +583,23 @@ fn finish_water(b: u32, wl: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i
     if (!lights_on()) { return atmo(albedo, b); }
     let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
     let ipx = vec2<i32>(px, py);
-    let lit = atmo(shade_sel(albedo, n, p, ipx, false) + water_glints(n, p, ipx), b);
+    let lit = atmo(shade_sel(albedo, n, p, ipx, false, 0u) + water_glints(n, p, ipx), b);
     let y0 = fw(b + 1u);
     let t = clamp((p.y - y0) / max(fw(b + 2u) - y0, 1e-6), 0.0, 1.0);
     let f = mix(fw(b + 15u), fw(b + 16u), t);
     let ym = 2.0 * y0 - p.y + n.y * REFLECT_DY;
     let my = clamp(i32(floor(ym)), 0, max(i32(floor(y0)) - 1, 0));
     let mx = clamp(i32(floor(p.x + n.x * REFLECT_DX)), 0, i32(D[0]) - 1);
-    return mix(lit, backdrop(wl, mx, my), f) + column_light(b, p, n, f);
+    // Lit objects (dock, posts, lantern, character) reflect more clearly than the far sky, and
+    // the reflection is darkened by the same Fresnel factor.
+    let ro = reflected_objects(wl, p, n);
+    var refl = backdrop(wl, mx, my);
+    var fr = f;
+    if (ro.w > 0.5) {
+        refl = ro.rgb * 0.8;
+        fr = min(f * OBJECT_REFLECT_GAIN, 0.9);
+    }
+    return mix(lit, refl, fr) + column_light(b, p, n, f);
 }
 
 // ---------------------------------------------------------------- passes
@@ -505,15 +636,16 @@ fn occlude(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < D[4]; i++) {
         let b = D[5] + i * LW;
         if (D[b + 22u] != 1u) { continue; }
-        if (D[b] == 5u && rect_hit(b, f32(px), f32(py))) { hit = 1u; }
-        if (D[b] == 6u && sprite_solid(b, px, py)) { hit = 1u; }
+        if (D[b] == 5u && rect_hit(b, f32(px), f32(py))) { hit = layer_id(b); }
+        if (D[b] == 6u && sprite_solid(b, px, py)) { hit = layer_id(b); }
     }
     PIX[w * D[1] + gid.y * w + gid.x] = hit;
 }
 
 // One backdrop layer (kinds 0..3: sky, stars, disc + halo, silhouette) applied at pixel (px, py)
 // over `c` (rgb linear colour, w the dither flag). Shared by `compose` and the water reflection.
-fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
+// `body` false skips the solid disc of a disc layer (its halo stays).
+fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>, body: bool) -> vec4<f32> {
     let fx = f32(px) + 0.5;
     let fy = f32(py) + 0.5;
     let ry = f32(py);
@@ -544,7 +676,7 @@ fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
                 col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
                 if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
             }
-            if (d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
+            if (body && d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
         }
         default: { // silhouette
             let ci = u32(px) / D[b + 2u];
@@ -575,7 +707,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
         let b = D[5] + i * LW;
         switch D[b] {
             case 0u, 1u, 2u, 3u: { // sky, stars, disc + halo, silhouette
-                let c = bg_layer(b, px, py, vec4<f32>(col, dith));
+                let c = bg_layer(b, px, py, vec4<f32>(col, dith), true);
                 col = c.rgb;
                 dith = c.w;
             }
@@ -587,7 +719,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     var wn = FLAT;
                     if (D[b + 9u] != 0u) { wn = water_normal(D[b + 9u], vec2<f32>(fx, fy)); }
                     col = finish_water(b, i, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
-                    dith = 0.0;
+                    dith = lit_dither(b);
                 }
                 // Falling drops: 1x2 px specks of the drop colour, anywhere on the canvas.
                 for (var j = 0u; j < D[b + 11u]; j++) {
@@ -608,18 +740,9 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
             case 5u: { // rect
-                let x0 = fw(b + 1u);
-                let y0 = fw(b + 2u);
                 if (rect_hit(b, rx, ry)) {
-                    var c = rgb3(b + 5u);
-                    if (D[b + 8u] == 1u && ry < y0 + 1.0) { c = rgb3(b + 9u); }
-                    let every = D[b + 12u];
-                    if (every > 0u) {
-                        let dx = px - i32(ceil(x0));
-                        if (dx >= 0 && (u32(dx) + 1u) % every == 0u) { c = rgb3(b + 13u); }
-                    }
-                    col = finish(b, c, FLAT, px, py);
-                    dith = 0.0;
+                    col = finish(b, rect_color(b, px, py), FLAT, px, py);
+                    dith = lit_dither(b);
                 }
             }
             case 6u: { // sprite_instance with breath
@@ -628,7 +751,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let v = D[D[b + 5u] + u32(src)];
                     if (v != NONE) {
                         col = finish(b, pal_lin(v), sprite_normal(b, src), px, py);
-                        dith = 0.0;
+                        dith = lit_dither(b);
                     }
                 }
             }
@@ -674,8 +797,10 @@ fn quantize(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= w || gid.y >= D[1]) { return; }
     let i = gid.y * w + gid.x;
     let c = HDR[i];
-    if (c.w > 0.5) {
-        PIX[i] = nearest_dither(c.rgb, gid.x, gid.y);
+    if (c.w > 1.5) {
+        PIX[i] = nearest_dither_ramp(c.rgb, gid.x, gid.y);
+    } else if (c.w > 0.5) {
+        PIX[i] = nearest_dither(c.rgb, gid.x, gid.y, 0.5);
     } else {
         PIX[i] = nearest(c.rgb);
     }

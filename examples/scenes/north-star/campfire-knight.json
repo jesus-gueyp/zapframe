@@ -163,7 +163,8 @@
    "x": 0,
    "y": 250,
    "anchor": "top_left",
-   "lit": true
+   "lit": true,
+   "lit_dither": true
   },
   {
    "type": "sprite_instance",
@@ -187,7 +188,7 @@
    "y": 290,
    "anchor": "top_left",
    "lit": true,
-   "normals": "bevel",
+   "normals": "dome",
    "rim": {
     "color": 42,
     "strength": 0.6
@@ -201,7 +202,7 @@
    "y": 264,
    "anchor": "top_left",
    "lit": true,
-   "normals": "bevel",
+   "normals": "dome",
    "rim": {
     "color": 42,
     "strength": 0.6
@@ -229,7 +230,7 @@
    "y": 226,
    "anchor": "top_left",
    "lit": true,
-   "normals": "bevel",
+   "normals": "dome",
    "rim": {
     "color": 42,
     "strength": 0.6
@@ -358,13 +359,13 @@
    "type": "ambient",
    "id": "ambient",
    "color": 8,
-   "strength": 0.8
+   "strength": 0.5
   },
   {
    "type": "directional",
    "id": "moon",
    "dir": [
-    -0.45,
+    0.45,
     -0.75,
     0.5
    ],

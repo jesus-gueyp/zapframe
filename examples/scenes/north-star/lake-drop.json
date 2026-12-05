@@ -194,7 +194,8 @@
     "gravity_px_s2": 330,
     "life_s": 0.55,
     "color": "#c6dce2"
-   }
+   },
+   "lit_dither": true
   },
   {
    "type": "rect",
@@ -205,7 +206,8 @@
    "y1": 336,
    "color": "#110602",
    "lit": true,
-   "occludes_light": true
+   "occludes_light": true,
+   "reflect_base_y": 336
   },
   {
    "type": "rect",
@@ -216,7 +218,8 @@
    "y1": 336,
    "color": "#110602",
    "lit": true,
-   "occludes_light": true
+   "occludes_light": true,
+   "reflect_base_y": 336
   },
   {
    "type": "rect",
@@ -227,7 +230,8 @@
    "y1": 336,
    "color": "#110602",
    "lit": true,
-   "occludes_light": true
+   "occludes_light": true,
+   "reflect_base_y": 336
   },
   {
    "type": "rect",
@@ -242,7 +246,8 @@
     "every_px": 9,
     "color": "#110602"
    },
-   "lit": true
+   "lit": true,
+   "reflect_base_y": 336
   },
   {
    "type": "rect",
@@ -252,7 +257,8 @@
    "x1": 42,
    "y1": 305,
    "color": "#5d381e",
-   "lit": true
+   "lit": true,
+   "reflect_base_y": 336
   },
   {
    "type": "rect",
@@ -261,7 +267,8 @@
    "y0": 299,
    "x1": 41,
    "y1": 302,
-   "color": "#fcf2cd"
+   "color": "#fcf2cd",
+   "reflect_base_y": 336
   },
   {
    "type": "sprite_instance",
@@ -283,7 +290,8 @@
     "amplitude_px": 1,
     "period_s": 2.5,
     "shape": "sine"
-   }
+   },
+   "reflect_base_y": 336
   }
  ],
  "lights": [

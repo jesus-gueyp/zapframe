@@ -50,7 +50,12 @@ scene without lights renders every layer flat, byte for byte as before lights ex
 - `lit = albedo * (ambient + sum directional * max(0, n.dir) + sum point)`.
 - A point light can be driven by a fire (see Fire-driven light).
 - Ambient and directional colours are pre-multiplied by their `strength`. Flat surfaces use
-  `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge.
+  `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge, and
+  sprites with `normals: dome` round the whole silhouette: the normal of an opaque cell tilts away from
+  the centre of the sprite's opaque bounding box like an ellipsoid with that box's half width and half
+  height as semi-axes, `n.xy = 0.9 * (cell - centre) / half size` (clamped to length 0.9), so the side
+  facing a light reads lit and the far side dark, whatever the sprite's size. Use `dome` for compact
+  bodies (a knight, a rock, a shield) and `bevel` for thin or tall shapes (a sword, trees).
 - Point light: `color * I(t) * (1 - d/radius)^2 * n.L` for `d < radius`, where `L` points to the light
   raised `height_px` (default `12`) in front of the canvas (so flat surfaces dim with distance but never
   go black next to the light; a taller light, say 70 for a campfire, lights flat faces and a sprite's flat
@@ -58,7 +63,11 @@ scene without lights renders every layer flat, byte for byte as before lights ex
   fire that drives the light, if any.
 - Shadows: with `casts_shadows`, march 1 px steps from the pixel toward the light; an occluder pixel
   other than the pixel's own multiplies that light's term by `shadow_strength` (default 0.15).
-  Occluders are rects with `occludes_light` and sprites with `occludes_light`.
+  Occluders are rects with `occludes_light` and sprites with `occludes_light`. An occluder never
+  shadows its own layer (the march ignores pixels of the layer being lit): a knight is shaded by its
+  normals, so its fire-facing side is lit instead of being eclipsed by the rest of the knight; it still
+  casts shadows on every other layer (the ground behind it, a shield beside it). Where occluders
+  overlap, the last layer in order is the one that counts.
 - Rim light: an edge pixel of a sprite (an empty 4-neighbour) glows toward each point light its edge
   normal faces, by `rim.color * strength * max(0, en.dir) * falloff`.
 - Atmosphere: after lighting a layer mixes toward `atmosphere.color` by `strength * depth`; additive
@@ -75,13 +84,27 @@ scene without lights renders every layer flat, byte for byte as before lights ex
 
 - Every pixel is quantized to the nearest palette colour by Euclidean distance in OKLab, so every
   output pixel is an exact palette colour.
-- Only the sky gradient is dithered (Bayer 4x4 in screen space: between the nearest two colours `a`
+- The sky gradient is dithered (Bayer 4x4 in screen space: between the nearest two colours `a`
   and `c`, with `t` the projection between them, take `c` when `t + b * 0.5 > 0.5` and
   `b = bayer4[y % 4][x % 4] / 16 - 0.5`). Dither positions are world-stable, so static areas never
   flicker.
+- `lit_dither: true` on a lit `rect`, a lit `sprite_instance` or the `water` layer dithers the lit
+  result as well (default false, so a scene without it renders as before). `a` is the nearest palette
+  colour and `c` the colour that brackets the lit colour best with it: among the colours whose
+  projection `t` of the lit colour on the segment `a -> c` lies in `(0, 1]`, the one minimising the
+  squared distance from the lit colour to that projection plus `0.25 |c - a|^2` (OKLab). The pixel is `c`
+  when `t + b > 0.5`, with `b = (m / 64) + 1/128 - 0.5` and `m = 4 * bayer4[y % 4][x % 4] +
+  [0, 2, 3, 1][(y / 4 % 2) * 2 + x / 4 % 2]` (Bayer 8x8, 64 levels), screen-fixed so it is world-stable.
+  A light falloff or a reflected gradient then fades through the palette ramp as a dither pattern
+  instead of snapping into concentric bands, and every output pixel is still an exact palette colour.
+  Static regions under a steady light never change between frames; under a flickering light the pattern
+  moves with the light (about 13 % of the pixels of the campfire's pool per frame, against 8 % for hard
+  bands), because a pixel flips when its colour crosses its threshold.
 - Palette advice for water: pick sky, water and reflection colours from one ramp (same hue family,
-  steps of about 0.04 in OKLab lightness). A reflection that mixes two ramps of different hue lands
-  between them and the nearest-colour step shows as a hard band.
+  steps of about 0.04 in OKLab lightness). With `lit_dither` the gradient of the reflected sky dithers
+  between ramp steps and shows no hard band (the lake's rows never change mean luma by more than a
+  fraction of a step); without it a reflection that mixes two ramps of different hue lands between them
+  and the nearest-colour step shows as a hard band.
 
 ## Water
 
@@ -123,7 +146,17 @@ lights up, which makes ripples readable on a dark lake.
   not a separate sky). A water pixel at `(x, y)` reads the mirrored pixel
   `(x + n.x * 14, 2 * y0 - y + n.y * 8)` (clamped to the canvas above the waterline) and mixes it in by
   `F`. The ripple normal therefore shakes the moon's real reflection, stars and treeline, and flat
-  water mirrors them still. The reflection is not dithered.
+  water mirrors them still. The reflection itself is not dithered; with `lit_dither` the mixed result is
+  (see Palette and output). A disc that a light column names as its source is not mirrored as a disc:
+  its body is left out of the reflection (its halo stays) and the column draws it (see Light columns).
+- Lit objects: a `rect` or `sprite_instance` with `reflect_base_y` (the y where the object meets the
+  water, for the lake's dock its post bottoms at 336) is mirrored by the first water layer about that
+  line, whatever its position in the layer order after the water. A water pixel at `(x, y)` shows the
+  object pixel at `(x + n.x * 14, 2 * base - y + n.y * 8)` when that pixel is above `base` and opaque,
+  lit like the object itself (lights, shadows and rim), darkened to 80 %, mixed in by
+  `min(2.2 F, 0.9)` (a near object reflects more of itself than the far sky). Later layers cover earlier
+  ones. Posts that end at the base continue into the water, the planks, lantern and character appear
+  upside down further down, and the ripple normal shakes them like the sky.
 - Reflection needs lights: in a scene without lights the lake is the flat gradient.
 
 ### Light columns
@@ -140,6 +173,13 @@ colour (times the light's flickering intensity) as per-row segments:
 - With `nt` the distance below the source over the distance to `y1`: the half width is
   `halfwidth_px * (1 - 0.7 nt)` (times 0.3 to 1.0 per row), the share of lit rows falls from about
   0.7 to 0.3 and the brightness `F * 0.9 * (1 - 0.55 nt)`. Strongly tilted water lights more rows.
+- A disc source (the moon) also draws its own reflection here, as glitter, not as a second disc: in the
+  rows where the mirrored disc would be (`|y + n.y * 5 - (2 y0 - disc.y)| < r`), each row has its own
+  hash for a sliver centred at `x_disc + (h - 0.5) * 0.6 chord + n.x * distort_px`, half as wide as
+  `chord * (0.25 + 0.75 h')` where `chord = sqrt(r^2 - dy^2)`, lit with probability 0.7 (a little more in
+  tilted water) at brightness `min(1.6 F, 1)` of the disc colour. The mirrored moon is therefore a
+  denser, brighter patch of the same shimmering column, made of horizontal slivers that move with the
+  ripples, with no solid disc.
 
 ### Splash
 
@@ -244,7 +284,11 @@ so scale the light's `intensity` for the look you want.
 The north-star campfire uses a 120 x 128 grid over a 120 x 196 px region (cells about 1 x 1.5 px): a fuel
 strip 26 px wide with `jitter` 1 and `strength` 1.3, `buoyancy` 75, `vorticity` 8, `cooling_per_s` 5.5,
 `flame_min` 0.2 and `lick` 1.4 give a flame with a wide base and licking tongues; a smoke block with
-`start_px` 64 lets a faint moon-lit plume form above the flame and drift away.
+`start_px` 64 lets a faint moon-lit plume form above the flame and drift away. The ground sprite has
+`lit_dither`, so the fire's light pool is a dithered gradient, and the knight, rock and shield use
+`normals: dome`. The cool lights are weak enough (ambient 0.5, moon from the upper right, so the
+fire-facing left of a body gets no moonlight) that the fire's orange wins on the side facing it, while the
+far side keeps the cool blue.
 
 ## Cloth
 

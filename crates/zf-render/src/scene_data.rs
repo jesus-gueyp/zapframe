@@ -47,6 +47,8 @@ const LIGHT_HEADER_WORDS: usize = 8;
 const LIGHT_WORDS: usize = 12;
 /// A bevelled sprite tilts its normals over this many pixels from the alpha edge.
 const BEVEL_WIDTH: u32 = 3;
+/// A dome sprite's normals tilt by this much (0 flat, 1 edge-on) at the rim of its ellipsoid.
+const DOME_TILT: f64 = 0.9;
 /// Cells of the damped band along the edge of the wave grid, and its peak damping.
 const SIM_EDGE_CELLS: f64 = 8.0;
 const SIM_EDGE_K: f64 = 0.04;
@@ -302,6 +304,9 @@ impl SceneData {
             // Whether lights shade this layer and whether it blocks them.
             let mut lit = false;
             let mut occludes = false;
+            // Whether the lit result is dithered, and the line about which the water mirrors it.
+            let mut lit_dither = false;
+            let mut reflect: Option<f64> = None;
             match layer {
                 Layer::SkyGradient(s) => {
                     let off = body_base + body.len();
@@ -467,6 +472,7 @@ impl SceneData {
                             .collect(),
                     });
                     lit = has_lights;
+                    lit_dither = w.lit_dither;
                 }
                 Layer::Rect(r) => {
                     l.push(5);
@@ -490,6 +496,8 @@ impl SceneData {
                     }
                     lit = r.lit;
                     occludes = r.occludes_light;
+                    lit_dither = r.lit_dither;
+                    reflect = r.reflect_base_y;
                 }
                 Layer::SpriteInstance(s) => {
                     let Some(sprite) = scene.sprites.iter().find(|p| p.id == s.sprite) else {
@@ -516,12 +524,18 @@ impl SceneData {
                     }
                     body.extend(&cells);
                     // Bevelled normals are packed right after the atlas; 0 means flat.
-                    let normals_off = if has_lights && s.normals == Normals::Bevel {
-                        let off = body_base + body.len();
-                        body.extend(bevel_normals(&cells, sw, sh));
-                        off
-                    } else {
-                        0
+                    let normals_off = match s.normals {
+                        Normals::Bevel if has_lights => {
+                            let off = body_base + body.len();
+                            body.extend(bevel_normals(&cells, sw, sh));
+                            off
+                        }
+                        Normals::Dome if has_lights => {
+                            let off = body_base + body.len();
+                            body.extend(dome_normals(&cells, sw, sh));
+                            off
+                        }
+                        _ => 0,
                     };
                     let (ox, oy) = match s.anchor {
                         Anchor::TopLeft => (0.0, 0.0),
@@ -565,6 +579,8 @@ impl SceneData {
                     }
                     lit = s.lit.unwrap_or(has_lights);
                     occludes = sprite.occludes_light;
+                    lit_dither = s.lit_dither;
+                    reflect = s.reflect_base_y;
                 }
                 Layer::Particles(p) => {
                     let ramp = p.ramp.iter().map(|c| color_idx(c) as u32).collect();
@@ -650,10 +666,13 @@ impl SceneData {
                 }
             }
             // Common words, after the kind specific ones.
-            l.resize(W_DEPTH, 0);
+            l.resize(W_DEPTH - 1, 0);
+            push_f(&mut l, reflect.unwrap_or(0.0));
             push_f(&mut l, layer.depth());
             l.push(u32::from(lit));
             l.push(u32::from(occludes));
+            // Flags: bit 0 dither the lit result, bit 1 the water reflects this layer.
+            l.push(u32::from(lit_dither) | u32::from(reflect.is_some()) << 1);
             layer_words.extend(pad(l));
         }
         let lights_off = if has_lights || scene.atmosphere.is_some() {
@@ -1000,6 +1019,39 @@ fn light_block(
         b.extend(l);
     }
     b
+}
+
+/// Per-pixel normals of a dome sprite, packed like [`bevel_normals`]: every opaque cell tilts away
+/// from the centre of the sprite's opaque bounding box as on an ellipsoid whose semi-axes are
+/// that box's half width and half height, so the whole silhouette is rounded, not only its edge.
+fn dome_normals(cells: &[u32], sw: usize, sh: usize) -> Vec<u32> {
+    let (mut x0, mut y0, mut x1, mut y1) = (sw, sh, 0, 0);
+    for y in 0..sh {
+        for x in 0..sw {
+            if cells[y * sw + x] != NO_CELL {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    let cx = (x0 + x1) as f64 / 2.0;
+    let cy = (y0 + y1) as f64 / 2.0;
+    let rx = ((x1.saturating_sub(x0)) as f64 / 2.0).max(1.0);
+    let ry = ((y1.saturating_sub(y0)) as f64 / 2.0).max(1.0);
+    let snorm = |v: f64| ((v * 32767.0).round() as i16 as u16) as u32;
+    let mut out = Vec::with_capacity(sw * sh);
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut nx = ((x as f64 + 0.5) - cx) / rx * DOME_TILT;
+            let mut ny = ((y as f64 + 0.5) - cy) / ry * DOME_TILT;
+            let len = nx.hypot(ny);
+            if len > DOME_TILT {
+                nx *= DOME_TILT / len;
+                ny *= DOME_TILT / len;
+            }
+            out.push(snorm(nx) | snorm(ny) << 16);
+        }
+    }
+    out
 }
 
 /// Per-pixel normals of a sprite from its alpha edge, packed as two snorm16 (x low, y high) per

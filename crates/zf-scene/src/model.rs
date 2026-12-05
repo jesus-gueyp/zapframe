@@ -300,7 +300,8 @@ pub struct WaterSim {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReflectionColumn {
-    /// Id of a `disc` layer or a `point` light whose x and colour are mirrored.
+    /// Id of a `disc` layer or a `point` light whose x and colour are mirrored. A disc is not
+    /// mirrored as a disc: its reflection is drawn as glitter slivers inside the column.
     pub source: String,
     /// Half width of the streak in pixels at the far edge; narrows to 0 at the near edge.
     pub halfwidth_px: f64,
@@ -383,6 +384,12 @@ pub struct Water {
     /// Splash particles, if any.
     #[serde(default)]
     pub splash: Option<Splash>,
+    /// Dither the lit result: the lit colour is quantised by ordered dithering (a Bayer 4x4 in
+    /// world space) between the two nearest palette colours instead of the single nearest one, so a
+    /// light falloff reads as a smooth dithered gradient rather than concentric bands. Defaults to
+    /// false. Only has an effect in a scene with lights.
+    #[serde(default)]
+    pub lit_dither: bool,
     /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
     /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
@@ -428,6 +435,17 @@ pub struct Rect {
     /// Whether this rect blocks shadow-casting lights. Defaults to false.
     #[serde(default)]
     pub occludes_light: bool,
+    /// Dither the lit result: the lit colour is quantised by ordered dithering (a Bayer 4x4 in
+    /// world space) between the two nearest palette colours instead of the single nearest one, so a
+    /// light falloff reads as a smooth dithered gradient rather than concentric bands. Defaults to
+    /// false. Only has an effect in a scene with lights.
+    #[serde(default)]
+    pub lit_dither: bool,
+    /// y (internal pixels) where this object meets the water. When set, the first `water` layer
+    /// mirrors the lit object about that line into its reflection, displaced by the ripple normal
+    /// and mixed in by the Fresnel factor. Leave unset for an object the water should not reflect.
+    #[serde(default)]
+    pub reflect_base_y: Option<f64>,
     /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
     /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
@@ -501,6 +519,17 @@ pub struct SpriteInstance {
     /// Optional rim light on the sprite's edge pixels, from point lights.
     #[serde(default)]
     pub rim: Option<Rim>,
+    /// Dither the lit result: the lit colour is quantised by ordered dithering (a Bayer 4x4 in
+    /// world space) between the two nearest palette colours instead of the single nearest one, so a
+    /// light falloff reads as a smooth dithered gradient rather than concentric bands. Defaults to
+    /// false. Only has an effect in a scene with lights.
+    #[serde(default)]
+    pub lit_dither: bool,
+    /// y (internal pixels) where this object meets the water. When set, the first `water` layer
+    /// mirrors the lit object about that line into its reflection, displaced by the ripple normal
+    /// and mixed in by the Fresnel factor. Leave unset for an object the water should not reflect.
+    #[serde(default)]
+    pub reflect_base_y: Option<f64>,
     /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
     /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
@@ -517,6 +546,9 @@ pub enum Normals {
     Flat,
     /// Pixels near the sprite's alpha edge tilt outward, up to 3 px deep, like a rounded bevel.
     Bevel,
+    /// Rounded across the whole silhouette: the normals follow an ellipsoid fitted to the sprite's
+    /// opaque cells, so one side faces left and the other right, whatever the sprite's size.
+    Dome,
 }
 
 /// Rim light of a sprite instance: edge pixels facing a point light glow.
