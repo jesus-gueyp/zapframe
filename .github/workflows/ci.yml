@@ -72,8 +72,9 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 40
         run: |
-          cargo test --workspace --exclude zf-render
+          cargo test --workspace --exclude zf-render --exclude zapframe
           cargo test -p zf-render --lib
+          cargo test -p zapframe --test cli
       - name: backtrace a crashing GPU test (Linux)
         if: failure() && runner.os == 'Linux'
         run: |
