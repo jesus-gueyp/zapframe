@@ -659,3 +659,188 @@ fn rim_strength_is_in_0_to_1() {
     ));
     find(&e, "scene.rim.strength", "/layers/11/rim/strength");
 }
+
+// ---------------------------------------------------------------- loop and water simulation
+
+/// The fixture with `canvas.loop` on.
+fn looped() -> Value {
+    let mut v = fixture();
+    v["canvas"]["loop"] = json!(true);
+    v
+}
+
+#[test]
+fn loop_defaults_to_off_and_adds_no_warnings() {
+    let scene = parse_str(&fixture().to_string()).unwrap().data;
+    assert!(!scene.canvas.looped);
+    assert_eq!(scene.canvas.loop_crossfade_s, 0.5);
+    assert!(warnings(&fixture()).is_empty());
+}
+
+#[test]
+fn loop_crossfade_must_be_above_zero_and_at_most_half_the_duration() {
+    for bad in [0.0, -1.0, 3.1] {
+        let mut v = looped();
+        v["canvas"]["loop_crossfade_s"] = json!(bad);
+        let e = errors(&v);
+        let i = find(
+            &e,
+            "scene.canvas.loop_crossfade",
+            "/canvas/loop_crossfade_s",
+        );
+        assert!(i.hint.contains("3"), "{}", i.hint);
+    }
+    for good in [0.5, 3.0] {
+        let mut v = looped();
+        v["canvas"]["loop_crossfade_s"] = json!(good);
+        assert!(errors(&v).is_empty());
+    }
+}
+
+#[test]
+fn loop_needs_a_whole_number_of_frames() {
+    let mut v = looped();
+    v["canvas"]["duration_s"] = json!(5.01);
+    let e = errors(&v);
+    find(&e, "scene.canvas.loop_frames", "/canvas/duration_s");
+    // Not looping, the same duration is fine.
+    let mut v = fixture();
+    v["canvas"]["duration_s"] = json!(5.01);
+    assert!(errors(&v).is_empty());
+}
+
+#[test]
+fn loop_snaps_flicker_twinkle_and_breath_with_warnings() {
+    let w = warnings(&looped());
+    let snapped: Vec<&Issue> = w
+        .iter()
+        .filter(|i| i.code == "scene.loop.snapped")
+        .collect();
+    // 7.3 Hz -> 44/6 Hz, 11.1 Hz -> 67/6 Hz; both twinkle range ends; breath 3.0 s is 2/6 already.
+    let flicker = find(&w, "scene.loop.snapped", "/lights/2/flicker/0/hz");
+    assert!(
+        flicker.message.contains("7.3") && flicker.message.contains("7.3333"),
+        "{}",
+        flicker.message
+    );
+    find(&w, "scene.loop.snapped", "/lights/2/flicker/1/hz");
+    find(&w, "scene.loop.snapped", "/layers/1/twinkle_hz_range/0");
+    find(&w, "scene.loop.snapped", "/layers/1/twinkle_hz_range/1");
+    assert!(
+        !snapped.iter().any(|i| i.path.contains("breath")),
+        "3.0 s already divides 6 s: {snapped:#?}"
+    );
+    assert!(snapped.iter().all(|i| !i.hint.is_empty()));
+
+    let mut v = looped();
+    v["layers"][11]["breath"]["period_s"] = json!(2.9);
+    let w = warnings(&v);
+    let b = find(&w, "scene.loop.snapped", "/layers/11/breath/period_s");
+    assert!(
+        b.message.contains("2.9") && b.message.contains("3"),
+        "{}",
+        b.message
+    );
+}
+
+#[test]
+fn loop_off_snaps_nothing() {
+    let mut v = fixture();
+    v["canvas"]["loop"] = json!(false);
+    assert!(warnings(&v).is_empty());
+}
+
+#[test]
+fn water_sim_fields_are_range_checked() {
+    let cases: [(&str, Value, &str); 8] = [
+        (
+            "/layers/4/sim/grid_scale",
+            json!(0),
+            "scene.water.grid_scale",
+        ),
+        (
+            "/layers/4/sim/grid_scale",
+            json!(5),
+            "scene.water.grid_scale",
+        ),
+        (
+            "/layers/4/sim/wave_speed_px_s",
+            json!(0.0),
+            "scene.water.wave_speed",
+        ),
+        (
+            "/layers/4/sim/damping_per_s",
+            json!(-0.1),
+            "scene.water.damping",
+        ),
+        ("/layers/4/sim/squash_far", json!(0.0), "scene.water.squash"),
+        (
+            "/layers/4/sim/squash_near",
+            json!(-1.0),
+            "scene.water.squash",
+        ),
+        (
+            "/layers/4/sim/normal_strength",
+            json!(-1.0),
+            "scene.water.normal_strength",
+        ),
+        ("/layers/4/y1", json!(262.0), "scene.water.extent"),
+    ];
+    for (path, bad, code) in cases {
+        let e = errors(&mutated(path, bad));
+        let i = e
+            .iter()
+            .find(|i| i.code == code)
+            .unwrap_or_else(|| panic!("no {code} for {path}: {e:#?}"));
+        assert!(i.path.starts_with("/layers/4"), "{}", i.path);
+        assert!(!i.hint.is_empty());
+    }
+    find(
+        &errors(&mutated("/layers/4/sim/grid_scale", json!(5))),
+        "scene.water.grid_scale",
+        "/layers/4/sim/grid_scale",
+    );
+    for ok in [1, 4] {
+        assert!(errors(&mutated("/layers/4/sim/grid_scale", json!(ok))).is_empty());
+    }
+}
+
+#[test]
+fn water_sim_that_would_blow_up_is_rejected() {
+    // c * dt * grid_scale * sqrt(1 + squash^2) must stay below 1 for the explicit scheme.
+    let e = errors(&mutated("/layers/4/sim/wave_speed_px_s", json!(200.0)));
+    let i = find(&e, "scene.water.unstable", "/layers/4/sim/wave_speed_px_s");
+    assert!(i.hint.contains("grid_scale"), "{}", i.hint);
+    assert!(errors(&mutated("/layers/4/sim/wave_speed_px_s", json!(60.0))).is_empty());
+}
+
+#[test]
+fn water_drops_are_range_checked() {
+    for bad in [-0.1, 6.0, 7.5] {
+        let e = errors(&mutated("/layers/4/drops/0/t_impact", json!(bad)));
+        let i = find(&e, "scene.water.drop_time", "/layers/4/drops/0/t_impact");
+        assert!(i.hint.contains('6'), "{}", i.hint);
+    }
+    assert!(errors(&mutated("/layers/4/drops/0/t_impact", json!(5.99))).is_empty());
+    find(
+        &errors(&mutated("/layers/4/drops/1/radius_px", json!(0.0))),
+        "scene.water.drop_radius",
+        "/layers/4/drops/1/radius_px",
+    );
+    find(
+        &errors(&mutated("/layers/4/drops/2/fall_time_s", json!(0.0))),
+        "scene.water.drop_fall",
+        "/layers/4/drops/2/fall_time_s",
+    );
+}
+
+#[test]
+fn only_the_first_water_layer_is_simulated() {
+    let mut v = fixture();
+    let mut second = v["layers"][4].clone();
+    second["id"] = json!("pond");
+    second["reflection"]["columns"] = json!([]);
+    v["layers"].as_array_mut().unwrap().insert(5, second);
+    let w = warnings(&v);
+    find(&w, "scene.water.extra_layer", "/layers/5");
+}

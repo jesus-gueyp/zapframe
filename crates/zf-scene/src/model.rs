@@ -59,6 +59,21 @@ pub struct Canvas {
     pub fps: u32,
     /// Clip length in seconds, from 5 to 90.
     pub duration_s: f64,
+    /// Perfect loop: the last frame flows into the first. Flicker, twinkle and breath frequencies
+    /// snap to multiples of `1 / duration_s` (each snap is a `scene.loop.snapped` warning), water
+    /// drops repeat every `duration_s`, simulations prewarm one period before frame 0 and the final
+    /// `loop_crossfade_s` blends toward that prewarm in linear light. Needs `duration_s * fps` to
+    /// be a whole number. Defaults to false.
+    #[serde(default, rename = "loop")]
+    pub looped: bool,
+    /// Length of the loop crossfade in seconds, above 0 and at most `duration_s / 2`. Only used
+    /// with `loop`. Defaults to 0.5.
+    #[serde(default = "default_loop_crossfade")]
+    pub loop_crossfade_s: f64,
+}
+
+fn default_loop_crossfade() -> f64 {
+    0.5
 }
 
 /// A colour: an index into `palette` (integer) or a `#rrggbb` string that is in the palette.

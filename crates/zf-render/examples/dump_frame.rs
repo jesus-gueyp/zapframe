@@ -1,5 +1,8 @@
 //! Render one frame of a scene to a PNG:
 //! `cargo run --release -p zf-render --example dump_frame -- <scene.json> <frame> <out.png>`
+//!
+//! Scenes with a simulation or a loop work too: the renderer steps (or replays) the simulation up
+//! to the requested frame, so the PNG is the same frame a full render produces.
 
 use std::fs::File;
 use std::io::BufWriter;

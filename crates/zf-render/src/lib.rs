@@ -1,17 +1,26 @@
 //! Headless GPU renderer (wgpu): turns a scene into 1080x1920 RGBA8 frames.
 //!
-//! Layers render flat unless the scene has lights: then lit rects and sprites are shaded per pixel
-//! (ambient, directional and point lights with flicker, cast shadows, bevel normals, rim light) and
-//! `atmosphere` fades deep layers, all in linear light before palette quantization; water is still
-//! a plain gradient. The CPU precomputes the RNG-driven data (stars, silhouette heights, sprite
-//! atlas and normals, light records); the GPU runs `occlude` (only with shadow casters), `compose`
-//! (layers per internal pixel), `quantize` (nearest palette colour in OKLab, Bayer-4 dither on the
-//! sky) and `upscale` (nearest neighbour to the output size). Readback is pipelined over several staging
-//! buffers. The same scene and frame give identical bytes on the same machine.
+//! Layers render flat unless the scene has lights: then lit rects, sprites and water are shaded per
+//! pixel (ambient, directional and point lights with flicker, cast shadows, bevel normals, rim
+//! light) and `atmosphere` fades deep layers, all in linear light before palette quantization. The
+//! water of a lit scene runs a damped 2D wave simulation on a grid finer than the pixels; its height
+//! gradient is the surface normal. The CPU precomputes the RNG-driven data (stars, silhouette
+//! heights, sprite atlas and normals, light records); the GPU runs `occlude` (only with shadow
+//! casters), `compose` (layers per internal pixel), `blend` (only in the crossfade window of a
+//! looping clip), `quantize` (nearest palette colour in OKLab, Bayer-4 dither on the sky) and
+//! `upscale` (nearest neighbour to the output size). Readback is pipelined over several staging
+//! buffers.
+//!
+//! Frames are stateful: the simulation carries its height field from frame to frame. `render_all`
+//! steps forward; `render_frame(n)` steps ahead when `n` is in front of the simulation and replays
+//! from the start (prewarm included) when it is behind. With `canvas.loop` the simulation prewarms
+//! over one period before frame 0 and the last frames crossfade toward the prewarm frames. The same
+//! scene and frame give identical bytes on the same machine, whatever the call order.
 
 mod scene_data;
 
 use scene_data::SceneData;
+use scene_data::SimPlan;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -24,6 +33,41 @@ pub const OUT_W: u32 = 1080;
 pub const OUT_H: u32 = 1920;
 /// Bytes of one RGBA8 output frame.
 pub const FRAME_BYTES: usize = (OUT_W as usize) * (OUT_H as usize) * 4;
+
+/// Mean absolute RGB difference between two RGBA8 frames, from 0 (identical) to 1. It samples every
+/// 4th pixel in x and y: frames are nearest-upscaled by at least 2, so this keeps the cost of a
+/// full-clip analysis low without hiding any change a viewer could see.
+pub fn frame_change(a: &[u8], b: &[u8]) -> f32 {
+    let (w, h) = (OUT_W as usize, OUT_H as usize);
+    assert!(
+        a.len() == FRAME_BYTES && b.len() == FRAME_BYTES,
+        "frames are 1080x1920 RGBA8"
+    );
+    let (mut sum, mut count) = (0u64, 0u64);
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            let i = (y * w + x) * 4;
+            for c in 0..3 {
+                sum += u64::from(a[i + c].abs_diff(b[i + c]));
+            }
+            count += 3;
+        }
+    }
+    sum as f32 / (count as f32 * 255.0)
+}
+
+/// How hard a clip's loop point jumps compared with the step just before it: the change from
+/// `last` to `first` divided by the change from `prev_of_last` to `last`. A seamless loop is about
+/// 1 or less; a hard cut is much larger. Two identical frames before the seam count as a step of
+/// 1e-9 so a jump after a still gives a huge ratio instead of NaN.
+pub fn loop_seam(first: &[u8], last: &[u8], prev_of_last: &[u8]) -> f32 {
+    frame_change(last, first) / frame_change(prev_of_last, last).max(1e-9)
+}
+
+/// Storage buffers in the shared bind group (see `render.wgsl`); the WebGPU default allows 8.
+const STORAGE_BUFFERS: u32 = 9;
+/// Simulation passes of consecutive frames recorded into one command buffer while stepping ahead.
+const ADVANCE_CHUNK: i64 = 32;
 
 /// Staging buffers used to pipeline readback; at most `STAGING - 1` frames are in flight.
 const STAGING: usize = 3;
@@ -53,15 +97,12 @@ pub struct Renderer {
     adapter: AdapterReport,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    occlude: wgpu::ComputePipeline,
-    compose: wgpu::ComputePipeline,
-    quantize: wgpu::ComputePipeline,
-    upscale: wgpu::ComputePipeline,
-    bind_group: wgpu::BindGroup,
-    dyn_buf: wgpu::Buffer,
-    out_buf: wgpu::Buffer,
-    staging: Vec<wgpu::Buffer>,
+    gpu: Gpu,
     dyn_words: Vec<u32>,
+    /// Whether the simulation has been reset and prewarmed since the last replay was needed.
+    started: bool,
+    /// Next frame the simulation is positioned for: frames before it have been stepped past.
+    next: u32,
 }
 
 impl Renderer {
@@ -87,8 +128,10 @@ impl Renderer {
             )]);
         }
         let (adapter, report) = pick_adapter()?;
+        let required_limits = device_limits(&adapter, &report, &data)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("zapframe"),
+            required_limits,
             ..Default::default()
         }))
         .map_err(|e| {
@@ -106,31 +149,16 @@ impl Renderer {
                 report.name
             ))]);
         }
-        let Gpu {
-            occlude,
-            compose,
-            quantize,
-            upscale,
-            bind_group,
-            dyn_buf,
-            out_buf,
-            staging,
-        } = built;
 
         let r = Self {
             data,
             adapter: report,
             device,
             queue,
-            occlude,
-            compose,
-            quantize,
-            upscale,
-            bind_group,
-            dyn_buf,
-            out_buf,
-            staging,
+            gpu: built,
             dyn_words: Vec::new(),
+            started: false,
+            next: 0,
         };
         r.init_palette()?;
         Ok(r)
@@ -148,6 +176,7 @@ impl Renderer {
     /// Render every frame in order; each frame is RGBA8 1080x1920. Readback is pipelined: the
     /// sink receives frame `n` while the GPU already works on the following ones.
     pub fn render_all(&mut self, sink: &mut FrameSink<'_>) -> Result<(), Vec<Issue>> {
+        self.seek(0);
         let mut pending: VecDeque<Pending> = VecDeque::new();
         for n in 0..self.data.frames {
             let p = self.submit(n, n as usize % STAGING);
@@ -191,11 +220,136 @@ impl Renderer {
                 "Pass a buffer of 1080*1920*4 bytes.",
             ));
         }
+        self.seek(n);
         let p = self.submit(n, 0);
         self.finish(p, &mut |_, bytes| {
             out.copy_from_slice(bytes);
             Ok(())
         })
+    }
+
+    /// Position the simulation for frame `n`: replay from the start (prewarm included) when it is
+    /// behind the simulation, then step ahead without rendering.
+    fn seek(&mut self, n: u32) {
+        let stateful = self.data.sim.is_some();
+        if !self.started || (stateful && n < self.next) {
+            self.reset();
+        }
+        if !stateful {
+            self.next = n;
+            return;
+        }
+        let mut f = i64::from(self.next);
+        while f < i64::from(n) {
+            let end = (f + ADVANCE_CHUNK).min(i64::from(n));
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            for g in f..end {
+                self.encode_impulses(&mut enc, g * self.substeps());
+                self.encode_steps(&mut enc, g);
+            }
+            self.queue.submit([enc.finish()]);
+            f = end;
+        }
+        self.next = n;
+    }
+
+    /// Zero the simulation and, for a loop, run one period before frame 0, keeping the last
+    /// `blend_frames` composed frames as the crossfade target.
+    fn reset(&mut self) {
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.clear_buffer(&self.gpu.sim_buf, 0, None);
+        self.queue.submit([enc.finish()]);
+        self.started = true;
+        self.next = 0;
+        if !self.data.looped {
+            return;
+        }
+        let frames = i64::from(self.data.frames);
+        let warm = i64::from(self.data.blend_frames);
+        let mut f = -frames;
+        while f < 0 {
+            // Frames before the crossfade window only advance the simulation.
+            let end = if f < -warm {
+                (f + ADVANCE_CHUNK).min(-warm)
+            } else {
+                f + 1
+            };
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            for g in f..end {
+                self.encode_impulses(&mut enc, g * self.substeps());
+                if g >= -warm {
+                    self.data.fill_dyn(g, &mut self.dyn_words);
+                    self.queue.write_buffer(
+                        &self.gpu.dyn_buf,
+                        0,
+                        bytemuck::cast_slice(&self.dyn_words),
+                    );
+                    self.encode_compose(&mut enc);
+                    let (w, h) = (u64::from(self.data.width), u64::from(self.data.height));
+                    enc.copy_buffer_to_buffer(
+                        &self.gpu.hdr_buf,
+                        0,
+                        &self.gpu.pre_buf,
+                        (g + warm) as u64 * w * h * 16,
+                        w * h * 16,
+                    );
+                }
+                self.encode_steps(&mut enc, g);
+            }
+            self.queue.submit([enc.finish()]);
+            f = end;
+        }
+    }
+
+    fn substeps(&self) -> i64 {
+        self.data.sim.as_ref().map_or(1, |s| i64::from(s.substeps))
+    }
+
+    /// Apply the drops that hit the lake just before simulation step `step`.
+    fn encode_impulses(&self, enc: &mut wgpu::CommandEncoder, step: i64) {
+        let Some(sim) = &self.data.sim else { return };
+        for drop in sim.impacts_at(step) {
+            let pipeline = &self.gpu.impulses[drop as usize];
+            self.dispatch(enc, pipeline, sim.gw.div_ceil(8), sim.gh.div_ceil(8));
+        }
+    }
+
+    /// Advance the lake by the sub-steps between frame `f` and frame `f + 1`. Drops that hit on a
+    /// frame boundary are applied by the next frame's `encode_impulses`.
+    fn encode_steps(&self, enc: &mut wgpu::CommandEncoder, f: i64) {
+        let Some(sim) = &self.data.sim else { return };
+        let sub = i64::from(sim.substeps);
+        for k in 0..sub {
+            let step = f * sub + k;
+            if k > 0 {
+                self.encode_impulses(enc, step);
+            }
+            // Even steps read level A and write B, odd steps the other way round.
+            let pipeline = &self.gpu.step[step.rem_euclid(2) as usize];
+            self.dispatch(enc, pipeline, sim.gw.div_ceil(8), sim.gh.div_ceil(8));
+        }
+    }
+
+    fn dispatch(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        p: &wgpu::ComputePipeline,
+        gx: u32,
+        gy: u32,
+    ) {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(p);
+        pass.set_bind_group(0, &self.gpu.bind_group, &[]);
+        pass.dispatch_workgroups(gx, gy, 1);
+    }
+
+    /// Occluders (only with shadow casters) and layer composition into the linear colour buffer.
+    fn encode_compose(&self, enc: &mut wgpu::CommandEncoder) {
+        let (gx, gy) = (self.data.width.div_ceil(8), self.data.height.div_ceil(8));
+        if self.data.has_shadows {
+            self.dispatch(enc, &self.gpu.occlude, gx, gy);
+        }
+        self.dispatch(enc, &self.gpu.compose, gx, gy);
     }
 
     /// Fill the OKLab palette table once; every later pass reads it.
@@ -214,7 +368,7 @@ impl Renderer {
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(0, &self.gpu.bind_group, &[]);
             pass.dispatch_workgroups(self.data.pal_len.div_ceil(64), 1, 1);
         }
         let idx = self.queue.submit([enc.finish()]);
@@ -235,40 +389,41 @@ impl Renderer {
         pipeline_layout(&self.device)
     }
 
-    /// Encode and submit frame `n` into staging slot `slot`, and start mapping that slot.
+    /// Encode and submit frame `n` into staging slot `slot`, and start mapping that slot. The
+    /// simulation must be positioned for frame `n` (`seek`); afterwards it is positioned for `n + 1`.
     fn submit(&mut self, n: u32, slot: usize) -> Pending {
-        self.data.fill_dyn(n, &mut self.dyn_words);
+        self.data.fill_dyn(i64::from(n), &mut self.dyn_words);
         self.queue
-            .write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&self.dyn_words));
+            .write_buffer(&self.gpu.dyn_buf, 0, bytemuck::cast_slice(&self.dyn_words));
         let (w, h, s) = (self.data.width, self.data.height, self.data.scale);
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let passes = [
-            // Occluders are only read by shadow casting lights.
-            (
-                &self.occlude,
-                w.div_ceil(8),
-                h.div_ceil(8),
-                self.data.has_shadows,
-            ),
-            (&self.compose, w.div_ceil(8), h.div_ceil(8), true),
-            (&self.quantize, w.div_ceil(8), h.div_ceil(8), true),
-            (
-                &self.upscale,
-                (w * s).div_ceil(8),
-                (h * s).div_ceil(8),
-                true,
-            ),
-        ];
-        for (pipeline, gx, gy, _) in passes.into_iter().filter(|p| p.3) {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.dispatch_workgroups(gx, gy, 1);
+        self.encode_impulses(&mut enc, i64::from(n) * self.substeps());
+        self.encode_compose(&mut enc);
+        let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
+        if self.dyn_words[1] != u32::MAX {
+            self.dispatch(&mut enc, &self.gpu.blend, gx, gy);
         }
-        enc.copy_buffer_to_buffer(&self.out_buf, 0, &self.staging[slot], 0, FRAME_BYTES as u64);
+        self.dispatch(&mut enc, &self.gpu.quantize, gx, gy);
+        self.dispatch(
+            &mut enc,
+            &self.gpu.upscale,
+            (w * s).div_ceil(8),
+            (h * s).div_ceil(8),
+        );
+        enc.copy_buffer_to_buffer(
+            &self.gpu.out_buf,
+            0,
+            &self.gpu.staging[slot],
+            0,
+            FRAME_BYTES as u64,
+        );
+        if n + 1 < self.data.frames {
+            self.encode_steps(&mut enc, i64::from(n));
+        }
+        self.next = n + 1;
         let submission = self.queue.submit([enc.finish()]);
         let (tx, rx) = mpsc::channel();
-        self.staging[slot]
+        self.gpu.staging[slot]
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
@@ -283,7 +438,7 @@ impl Renderer {
 
     /// Wait for a submitted frame, hand its bytes to `sink` and release the slot.
     fn finish(&self, p: Pending, sink: &mut FrameSink<'_>) -> Result<(), Issue> {
-        let buf = &self.staging[p.slot];
+        let buf = &self.gpu.staging[p.slot];
         let waited = self.wait(&p);
         let result = waited.and_then(|()| {
             let view = buf.slice(..).get_mapped_range().map_err(|e| {
@@ -314,7 +469,7 @@ impl Renderer {
     fn drain(&self, pending: VecDeque<Pending>) {
         for p in pending {
             if self.wait(&p).is_ok() {
-                self.staging[p.slot].unmap();
+                self.gpu.staging[p.slot].unmap();
             }
         }
     }
@@ -325,10 +480,18 @@ impl Renderer {
 struct Gpu {
     occlude: wgpu::ComputePipeline,
     compose: wgpu::ComputePipeline,
+    blend: wgpu::ComputePipeline,
     quantize: wgpu::ComputePipeline,
     upscale: wgpu::ComputePipeline,
+    /// Leapfrog step reading level A (writing B) and the other way round; empty without a simulation.
+    step: Vec<wgpu::ComputePipeline>,
+    /// One impulse pipeline per drop, each with its drop index baked in.
+    impulses: Vec<wgpu::ComputePipeline>,
     bind_group: wgpu::BindGroup,
     dyn_buf: wgpu::Buffer,
+    hdr_buf: wgpu::Buffer,
+    pre_buf: wgpu::Buffer,
+    sim_buf: wgpu::Buffer,
     out_buf: wgpu::Buffer,
     staging: Vec<wgpu::Buffer>,
 }
@@ -364,6 +527,8 @@ fn bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             bind_entry(4, false),
             bind_entry(5, false),
             bind_entry(6, false),
+            bind_entry(7, false),
+            bind_entry(8, true),
         ],
     })
 }
@@ -379,13 +544,16 @@ fn pipeline_layout(device: &wgpu::Device) -> wgpu::PipelineLayout {
 fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
     let module = shader_module(device);
     let layout = pipeline_layout(device);
-    let pipeline = |entry: &str| {
+    let pipeline = |entry: &str, constants: &[(&str, f64)]| {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
             module: &module,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
             cache: None,
         })
     };
@@ -413,7 +581,18 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
         u64::from(data.pal_len) * 16,
         wgpu::BufferUsages::empty(),
     );
-    let hdr_buf = storage("linear colour", w * h * 16, wgpu::BufferUsages::empty());
+    let hdr_buf = storage("linear colour", w * h * 16, wgpu::BufferUsages::COPY_SRC);
+    // Crossfade target: the last `blend_frames` linear frames of the prewarm.
+    let pre_buf = storage(
+        "loop prewarm",
+        w * h * 16 * u64::from(data.blend_frames),
+        wgpu::BufferUsages::COPY_DST,
+    );
+    let sim_buf = storage(
+        "wave height",
+        data.sim.as_ref().map_or(0, SimPlan::bytes),
+        wgpu::BufferUsages::COPY_DST,
+    );
     let idx_buf = storage("palette index", w * h * 4, wgpu::BufferUsages::empty());
     let occ_buf = storage("occluders", w * h * 4, wgpu::BufferUsages::empty());
     let out_buf = storage("output", FRAME_BYTES as u64, wgpu::BufferUsages::COPY_SRC);
@@ -444,21 +623,102 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
             entry(4, &idx_buf),
             entry(5, &out_buf),
             entry(6, &occ_buf),
+            entry(7, &sim_buf),
+            entry(8, &pre_buf),
         ],
     });
+    let (step, impulses) = match &data.sim {
+        Some(sim) => (
+            vec![pipeline("step_a", &[]), pipeline("step_b", &[])],
+            (0..sim.drops())
+                .map(|i| pipeline("impulse", &[("DROP", i as f64)]))
+                .collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     Gpu {
-        occlude: pipeline("occlude"),
-        compose: pipeline("compose"),
-        quantize: pipeline("quantize"),
-        upscale: pipeline("upscale"),
+        occlude: pipeline("occlude", &[]),
+        compose: pipeline("compose", &[]),
+        blend: pipeline("blend", &[]),
+        quantize: pipeline("quantize", &[]),
+        upscale: pipeline("upscale", &[]),
+        step,
+        impulses,
         bind_group,
         dyn_buf,
+        hdr_buf,
+        pre_buf,
+        sim_buf,
         out_buf,
         staging,
     }
 }
 
 // ---------------------------------------------------------------- adapter and errors
+
+/// Device limits the scene needs beyond the WebGPU defaults: one more storage buffer than the default
+/// 8, and bindings big enough for the crossfade and simulation buffers. Fails with `render.limits`
+/// when the adapter cannot provide them.
+fn device_limits(
+    adapter: &wgpu::Adapter,
+    report: &AdapterReport,
+    data: &SceneData,
+) -> Result<wgpu::Limits, Vec<Issue>> {
+    let (w, h) = (u64::from(data.width), u64::from(data.height));
+    let biggest = [
+        FRAME_BYTES as u64,
+        w * h * 16,
+        w * h * 16 * u64::from(data.blend_frames),
+        data.sim.as_ref().map_or(0, SimPlan::bytes),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    let default = wgpu::Limits::default();
+    let required = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: STORAGE_BUFFERS
+            .max(default.max_storage_buffers_per_shader_stage),
+        max_storage_buffer_binding_size: biggest.max(default.max_storage_buffer_binding_size),
+        max_buffer_size: biggest.max(default.max_buffer_size),
+        ..default
+    };
+    let have = adapter.limits();
+    let mut short = Vec::new();
+    let mut check = |name: &str, need: u64, got: u64| {
+        if need > got {
+            short.push(format!("{name}: needs {need}, adapter offers {got}"));
+        }
+    };
+    check(
+        "max_storage_buffers_per_shader_stage",
+        u64::from(required.max_storage_buffers_per_shader_stage),
+        u64::from(have.max_storage_buffers_per_shader_stage),
+    );
+    check(
+        "max_storage_buffer_binding_size",
+        required.max_storage_buffer_binding_size,
+        have.max_storage_buffer_binding_size,
+    );
+    check(
+        "max_buffer_size",
+        required.max_buffer_size,
+        have.max_buffer_size,
+    );
+    if short.is_empty() {
+        return Ok(required);
+    }
+    Err(vec![Issue::new(
+        "render.limits",
+        "",
+        format!(
+            "{} cannot run this scene: {}",
+            report.name,
+            short.join("; ")
+        ),
+        "Use a GPU or driver with larger limits (run `zapframe doctor` to list adapters), or lower \
+         `canvas.loop_crossfade_s`, the water `grid_scale` or the internal resolution.",
+    )])
+}
 
 /// Prefer a hardware adapter; fall back to a software one (lavapipe, WARP, SwiftShader).
 fn pick_adapter() -> Result<(wgpu::Adapter, AdapterReport), Vec<Issue>> {

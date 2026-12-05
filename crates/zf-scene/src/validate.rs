@@ -1,9 +1,15 @@
 //! Semantic validation: every rule JSON Schema cannot express. Collects all errors.
 
-use crate::SceneSummary;
 use crate::model::*;
+use crate::{SceneSummary, loop_snaps, sim_substeps};
 use std::collections::HashSet;
 use zf_core::{Issue, Outcome, Reported};
+
+/// A number with at most 4 decimals and no trailing zeros, for messages.
+fn trim(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
 
 /// Escape a key for use in a JSON pointer.
 pub(crate) fn escape(key: &str) -> String {
@@ -69,6 +75,8 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.sprites();
     v.geometry();
     v.lighting();
+    v.water();
+    v.looping();
     v.overlays();
     if !v.errors.is_empty() {
         return Err(v.errors);
@@ -614,6 +622,180 @@ impl Validator<'_> {
                 "/atmosphere/strength",
                 format!("atmosphere strength {} is outside 0..1", a.strength),
                 "Set `strength` between 0 and 1.",
+            );
+        }
+    }
+
+    /// Ranges of the wave simulation and of the drops.
+    fn water(&mut self) {
+        let s = self.scene;
+        let duration = s.canvas.duration_s;
+        let dt = 1.0 / (f64::from(s.canvas.fps.max(1)) * f64::from(sim_substeps(s.canvas.fps)));
+        let mut seen = false;
+        for (i, l) in s.layers.iter().enumerate() {
+            let Layer::Water(w) = l else { continue };
+            let at = |f: &str| format!("/layers/{i}/{f}");
+            if seen {
+                self.warn(
+                    "scene.water.extra_layer",
+                    format!("/layers/{i}"),
+                    "only the first water layer is simulated; this one renders as a flat gradient",
+                    "Use a single `water` layer per scene.",
+                );
+            }
+            seen = true;
+            if w.y1 <= w.y0 {
+                self.err(
+                    "scene.water.extent",
+                    at("y1"),
+                    format!("water spans y {}..{}, which is empty", w.y0, w.y1),
+                    "Set `y1` below `y0` (internal pixels grow downwards).",
+                );
+            }
+            let sim = &w.sim;
+            if !(1..=4).contains(&sim.grid_scale) {
+                self.err(
+                    "scene.water.grid_scale",
+                    at("sim/grid_scale"),
+                    format!("grid_scale {} is outside 1..4", sim.grid_scale),
+                    "Set `grid_scale` to 1, 2, 3 or 4 simulation cells per pixel; 2 is a good default.",
+                );
+            }
+            if !(sim.wave_speed_px_s > 0.0 && sim.wave_speed_px_s.is_finite()) {
+                self.err(
+                    "scene.water.wave_speed",
+                    at("sim/wave_speed_px_s"),
+                    format!("wave speed {} px/s is not above 0", sim.wave_speed_px_s),
+                    "Set `wave_speed_px_s` to a positive number, e.g. 40.",
+                );
+            }
+            if !(sim.damping_per_s >= 0.0 && sim.damping_per_s.is_finite()) {
+                self.err(
+                    "scene.water.damping",
+                    at("sim/damping_per_s"),
+                    format!("damping {} per second is negative", sim.damping_per_s),
+                    "Set `damping_per_s` to 0 or more, e.g. 0.6.",
+                );
+            }
+            for (name, v) in [
+                ("squash_far", sim.squash_far),
+                ("squash_near", sim.squash_near),
+            ] {
+                if !(v > 0.0 && v.is_finite()) {
+                    self.err(
+                        "scene.water.squash",
+                        at(&format!("sim/{name}")),
+                        format!("{name} {v} is not above 0"),
+                        "Set the squash to a positive number: 1 is a plain circle, below 1 flattens waves vertically.",
+                    );
+                }
+            }
+            if !(sim.normal_strength >= 0.0 && sim.normal_strength.is_finite()) {
+                self.err(
+                    "scene.water.normal_strength",
+                    at("sim/normal_strength"),
+                    format!("normal_strength {} is negative", sim.normal_strength),
+                    "Set `normal_strength` to 0 or more, e.g. 3.",
+                );
+            }
+            let squash = sim.squash_far.max(sim.squash_near);
+            let cfl = sim.wave_speed_px_s
+                * dt
+                * f64::from(sim.grid_scale)
+                * (1.0 + squash * squash).sqrt();
+            if sim.wave_speed_px_s > 0.0 && (1..=4).contains(&sim.grid_scale) && cfl >= 1.0 {
+                let max_speed = sim.wave_speed_px_s / cfl;
+                self.err(
+                    "scene.water.unstable",
+                    at("sim/wave_speed_px_s"),
+                    format!(
+                        "wave speed {} px/s is too fast for grid_scale {} at {} fps: the simulation would blow up",
+                        sim.wave_speed_px_s, sim.grid_scale, s.canvas.fps
+                    ),
+                    format!(
+                        "Lower `wave_speed_px_s` below {max_speed:.1}, or lower `grid_scale` or the squash values."
+                    ),
+                );
+            }
+            for (j, d) in w.drops.iter().enumerate() {
+                let drop_at = |f: &str| format!("/layers/{i}/drops/{j}/{f}");
+                if !(0.0..duration).contains(&d.t_impact) {
+                    self.err(
+                        "scene.water.drop_time",
+                        drop_at("t_impact"),
+                        format!("impact time {} s is outside 0..{duration}", d.t_impact),
+                        format!("Set `t_impact` from 0 up to, not including, the clip duration {duration} s."),
+                    );
+                }
+                if !(d.radius_px > 0.0 && d.radius_px.is_finite()) {
+                    self.err(
+                        "scene.water.drop_radius",
+                        drop_at("radius_px"),
+                        format!("ripple radius {} px is not above 0", d.radius_px),
+                        "Set `radius_px` to a positive number of pixels, e.g. 2.5.",
+                    );
+                }
+                if !(d.fall_time_s > 0.0 && d.fall_time_s.is_finite()) {
+                    self.err(
+                        "scene.water.drop_fall",
+                        drop_at("fall_time_s"),
+                        format!("fall time {} s is not above 0", d.fall_time_s),
+                        "Set `fall_time_s` to a positive number of seconds, e.g. 0.42.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Perfect-loop settings and the signals the loop moves.
+    fn looping(&mut self) {
+        let c = &self.scene.canvas;
+        let t = c.duration_s;
+        if !(c.loop_crossfade_s > 0.0 && c.loop_crossfade_s <= t / 2.0) {
+            self.err(
+                "scene.canvas.loop_crossfade",
+                "/canvas/loop_crossfade_s",
+                format!(
+                    "loop crossfade {} s is outside (0, {}]",
+                    c.loop_crossfade_s,
+                    t / 2.0
+                ),
+                format!(
+                    "Set `loop_crossfade_s` above 0 and at most half the duration ({} s); the default is 0.5.",
+                    t / 2.0
+                ),
+            );
+        }
+        if c.looped {
+            let frames = t * f64::from(c.fps);
+            if (frames - frames.round()).abs() > 1e-6 {
+                self.err(
+                    "scene.canvas.loop_frames",
+                    "/canvas/duration_s",
+                    format!(
+                        "a loop of {t} s at {} fps is {frames} frames, not a whole number",
+                        c.fps
+                    ),
+                    "Set `duration_s` so that `duration_s * fps` is an integer, e.g. 10 at 60 fps.",
+                );
+            }
+        }
+        for s in loop_snaps(self.scene) {
+            self.warn(
+                "scene.loop.snapped",
+                s.path,
+                format!(
+                    "{} {} {} snapped to {} {} to loop over {t} s",
+                    s.what,
+                    trim(s.old),
+                    s.unit,
+                    trim(s.new),
+                    s.unit
+                ),
+                format!(
+                    "Use a multiple of 1/duration_s ({} Hz) yourself to silence this warning.",
+                    trim(1.0 / t)
+                ),
             );
         }
     }

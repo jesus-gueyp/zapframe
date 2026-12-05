@@ -6,10 +6,12 @@
 
 mod model;
 mod parse;
+mod timing;
 mod validate;
 
 pub use model::*;
 pub use parse::parse_str;
+pub use timing::{SIM_MAX_DT, Snap, loop_snaps, sim_substeps, snap_hz, snap_period};
 pub use validate::validate;
 
 use schemars::JsonSchema;

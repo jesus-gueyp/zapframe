@@ -1,9 +1,14 @@
-// Scene renderer: pal_init (once), occlude -> compose -> quantize -> upscale (every frame; occlude
-// only runs when a light casts shadows).
+// Scene renderer: pal_init (once), occlude -> compose -> blend -> quantize -> upscale (every frame;
+// occlude only runs when a light casts shadows, blend only in the crossfade window of a loop), plus
+// the wave simulation: step_a / step_b (ping-pong leapfrog) and impulse (one pipeline per drop).
 //
 // D   : static scene data (u32 words, floats bit-cast). Layout is written by scene_data.rs.
-// DYN : per-frame data (breath shifts, star levels, light intensities), written by the CPU every frame.
+// DYN : per-frame data (crossfade slot and weight, breath shifts, star levels, light intensities,
+//       falling drops), written by the CPU every frame.
 // OCC : one word per internal pixel, 1 where a layer that occludes light covers the pixel.
+// SIM : the lake's height field, two levels (A then B) of gw * gh cells. Every frame boundary has
+//       H(t) in A and H(t - dt) in B.
+// PRE : linear colour of the last frames of the loop prewarm, the crossfade target.
 
 @group(0) @binding(0) var<storage, read> D: array<u32>;
 @group(0) @binding(1) var<storage, read> DYN: array<u32>;
@@ -12,6 +17,8 @@
 @group(0) @binding(4) var<storage, read_write> IDX: array<u32>;
 @group(0) @binding(5) var<storage, read_write> OUT: array<u32>;
 @group(0) @binding(6) var<storage, read_write> OCC: array<u32>;
+@group(0) @binding(7) var<storage, read_write> SIM: array<f32>;
+@group(0) @binding(8) var<storage, read> PRE: array<vec4<f32>>;
 
 const NONE: u32 = 0xFFFFFFFFu;
 // Words per layer record (LAYER_WORDS in scene_data.rs); words 20..22 are depth, lit, occludes.
@@ -224,6 +231,143 @@ fn finish(b: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32
     return atmo(c, b);
 }
 
+// ---------------------------------------------------------------- wave simulation
+
+// Simulation block (D[8]): see scene_data.rs. Squash of the waves at lake-local y in pixels.
+fn sim_squash(sb: u32, ly: f32) -> f32 { return mix(fw(sb + 8u), fw(sb + 9u), ly / fw(sb + 3u)); }
+
+// One leapfrog step: reads H(t) at hc, H(t - dt) at ho (a cell is only read by its own thread) and
+// writes H(t + dt) over it. Reflective (clamped) edges plus a damped band along the border.
+fn sim_step(hc: u32, ho: u32, gid: vec3<u32>) {
+    let sb = D[8];
+    let gw = i32(D[sb + 1u]);
+    let gh = i32(D[sb + 2u]);
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    if (x >= gw || y >= gh) { return; }
+    let gs = f32(D[sb]);
+    let i = u32(y * gw + x);
+    let c = SIM[hc + i];
+    let xl = max(x - 1, 0);
+    let xr = min(x + 1, gw - 1);
+    let yu = max(y - 1, 0);
+    let yd = min(y + 1, gh - 1);
+    let lap_x = SIM[hc + u32(y * gw + xl)] + SIM[hc + u32(y * gw + xr)] - 2.0 * c;
+    let lap_y = SIM[hc + u32(yu * gw + x)] + SIM[hc + u32(yd * gw + x)] - 2.0 * c;
+    let s = sim_squash(sb, (f32(y) + 0.5) / gs);
+    let cc = fw(sb + 4u);
+    let dt = fw(sb + 5u);
+    let lap = cc * cc * gs * gs * (lap_x + s * s * lap_y);
+    let g = fw(sb + 6u) * dt;
+    var nv = (2.0 * c - SIM[ho + i] * (1.0 - g) + dt * dt * lap) / (1.0 + g);
+    let d = f32(min(min(x, gw - 1 - x), min(y, gh - 1 - y)));
+    let band = fw(sb + 7u);
+    if (d < band) {
+        let k = (band - d) / band;
+        nv = nv * (1.0 - fw(sb + 10u) * k * k);
+    }
+    SIM[ho + i] = nv;
+}
+
+@compute @workgroup_size(8, 8)
+fn step_a(@builtin(global_invocation_id) gid: vec3<u32>) { sim_step(0u, D[D[8]+1u] * D[D[8]+2u], gid); }
+
+@compute @workgroup_size(8, 8)
+fn step_b(@builtin(global_invocation_id) gid: vec3<u32>) { sim_step(D[D[8]+1u] * D[D[8]+2u], 0u, gid); }
+
+// Which drop an impulse pipeline applies (a pipeline-overridable constant).
+override DROP: u32 = 0u;
+
+// Gaussian depression of the drop's ripple, added to both time levels so the impact starts at rest.
+@compute @workgroup_size(8, 8)
+fn impulse(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let sb = D[8];
+    let gw = i32(D[sb + 1u]);
+    let gh = i32(D[sb + 2u]);
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    if (x >= gw || y >= gh) { return; }
+    let gs = f32(D[sb]);
+    let o = sb + 14u + DROP * 4u;
+    let ly = (f32(y) + 0.5) / gs;
+    let dx = (f32(x) + 0.5) / gs - fw(o);
+    let dy = ly + fw(sb + 11u) - fw(o + 1u);
+    let s = sim_squash(sb, ly);
+    let r = fw(o + 2u);
+    let v = -fw(o + 3u) * exp(-(dx * dx + (dy / s) * (dy / s)) / (r * r));
+    let i = u32(y * gw + x);
+    SIM[i] = SIM[i] + v;
+    SIM[D[sb + 1u] * D[sb + 2u] + i] = SIM[D[sb + 1u] * D[sb + 2u] + i] + v;
+}
+
+// Height at lattice cell (i, j) of level A (clamped to the grid), and bilinear height at a
+// fractional lattice position.
+fn hget(sb: u32, i: i32, j: i32) -> f32 {
+    let gw = i32(D[sb + 1u]);
+    let gh = i32(D[sb + 2u]);
+    return SIM[u32(clamp(j, 0, gh - 1) * gw + clamp(i, 0, gw - 1))];
+}
+
+fn hs(sb: u32, g: vec2<f32>) -> f32 {
+    let f = floor(g);
+    let t = g - f;
+    let i = i32(f.x);
+    let j = i32(f.y);
+    return mix(mix(hget(sb, i, j), hget(sb, i + 1, j), t.x),
+               mix(hget(sb, i, j + 1), hget(sb, i + 1, j + 1), t.x), t.y);
+}
+
+// Surface normal of the lake at pixel centre p: the height gradient (bilinear, down-sampled from
+// the finer lattice) times normal_strength.
+fn water_normal(sb: u32, p: vec2<f32>) -> vec3<f32> {
+    let gs = f32(D[sb]);
+    let g = vec2<f32>(p.x * gs - 0.5, (p.y - fw(sb + 11u)) * gs - 0.5);
+    let hx = (hs(sb, g + vec2<f32>(1.0, 0.0)) - hs(sb, g - vec2<f32>(1.0, 0.0))) * gs * 0.5;
+    let hy = (hs(sb, g + vec2<f32>(0.0, 1.0)) - hs(sb, g - vec2<f32>(0.0, 1.0))) * gs * 0.5;
+    let ns = fw(sb + 12u);
+    return normalize(vec3<f32>(-hx * ns, -hy * ns, 1.0));
+}
+
+// Water glints: a Blinn-Phong specular of every directional and point light on the rippled surface
+// (viewer straight on, so the half vector is (L + (0,0,1)) normalised). Flat water barely glints
+// away from the lights; a ripple that tilts the normal toward the half vector lights up, which is
+// what makes ripples readable on a dark lake.
+const WATER_SHININESS: f32 = 32.0;
+
+fn glint(n: vec3<f32>, l: vec3<f32>) -> f32 {
+    return pow(max(0.0, dot(n, normalize(l + FLAT))), WATER_SHININESS);
+}
+
+fn water_glints(n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
+    let lb = D[7];
+    var g = vec3<f32>(0.0);
+    for (var k = 0u; k < D[lb]; k++) {
+        let o = lb + 8u + k * 12u;
+        if (D[o] == 1u) {
+            g += rgb3(o + 4u) * glint(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)));
+        } else if (D[o] == 2u) {
+            let r = fw(o + 7u);
+            let dv = vec2<f32>(fw(o + 1u), fw(o + 2u)) - p;
+            let dist = length(dv);
+            if (dist >= r) { continue; }
+            var f = 1.0 - dist / r;
+            f = f * f;
+            var l = rgb3(o + 4u) * (bitcast<f32>(DYN[D[o + 10u]]) * f * glint(n, vec3<f32>(dv, LIGHT_H)));
+            if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
+            g += l;
+        }
+    }
+    return g;
+}
+
+// A water pixel: diffuse light plus glints when the scene has lights, else the plain albedo.
+fn finish_water(b: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32> {
+    if (!lights_on()) { return atmo(albedo, b); }
+    let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+    let ipx = vec2<i32>(px, py);
+    return atmo(shade(albedo, n, p, ipx) + water_glints(n, p, ipx), b);
+}
+
 // ---------------------------------------------------------------- passes
 
 @compute @workgroup_size(64)
@@ -314,13 +458,23 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
                 }
             }
-            case 4u: { // water, flat vertical gradient
+            case 4u: { // water: vertical gradient, lit by the height normal when simulated
                 let y0 = fw(b + 1u);
                 let y1 = fw(b + 2u);
                 if (ry >= y0 && ry < y1) {
                     let t = clamp((fy - y0) / max(y1 - y0, 1e-6), 0.0, 1.0);
-                    col = atmo(mix(rgb3(b + 3u), rgb3(b + 6u), t), b);
+                    var wn = FLAT;
+                    if (D[b + 9u] != 0u) { wn = water_normal(D[b + 9u], vec2<f32>(fx, fy)); }
+                    col = finish_water(b, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
                     dith = 0.0;
+                }
+                // Falling drops: 1x2 px specks of the drop colour, anywhere on the canvas.
+                for (var j = 0u; j < D[b + 11u]; j++) {
+                    let dy = bitcast<i32>(DYN[D[b + 10u] + j * 2u + 1u]);
+                    if (dy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[b + 10u] + j * 2u]) && (py == dy || py == dy + 1)) {
+                        col = rgb3(b + 12u);
+                        dith = 0.0;
+                    }
                 }
             }
             case 5u: { // rect
@@ -352,6 +506,19 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     HDR[gid.y * w + gid.x] = vec4<f32>(col, dith);
+}
+
+// Loop crossfade: the pre-quantize linear colour moves toward the prewarm frame one period back.
+// The dither flag stays the current frame's, so dithering remains world-stable.
+@compute @workgroup_size(8, 8)
+fn blend(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = D[0];
+    let h = D[1];
+    if (gid.x >= w || gid.y >= h || DYN[1] == NONE) { return; }
+    let i = gid.y * w + gid.x;
+    let a = HDR[i];
+    let b = PRE[DYN[1] * w * h + i];
+    HDR[i] = vec4<f32>(mix(a.rgb, b.rgb, bitcast<f32>(DYN[2])), a.w);
 }
 
 @compute @workgroup_size(8, 8)

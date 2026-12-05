@@ -2,23 +2,32 @@
 //! computes the per-frame values (breath shifts, star levels) that are cheaper and more exact in f64.
 //!
 //! Word layout of the static buffer `D` (see `render.wgsl`):
-//! - header (8 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
-//!   lights block offset (0 when the scene has neither lights nor atmosphere)
+//! - header (9 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
+//!   lights block offset (0 when the scene has neither lights nor atmosphere), wave simulation
+//!   block offset (0 without a lit water layer)
 //! - palette: 4 words per colour: linear r, g, b (f32 bits) and the packed sRGB RGBA8 output word
 //! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
 //!   5 rect, 6 sprite); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
-//!   the rest are kind specific
+//!   the rest are kind specific; a water layer has the simulation block offset (0 when it is not
+//!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour
 //! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
 //!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
 //!   (point: x, y; directional: unit direction), linear rgb (ambient and directional pre-multiplied
 //!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity
+//! - simulation block: grid scale, grid w, h, lake height, wave speed, dt, damping, border band
+//!   (cells), squash far and near, border damping, lake y0, normal strength, drop count, then
+//!   4 words per drop (x, y, radius, strength)
+//! - DYN (per frame): word 0 time, word 1 the crossfade slot (`u32::MAX` when none), word 2 its
+//!   weight, then the slots the layers and lights point at
 //! - body: stop lists, star lists, silhouette heights and the sprite atlas the layers point into
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
-use zf_scene::{Anchor, Color, Layer, Light, Normals, Scene};
+use zf_scene::{
+    Anchor, Color, Layer, Light, Normals, Scene, Water, sim_substeps, snap_hz, snap_period,
+};
 
-const HEADER_WORDS: usize = 8;
+const HEADER_WORDS: usize = 9;
 const LAYER_WORDS: usize = 24;
 /// Layer word of the atmospheric depth, then the lit flag and the occluder flag.
 const W_DEPTH: usize = 20;
@@ -26,6 +35,11 @@ const LIGHT_HEADER_WORDS: usize = 8;
 const LIGHT_WORDS: usize = 12;
 /// A bevelled sprite tilts its normals over this many pixels from the alpha edge.
 const BEVEL_WIDTH: u32 = 3;
+/// Cells of the damped band along the edge of the wave grid, and its peak damping.
+const SIM_EDGE_CELLS: f64 = 8.0;
+const SIM_EDGE_K: f64 = 0.04;
+/// Per-frame words before the first layer slot: time, crossfade slot, crossfade weight.
+const DYN_FIXED: usize = 3;
 /// Atlas value of a transparent sprite cell.
 const NO_CELL: u32 = u32::MAX;
 
@@ -44,8 +58,62 @@ pub(crate) struct SceneData {
     stars: Vec<StarsDyn>,
     sprites: Vec<SpriteDyn>,
     lights: Vec<LightDyn>,
+    falling: Vec<FallingDyn>,
     /// Whether any light casts shadows, so the occluder pass has to run.
     pub has_shadows: bool,
+    /// `canvas.loop`: signals are periodic over `period_s` and the last frames crossfade.
+    pub looped: bool,
+    period_s: f64,
+    /// Frames of the loop crossfade (0 when not looping).
+    pub blend_frames: u32,
+    /// The wave simulation of the first water layer, when the scene has lights to show it.
+    pub sim: Option<SimPlan>,
+}
+
+/// Where and when the drops of one water layer fall, for the 1x2 px specks drawn before impact.
+struct FallingDyn {
+    off: usize,
+    /// `(x, y, t_impact, fall_time_s, fall_from_y)` per drop.
+    drops: Vec<(f64, f64, f64, f64, f64)>,
+}
+
+/// Schedule of the wave simulation. Simulation step `s` advances the lake from `s` to `s + 1`
+/// sub-steps after frame 0; frame `f` is shown after `f * substeps` steps.
+pub(crate) struct SimPlan {
+    pub gw: u32,
+    pub gh: u32,
+    /// Sub-steps per frame; even, so frame boundaries always sit on the same ping-pong half.
+    pub substeps: u32,
+    /// Steps in one loop period, 0 when the scene does not loop.
+    period_steps: i64,
+    /// `(step, drop index)` sorted by step: the drop hits just before that step runs.
+    impacts: Vec<(i64, u32)>,
+}
+
+impl SimPlan {
+    /// Drops hitting the water before step `step` runs. In a loop the same events fire one period
+    /// earlier, for the prewarm (negative steps).
+    pub fn impacts_at(&self, step: i64) -> impl Iterator<Item = u32> + '_ {
+        let s = if self.period_steps > 0 && step < 0 {
+            step + self.period_steps
+        } else {
+            step
+        };
+        self.impacts
+            .iter()
+            .filter(move |(k, _)| *k == s)
+            .map(|(_, i)| *i)
+    }
+
+    /// Number of drops (one impulse pipeline each).
+    pub fn drops(&self) -> usize {
+        self.impacts.len()
+    }
+
+    /// Bytes of the ping-pong height buffer: two levels of `gw * gh` f32 cells.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.gw) * u64::from(self.gh) * 8
+    }
 }
 
 /// Flicker of one point light: `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`.
@@ -133,8 +201,14 @@ impl SceneData {
         let mut stars_dyn = Vec::new();
         let mut sprites_dyn = Vec::new();
         let mut lights_dyn = Vec::new();
-        // Word 0 of the per-frame buffer is the time; dynamic slots follow.
-        let mut dyn_len = 1usize;
+        let looped = cv.looped;
+        let period = cv.duration_s;
+        // Word 0 of the per-frame buffer is the time, then the crossfade slot and weight.
+        let mut dyn_len = DYN_FIXED;
+        let mut falling = Vec::new();
+        let mut sim: Option<SimPlan> = None;
+        let mut sim_off = 0usize;
+        let frames = (cv.duration_s * f64::from(cv.fps)).round() as u32;
         let mut rng = Mulberry32::new(scene.seed);
 
         for layer in &scene.layers {
@@ -164,6 +238,7 @@ impl SceneData {
                         let y = (s.y_range[0] + rng.next() * (s.y_range[1] - s.y_range[0])).floor();
                         let f = s.twinkle_hz_range[0]
                             + rng.next() * (s.twinkle_hz_range[1] - s.twinkle_hz_range[0]);
+                        let f = if looped { snap_hz(f, period) } else { f };
                         let phi = rng.next() * TAU;
                         // A star outside the canvas never matches a pixel.
                         body.push(if x < 0.0 { u32::MAX } else { x as u32 });
@@ -221,6 +296,30 @@ impl SceneData {
                     push_f(&mut l, w.y1);
                     push_rgb(&mut l, color(&w.color_far));
                     push_rgb(&mut l, color(&w.color_near));
+                    // Only the first water layer is simulated, and only when lights show it.
+                    let layer_sim_off = if has_lights && sim.is_none() {
+                        let (plan, block) = sim_plan(scene, w, frames);
+                        sim = Some(plan);
+                        sim_off = body_base + body.len();
+                        body.extend(block);
+                        sim_off
+                    } else {
+                        0
+                    };
+                    l.push(layer_sim_off as u32);
+                    l.push(dyn_len as u32);
+                    l.push(w.drops.len() as u32);
+                    push_rgb(&mut l, color(&w.drop_color));
+                    falling.push(FallingDyn {
+                        off: dyn_len,
+                        drops: w
+                            .drops
+                            .iter()
+                            .map(|d| (d.x, d.y, d.t_impact, d.fall_time_s, d.fall_from_y))
+                            .collect(),
+                    });
+                    dyn_len += 2 * w.drops.len();
+                    lit = has_lights;
                 }
                 Layer::Rect(r) => {
                     l.push(5);
@@ -299,7 +398,11 @@ impl SceneData {
                             sprites_dyn.push(SpriteDyn {
                                 off: dyn_len,
                                 amplitude: b.amplitude_px,
-                                period: b.period_s,
+                                period: if looped {
+                                    snap_period(b.period_s, period)
+                                } else {
+                                    b.period_s
+                                },
                             });
                             dyn_len += 1;
                         }
@@ -326,7 +429,13 @@ impl SceneData {
         }
         let lights_off = if has_lights || scene.atmosphere.is_some() {
             let off = body_base + body.len();
-            let block = light_block(scene, &color, &mut dyn_len, &mut lights_dyn);
+            let block = light_block(
+                scene,
+                &color,
+                looped.then_some(period),
+                &mut dyn_len,
+                &mut lights_dyn,
+            );
             body.extend(block);
             off
         } else {
@@ -343,6 +452,7 @@ impl SceneData {
             layers_off as u32,
             HEADER_WORDS as u32,
             lights_off as u32,
+            sim_off as u32,
         ]);
         for (i, c) in rgb.iter().enumerate() {
             push_rgb(&mut words, lin(i));
@@ -359,10 +469,20 @@ impl SceneData {
             height: cv.internal_h,
             scale: cv.scale,
             pal_len: rgb.len() as u32,
-            frames: (cv.duration_s * f64::from(cv.fps)).round() as u32,
+            frames,
             fps: f64::from(cv.fps),
             stars: stars_dyn,
             sprites: sprites_dyn,
+            falling,
+            looped,
+            period_s: period,
+            blend_frames: if looped {
+                ((cv.loop_crossfade_s * f64::from(cv.fps)).round() as u32)
+                    .clamp(1, (frames / 2).max(1))
+            } else {
+                0
+            },
+            sim,
             has_shadows: scene
                 .lights
                 .iter()
@@ -371,12 +491,39 @@ impl SceneData {
         }
     }
 
-    /// Fill the per-frame buffer for frame `n`: a pure function of `n`.
-    pub fn fill_dyn(&self, n: u32, out: &mut Vec<u32>) {
+    /// Fill the per-frame buffer for frame `n` (negative while a loop prewarms): a pure function of
+    /// `n`.
+    pub fn fill_dyn(&self, n: i64, out: &mut Vec<u32>) {
         out.clear();
         out.resize(self.dyn_len, 0);
-        let t = f64::from(n) / self.fps;
+        let t = n as f64 / self.fps;
         out[0] = (t as f32).to_bits();
+        // The last `blend_frames` frames of a loop blend toward the prewarm frame one period back.
+        let first_blend = i64::from(self.frames) - i64::from(self.blend_frames);
+        out[1] = u32::MAX;
+        if self.looped && n >= first_blend && n < i64::from(self.frames) {
+            let j = (n - first_blend) as u32;
+            out[1] = j;
+            let w = f64::from(j + 1) / f64::from(self.blend_frames + 1);
+            out[2] = (w as f32).to_bits();
+        }
+        let ks: &[i32] = if self.looped { &[-1, 0, 1] } else { &[0] };
+        for layer in &self.falling {
+            for (j, &(x, y, t_impact, fall, from)) in layer.drops.iter().enumerate() {
+                // A drop that is not in the air keeps the hidden marker (y = i32::MIN).
+                let mut pos = (0i32, i32::MIN);
+                for k in ks {
+                    let tt = t + f64::from(*k) * self.period_s;
+                    let t0 = t_impact - fall;
+                    if tt >= t0 && tt < t_impact {
+                        let q = (tt - t0) / fall;
+                        pos = (x.floor() as i32, (from + (y - from) * q * q).floor() as i32);
+                    }
+                }
+                out[layer.off + 2 * j] = pos.0 as u32;
+                out[layer.off + 2 * j + 1] = pos.1 as u32;
+            }
+        }
         for s in &self.sprites {
             let shift = if s.period > 0.0 {
                 (s.amplitude * (0.5 - 0.5 * (TAU * t / s.period).cos())).round() as i32
@@ -404,6 +551,69 @@ impl SceneData {
     }
 }
 
+/// The simulation schedule and its parameter block (see the module docs) for water layer `w`.
+fn sim_plan(scene: &Scene, w: &Water, frames: u32) -> (SimPlan, Vec<u32>) {
+    let cv = &scene.canvas;
+    let gs = w.sim.grid_scale;
+    let gw = cv.internal_w * gs;
+    let gh = ((w.y1 - w.y0) * f64::from(gs)).ceil() as u32;
+    let substeps = sim_substeps(cv.fps);
+    let steps_per_s = f64::from(cv.fps) * f64::from(substeps);
+    let period_steps = if cv.looped {
+        i64::from(frames) * i64::from(substeps)
+    } else {
+        0
+    };
+    let mut block = vec![gs, gw, gh];
+    for v in [
+        w.y1 - w.y0,
+        w.sim.wave_speed_px_s,
+        1.0 / steps_per_s,
+        w.sim.damping_per_s,
+        SIM_EDGE_CELLS,
+        w.sim.squash_far,
+        w.sim.squash_near,
+        SIM_EDGE_K,
+        w.y0,
+        w.sim.normal_strength,
+    ] {
+        push_f(&mut block, v);
+    }
+    block.push(w.drops.len() as u32);
+    let mut impacts = Vec::new();
+    for (i, d) in w.drops.iter().enumerate() {
+        for v in [d.x, d.y, d.radius_px, d.strength] {
+            push_f(&mut block, v);
+        }
+        // The first step at or after the impact time, so the impact never lands early.
+        let x = d.t_impact * steps_per_s;
+        let step = if (x - x.round()).abs() < 1e-6 {
+            x.round()
+        } else {
+            x.ceil()
+        } as i64;
+        impacts.push((
+            if period_steps > 0 {
+                step.rem_euclid(period_steps)
+            } else {
+                step
+            },
+            i as u32,
+        ));
+    }
+    impacts.sort_unstable();
+    (
+        SimPlan {
+            gw,
+            gh,
+            substeps,
+            period_steps,
+            impacts,
+        },
+        block,
+    )
+}
+
 fn pad(mut l: Vec<u32>) -> Vec<u32> {
     l.resize(LAYER_WORDS, 0);
     l
@@ -414,6 +624,7 @@ fn pad(mut l: Vec<u32>) -> Vec<u32> {
 fn light_block(
     scene: &Scene,
     color: &dyn Fn(&Color) -> [f32; 3],
+    loop_s: Option<f64>,
     dyn_len: &mut usize,
     dyn_lights: &mut Vec<LightDyn>,
 ) -> Vec<u32> {
@@ -461,7 +672,11 @@ fn light_block(
                 dyn_lights.push(LightDyn {
                     off: *dyn_len,
                     intensity: p.intensity,
-                    flicker: p.flicker.iter().map(|f| (f.amp, f.hz, f.phase)).collect(),
+                    flicker: p
+                        .flicker
+                        .iter()
+                        .map(|f| (f.amp, loop_s.map_or(f.hz, |t| snap_hz(f.hz, t)), f.phase))
+                        .collect(),
                 });
                 *dyn_len += 1;
             }
