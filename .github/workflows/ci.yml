@@ -59,6 +59,16 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
         run: cargo test --workspace
+      - name: backtrace a crashing GPU test (Linux)
+        if: failure() && runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y gdb
+          lscpu | grep -E 'Model name|Flags' | cut -c1-400
+          vulkaninfo --summary 2>/dev/null | grep -E 'driverInfo|deviceName' || true
+          for t in $(find target/debug -type f -perm -u+x -path '*zf-render*' -name 'sim-*' -o -type f -perm -u+x -path '*zf-render*' -name 'water-*'); do
+            echo "=== $t"
+            gdb -q -batch -ex run -ex 'thread apply all bt 12' --args "$t" 2>&1 | grep -E 'SIGSEGV|^#|^Thread|test result' | head -80 || true
+          done
       - name: doctor --json is a valid envelope
         shell: bash
         run: |
