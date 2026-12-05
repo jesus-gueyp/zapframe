@@ -917,7 +917,12 @@ fn device_limits(
 
 /// Prefer a hardware adapter; fall back to a software one (lavapipe, WARP, SwiftShader).
 fn pick_adapter() -> Result<(wgpu::Adapter, AdapterReport), Vec<Issue>> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    // One instance for the whole process: dropping an instance unloads the Vulkan ICD (dlclose),
+    // and doing that while another renderer is still using it crashed lavapipe on CI.
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    let instance = INSTANCE.get_or_init(|| {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+    });
     let request = |force_fallback_adapter| {
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
