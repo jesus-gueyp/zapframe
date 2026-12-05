@@ -1,0 +1,34 @@
+Objective: M2 render core. Lights, normals, shadows, wave/fluid/particle/cloth sims and perfect loops, proven by 3 north-star clips the user approves.
+Branch: m2/render-core (from main). Delivery: single-pr, conventional commits per unit. Test runner: `cargo test --workspace`, clippy `-D warnings`, fmt, CI on 3 OS.
+
+## Specs
+- S1 PLAN §7 M2: "Render core: lights, normals, shadows, palette/dither, wave, fluid, particle and cloth sims". Exit criteria: "The 3 north-star clips reviewed and approved by the user; flicker metric under threshold; ≥ 60 fps internal render on an M-series Mac".
+- S2 PLAN §4 quality bar, verbatim:
+  - "Water ripples use a damped 2D wave equation on a sim grid that is finer than the pixel grid, then down-sampled to height-normals for lighting (the drop-in-a-lake test)."
+  - "Fire and smoke use a stable-fluids solver."
+  - "Cloth uses Verlet integration."
+  - "Foliage uses a wind field plus per-plant spring constants." (assumption: deferred to M3 with the character rig; no north-star clip needs it)
+  - "Light. Per-pixel normals, multiple coloured lights, warm and cool contrast, flicker driven by the fire simulation, cast shadows away from each light, rim light, atmospheric perspective by depth layer."
+  - "Sub-pixel motion is expressed through palette-ramp shading, never blur." / "Dithering is stable in world space, so static areas never flicker."
+  - North-star clips: "a drop falling into a lake at night, with moon reflection and ripples; the campfire knight from the prototype; rain on a window with a city bokeh behind it."
+- S3 User decisions 2026-12-04 (verbatim choices):
+  - Duration: "10 s, loop perfecto (Recomendado)" — each clip is 10 s and its last frame flows into its first.
+  - Knight: "Rehacer la fogata previa (Recomendado)" — same composition as the approved campfire video (`../campfire`, the pixel-art version, not ASCII), now with real light, shadows, simulated fire and smoke.
+  - Text: "Sin texto (Recomendado)" — no overlays on north-star clips.
+  - Review: "Video + frames en el panel (Recomendado)" — each iteration shows the draft MP4 and 3 full-size key frames in the T3 panel; the user approves or comments clip by clip.
+- S4 Lake scene flaws from the bake-off (render-bakeoff L5) are fixed in SEMANTICS v2: "the lantern reflection column reads as a pole, the ripples are nearly invisible under the spec lighting, the lantern floats 8 px above the planks, and the lake is too dark."
+- S5 Determinism stays: same scene gives identical frames on the same machine (`frames_blake3`), including with stateful sims. `render_frame(n)` keeps working for any n (assumption: by replaying the sim from its prewarm start).
+- S6 Perfect loop (technical design, assumption): `canvas.loop: true` makes analytic signals periodic over the duration T (flicker and twinkle frequencies snapped to k/T with a warning), schedules sim events periodically, prewarms stateful sims by one period, and crossfades the final window in linear light toward the prewarm frames, so output frame N-1 flows into frame 0. A QA check measures the loop seam.
+- S7 Flicker metric: "flicker (cell-change rate in static regions)" (PLAN §3.6) is computed per render and reported; threshold set from the north-star clips and enforced in tests.
+
+## Tasks
+- T1 S2 light: pack lights (ambient, directional, point with flicker), lit rects/sprites, per-pixel normals (sprite bevel from alpha), cast shadows from `casts_shadows` lights via occluders, rim light, atmospheric perspective by depth. Route: delegated (context backstop; one unit, ~800 lines). Status: pending.
+- T2 S5 S6 stateful frames + perfect-loop framework. Route: delegated after T1 (same files). Pending.
+- T3 S2 S4 water: wave sim port from bakeoff, drops, splash, Fresnel/sky/column reflections, SEMANTICS v2, lake north-star scene → user review. Pending.
+- T4 S2 particles (rain, embers, sparks) + fire/smoke stable fluids with fire-driven flicker + Verlet cloth, campfire knight north-star → user review. Pending.
+- T5 S2 rain on glass (beads, trails, refraction) + city bokeh north-star → user review. Pending.
+- T6 S1 S7 flicker metric, loop-seam check, ≥ 60 fps benchmark, CI, PLAN/README updates, close. Pending.
+
+## Log
+- L1 2026-12-04 User: "1. Abre los PRs en cadena y haz merge de ellos. Procura que sean conventionall commit los commits y que el MR use la skill que usualmente usamos para proyectos de Yoomi. 2. Procede con M2. Más tarde te daré acceso a un machine de Windows que quizá podemos usar para acelerar las pruebas y el CI en Windows, es una pc que tiene GPU dedicada"
+- L2 2026-12-04 PRs #1–#3 merged into main with conventional merge commits (4e4d928, b8b7316, ec32373). M2 decisions S3 taken via questions. RDD is off globally, so no native review; checks are tests + CI + user review of clips.
