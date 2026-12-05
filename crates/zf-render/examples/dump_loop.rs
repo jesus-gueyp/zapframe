@@ -1,5 +1,6 @@
-//! Check a looping scene's seam: write its last frame and its first frame side by side to a PNG and
-//! print the seam ratio (`loop_seam`; about 1 or less is seamless):
+//! Check a looping scene's seam: write its last frame and its first frame side by side to a PNG,
+//! print the seam ratio (`loop_seam`; about 1 or less is seamless) and the whole-clip QA that
+//! `zapframe render` reports (`qa.loop_seam` against the median step, and `qa.flicker`):
 //! `cargo run --release -p zf-render --example dump_loop -- <scene.json> <out.png>`
 
 use std::fs::File;
@@ -31,6 +32,22 @@ fn run(args: &[String]) -> Result<(), String> {
     println!(
         "seam ratio (change last->first over change before last): {:.3}",
         loop_seam(&frames[2], &frames[1], &frames[0])
+    );
+    let qa = renderer
+        .render_all_qa(&mut |_, _| Ok(()))
+        .map_err(|issues| format!("{issues:#?}"))?;
+    if let Some(s) = &qa.loop_seam {
+        println!(
+            "qa.loop_seam: {:.3} (seam {:.5} vs median step {:.5}, threshold {})",
+            s.value, s.seam, s.typical, s.threshold
+        );
+    }
+    println!(
+        "qa.flicker: {:.5} ({} of {} static cells, threshold {})",
+        qa.flicker.value,
+        qa.flicker.flickering_cells,
+        qa.flicker.static_cells,
+        qa.flicker.threshold
     );
     // Last frame on the left, first frame on the right.
     let (w, h) = (OUT_W as usize, OUT_H as usize);

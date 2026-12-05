@@ -76,21 +76,48 @@ pub struct VerifyReport {
 }
 
 impl VerifyReport {
-    /// One error issue (`verify.<check_id>`) per failed check.
+    /// One error issue per failed check: `verify.<check_id>`, or the id itself for a render QA
+    /// check (`qa.flicker`, `qa.loop_seam`).
     pub fn issues(&self) -> Vec<Issue> {
         self.checks
             .iter()
             .filter(|c| !c.ok)
             .map(|c| {
-                Issue::new(
-                    format!("verify.{}", c.id),
-                    "",
-                    format!("{}: {}", c.id, c.detail),
-                    hint_for(&c.id),
-                )
+                let code = if c.id.starts_with("qa.") {
+                    c.id.clone()
+                } else {
+                    format!("verify.{}", c.id)
+                };
+                Issue::new(code, "", format!("{}: {}", c.id, c.detail), hint_for(&c.id))
             })
             .collect()
     }
+
+    /// Append a check (a render QA check, for example) and update `passed` and `summary`.
+    pub fn add_check(&mut self, id: &str, ok: bool, detail: impl Into<String>) {
+        push(&mut self.checks, id, ok, detail);
+        (self.passed, self.summary) = summarize(&self.checks);
+    }
+}
+
+/// `passed` and the one-line summary of a list of checks.
+fn summarize(checks: &[Check]) -> (bool, String) {
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| c.id.as_str())
+        .collect();
+    let summary = if failed.is_empty() {
+        format!("all {} checks passed", checks.len())
+    } else {
+        format!(
+            "{} of {} checks failed: {}",
+            failed.len(),
+            checks.len(),
+            failed.join(", ")
+        )
+    };
+    (failed.is_empty(), summary)
 }
 
 fn hint_for(id: &str) -> &'static str {
@@ -106,6 +133,14 @@ fn hint_for(id: &str) -> &'static str {
             "verify with the same --profile used to render, and check the scene fps and duration"
         }
         "codec" | "profile" | "pix_fmt" => "re-export with `zapframe render` (H.264 High, yuv420p)",
+        "qa.flicker" => {
+            "palette pixels change where the picture does not: look for dither or quantisation noise \
+             (a barely moving light or surface over a fine palette ramp) and see `qa.flicker` in the report"
+        }
+        "qa.loop_seam" => {
+            "the last frame does not flow into the first: make every motion periodic over the clip \
+             (canvas.loop) or lengthen canvas.loop_crossfade_s; see `qa.loop_seam` in the report"
+        }
         _ => "re-export with `zapframe render` and verify again",
     }
 }
@@ -438,24 +473,10 @@ pub fn run_checks(path: &Path, expect: &Expect) -> Result<VerifyReport, Vec<Issu
         }
     }
 
-    let failed: Vec<&str> = checks
-        .iter()
-        .filter(|c| !c.ok)
-        .map(|c| c.id.as_str())
-        .collect();
-    let summary = if failed.is_empty() {
-        format!("all {} checks passed", checks.len())
-    } else {
-        format!(
-            "{} of {} checks failed: {}",
-            failed.len(),
-            checks.len(),
-            failed.join(", ")
-        )
-    };
+    let (passed, summary) = summarize(&checks);
     Ok(VerifyReport {
         file: path.to_path_buf(),
-        passed: failed.is_empty(),
+        passed,
         summary,
         checks,
     })
@@ -507,6 +528,26 @@ mod tests {
         assert!(!has_x264_sei(&[0u8, 0, 0, 1, 0x65, 0x88]));
         // The denylist scan never sees mdat, so it does not double report.
         assert!(hits(b"\0\0\0\0free").is_empty());
+    }
+
+    #[test]
+    fn added_checks_update_the_summary_and_qa_issues_keep_their_id() {
+        let mut r = VerifyReport {
+            file: PathBuf::from("x.mp4"),
+            passed: true,
+            summary: String::new(),
+            checks: Vec::new(),
+        };
+        r.add_check("frames", true, "ok");
+        assert!(r.passed);
+        assert_eq!(r.summary, "all 1 checks passed");
+        r.add_check("qa.flicker", false, "0.5 of 10 static cells");
+        assert!(!r.passed);
+        assert_eq!(r.summary, "1 of 2 checks failed: qa.flicker");
+        let issues = r.issues();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "qa.flicker");
+        assert!(issues[0].hint.contains("dither"));
     }
 
     #[test]

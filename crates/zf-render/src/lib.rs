@@ -24,16 +24,26 @@
 //! from the start (prewarm included) when it is behind. With `canvas.loop` the simulation prewarms
 //! over one period before frame 0 and the last frames crossfade toward the prewarm frames. The same
 //! scene and frame give identical bytes on the same machine, whatever the call order.
+//!
+//! QA (`render_all_qa`, `render_range_hdr`): the linear colour each frame was quantised from is
+//! copied into the same staging buffer after the frame and read back with it, so `QaMeter` can
+//! measure flicker in static regions and the loop seam on the CPU (see `qa.rs`). No extra storage
+//! binding is used.
 
 mod fx;
 mod glass;
+mod qa;
 mod scene_data;
 
 pub use glass::GlassShape;
+pub use qa::{
+    FLICKER_MAX, FLICKER_STATIC_TOLERANCE, FlickerQa, LOOP_SEAM_MAX, LoopSeamQa, Qa, QaMeter,
+};
 use scene_data::SceneData;
 use scene_data::SimPlan;
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 use zf_core::Issue;
@@ -109,12 +119,17 @@ pub struct AdapterReport {
 
 /// Receiver of rendered frames: frame number and RGBA8 bytes.
 type FrameSink<'a> = dyn FnMut(u32, &[u8]) -> Result<(), Issue> + 'a;
+/// Receiver of rendered frames with their pre-quantisation linear colour: frame number, RGBA8
+/// bytes and 4 floats (RGB, then the dither flag) per internal pixel, row by row.
+pub type HdrSink<'a> = dyn FnMut(u32, &[u8], &[f32]) -> Result<(), Issue> + 'a;
 
 type MapResult = Result<(), wgpu::BufferAsyncError>;
 
 struct Pending {
     slot: usize,
     n: u32,
+    /// Bytes mapped: the frame, plus the linear colour when it was read back too.
+    len: u64,
     rx: mpsc::Receiver<MapResult>,
     submission: Option<wgpu::SubmissionIndex>,
 }
@@ -235,10 +250,90 @@ impl Renderer {
     /// Render every frame in order; each frame is RGBA8 1080x1920. Readback is pipelined: the
     /// sink receives frame `n` while the GPU already works on the following ones.
     pub fn render_all(&mut self, sink: &mut FrameSink<'_>) -> Result<(), Vec<Issue>> {
-        self.seek(0);
+        self.render_range(0..self.data.frames, false, &mut |n, rgba, _| sink(n, rgba))
+    }
+
+    /// Like `render_all`, also measuring the render's QA (flicker, and the loop seam when the scene
+    /// loops) from every frame's pre-quantisation colour; see `QaMeter`.
+    pub fn render_all_qa(&mut self, sink: &mut FrameSink<'_>) -> Result<Qa, Vec<Issue>> {
+        let mut meter = self.qa_meter();
+        self.render_range(0..self.data.frames, true, &mut |n, rgba, hdr| {
+            meter.push(rgba, hdr);
+            sink(n, rgba)
+        })?;
+        Ok(meter.finish(self.data.looped))
+    }
+
+    /// Render frames `frames` in order, handing each one to `sink` with its pre-quantisation
+    /// linear colour (read back from the GPU only on this path).
+    pub fn render_range_hdr(
+        &mut self,
+        frames: Range<u32>,
+        sink: &mut HdrSink<'_>,
+    ) -> Result<(), Vec<Issue>> {
+        if frames.start > frames.end || frames.end > self.data.frames {
+            return Err(vec![Issue::new(
+                "render.frame_range",
+                "",
+                format!(
+                    "frames {}..{} are out of range 0..{}",
+                    frames.start, frames.end, self.data.frames
+                ),
+                "Ask for frames below the scene's frame count.",
+            )]);
+        }
+        self.render_range(frames, true, sink)
+    }
+
+    /// A QA meter sized for this scene's frames.
+    pub fn qa_meter(&self) -> QaMeter {
+        QaMeter::new(self.data.width, self.data.height, self.data.scale)
+    }
+
+    /// Whether the scene loops (`canvas.loop`).
+    pub fn looped(&self) -> bool {
+        self.data.looped
+    }
+
+    /// Internal render throughput over `frames` in frames per second: every frame composed,
+    /// quantised, upscaled and read back, with no sink work and no encode. The simulation is
+    /// positioned (prewarm included) before the clock starts.
+    pub fn internal_fps(&mut self, frames: Range<u32>) -> Result<f64, Vec<Issue>> {
+        if frames.is_empty() || frames.end > self.data.frames {
+            return Err(vec![Issue::new(
+                "render.frame_range",
+                "",
+                format!(
+                    "frames {}..{} are not a non-empty range in 0..{}",
+                    frames.start, frames.end, self.data.frames
+                ),
+                "Ask for frames below the scene's frame count.",
+            )]);
+        }
+        let count = frames.len();
+        self.seek(frames.start);
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|e| vec![readback_issue(format!("GPU wait failed: {e}"))])?;
+        let start = std::time::Instant::now();
+        self.render_range(frames, false, &mut |_, _, _| Ok(()))?;
+        Ok(count as f64 / start.elapsed().as_secs_f64().max(1e-9))
+    }
+
+    /// Render `frames` in order with pipelined readback, optionally reading back the linear colour.
+    fn render_range(
+        &mut self,
+        frames: Range<u32>,
+        hdr: bool,
+        sink: &mut HdrSink<'_>,
+    ) -> Result<(), Vec<Issue>> {
+        self.seek(frames.start);
         let mut pending: VecDeque<Pending> = VecDeque::new();
-        for n in 0..self.data.frames {
-            let p = self.submit(n, n as usize % STAGING);
+        for n in frames {
+            let p = self.submit(n, n as usize % STAGING, hdr);
             pending.push_back(p);
             // Keep a staging slot free for the next frame.
             while pending.len() > STAGING - 1 {
@@ -280,8 +375,8 @@ impl Renderer {
             ));
         }
         self.seek(n);
-        let p = self.submit(n, 0);
-        self.finish(p, &mut |_, bytes| {
+        let p = self.submit(n, 0, false);
+        self.finish(p, &mut |_, bytes, _| {
             out.copy_from_slice(bytes);
             Ok(())
         })
@@ -541,9 +636,10 @@ impl Renderer {
         pipeline_layout(&self.device)
     }
 
-    /// Encode and submit frame `n` into staging slot `slot`, and start mapping that slot. The
-    /// simulation must be positioned for frame `n` (`seek`); afterwards it is positioned for `n + 1`.
-    fn submit(&mut self, n: u32, slot: usize) -> Pending {
+    /// Encode and submit frame `n` into staging slot `slot` (after it, with `hdr`, the linear colour
+    /// the frame was quantised from), and start mapping that slot. The simulation must be
+    /// positioned for frame `n` (`seek`); afterwards it is positioned for `n + 1`.
+    fn submit(&mut self, n: u32, slot: usize, hdr: bool) -> Pending {
         self.data.fill_dyn(i64::from(n), &mut self.dyn_words);
         self.queue
             .write_buffer(&self.gpu.dyn_buf, 0, bytemuck::cast_slice(&self.dyn_words));
@@ -569,6 +665,20 @@ impl Renderer {
             0,
             FRAME_BYTES as u64,
         );
+        let hdr_bytes = u64::from(w) * u64::from(h) * 16;
+        let len = if hdr {
+            // After `blend`: exactly what `quantize` read.
+            enc.copy_buffer_to_buffer(
+                &self.gpu.hdr_buf,
+                0,
+                &self.gpu.staging[slot],
+                FRAME_BYTES as u64,
+                hdr_bytes,
+            );
+            FRAME_BYTES as u64 + hdr_bytes
+        } else {
+            FRAME_BYTES as u64
+        };
         if n + 1 < self.data.frames {
             self.encode_steps(&mut enc, i64::from(n));
         }
@@ -576,30 +686,35 @@ impl Renderer {
         let submission = self.queue.submit([enc.finish()]);
         let (tx, rx) = mpsc::channel();
         self.gpu.staging[slot]
-            .slice(..)
+            .slice(..len)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
         Pending {
             slot,
             n,
+            len,
             rx,
             submission,
         }
     }
 
     /// Wait for a submitted frame, hand its bytes to `sink` and release the slot.
-    fn finish(&self, p: Pending, sink: &mut FrameSink<'_>) -> Result<(), Issue> {
+    fn finish(&self, p: Pending, sink: &mut HdrSink<'_>) -> Result<(), Issue> {
         let buf = &self.gpu.staging[p.slot];
         let waited = self.wait(&p);
         let result = waited.and_then(|()| {
-            let view = buf.slice(..).get_mapped_range().map_err(|e| {
+            let view = buf.slice(..p.len).get_mapped_range().map_err(|e| {
                 readback_issue(format!("cannot read frame {} from the GPU: {e}", p.n))
             })?;
-            sink(p.n, &view)
+            let (frame, hdr) = view.split_at(FRAME_BYTES);
+            match bytemuck::try_cast_slice::<u8, f32>(hdr) {
+                Ok(floats) => sink(p.n, frame, floats),
+                Err(_) => sink(p.n, frame, &bytemuck::pod_collect_to_vec::<u8, f32>(hdr)),
+            }
         });
         // Unmap only a mapped buffer: a failed map leaves it unmapped.
-        if result.is_ok() || buf.slice(..).get_mapped_range().is_ok() {
+        if result.is_ok() || buf.slice(..p.len).get_mapped_range().is_ok() {
             buf.unmap();
         }
         result
@@ -778,11 +893,12 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
     // Palette indices, then the occluder flags: one u32 per internal pixel each.
     let pix_buf = storage("pixel scratch", w * h * 8, wgpu::BufferUsages::empty());
     let out_buf = storage("output", FRAME_BYTES as u64, wgpu::BufferUsages::COPY_SRC);
+    // Each staging buffer has room for a frame and, for QA, the linear colour it came from.
     let staging = (0..STAGING)
         .map(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("staging"),
-                size: FRAME_BYTES as u64,
+                size: FRAME_BYTES as u64 + w * h * 16,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })

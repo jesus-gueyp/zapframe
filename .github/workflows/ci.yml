@@ -107,6 +107,17 @@ jobs:
           $bin verify out-a/m1-skeleton-master.mp4
           PY=$(command -v python3 || command -v python)
           $PY -c "import json; a=json.load(open('out-a/m1-skeleton-master.report.json')); b=json.load(open('out-b/m1-skeleton-master.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']==b['frames_blake3'], 'pixel frames differ between runs'; assert a['overlay_sha256']==b['overlay_sha256'], 'overlay frames differ between runs'"
+      # Render QA on a real clip: the whole-clip flicker, loop seam and internal throughput. The lake
+      # is the cheapest north-star clip on lavapipe; render fails (exit 1) when QA is over threshold.
+      - name: render the lake north-star clip (QA + internal fps)
+        if: runner.os != 'Windows'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          cargo build --release -p zapframe
+          target/release/zapframe render examples/scenes/north-star/lake-drop.json --out out-ns
+          PY=$(command -v python3 || command -v python)
+          $PY -c "import json; r=json.load(open('out-ns/lake-drop-master.report.json')); q=r['qa']; print('adapter', r['adapter']); print('qa.flicker', q['flicker']['value'], 'threshold', q['flicker']['threshold']); print('qa.loop_seam', q['loop_seam']['value'], 'threshold', q['loop_seam']['threshold']); print('internal_fps', r['timings']['internal_fps']); assert q['passed']"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -5,7 +5,7 @@ The host AI agent (Claude Code, Codex, OpenCode, Pi, …) orchestrates the work 
 skills and subagents. A Rust engine does the heavy lifting: GPU rendering, simulation, audio DSP,
 HyperFrames composition, export, metadata hygiene and the social package.
 
-Status: plan, not started. Decisions are recorded in `docs/adr/`.
+Status: M2 (render core) done on 2026-12-05; see §7. Decisions are recorded in `docs/adr/`.
 
 ## 1. Decisions taken (with the user, 2026-12-04)
 
@@ -156,7 +156,7 @@ A walking skeleton comes first: every later milestone deepens one stage of a pip
 |---|---|---|
 | M0 | Workspace, CI matrix (macOS/Linux/Windows), `doctor`, scene schema v0, project store, `--json` contract | CI green on 3 OS; `zapframe doctor --json` reports every dependency |
 | M1 | **Walking skeleton**: a tiny scene → wgpu flat render → ffmpeg 60 fps MP4 → scrub → verify, plus a minimal HyperFrames text layer | 10 s 1080×1920 at 60 fps exported on all 3 OS; verify passes; frame-exact determinism on the same machine |
-| M2 | Render core: lights, normals, shadows, palette/dither, wave, fluid, particle and cloth sims | The 3 north-star clips reviewed and approved by the user; flicker metric under threshold; ≥ 60 fps internal render on an M-series Mac |
+| M2 | Render core: lights, normals, shadows, palette/dither, wave, fluid, particle and cloth sims | The 3 north-star clips reviewed and approved by the user; flicker metric under threshold; ≥ 60 fps internal render on an M-series Mac. **Done 2026-12-05.** Lake, campfire knight and rain window approved by the user. Whole-clip QA on an Apple M4 (lake / campfire / rain): flicker 0.0082 / 0.0076 / 0.0003, threshold 0.015 (`qa.flicker`: share of static cells, i.e. pre-quantisation colour moving under 1/255 in sqrt space, whose palette colour changes); loop seam 0.76 / 1.15 / 0.86 times the median frame step, threshold 2.0 (`qa.loop_seam`); internal render 956 / 461 / 946 fps (`timings.internal_fps`). Both QA checks fail `render` and `verify` over threshold. |
 | M3 | `zf-sprite` DSL, rig and import; character library seed (seated figure, standing figure, animals) | An agent authors a new character from a text brief that passes QA within 2 correction rounds |
 | M4 | HyperFrames bridge: drafts, preview server, T3 panel, hook titles, safe-zone overlays | Draft loop under 15 s per iteration; preview opens in T3 |
 | M5 | Audio: earshot integration, procedural music, voice FX presets, mix, loudness, sync | -16…-14 LUFS, ≤ -1 dBTP; voice FX presets (deep, high, radio, monster, robot) A/B approved by the user |
