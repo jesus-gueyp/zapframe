@@ -285,6 +285,50 @@ fn fire_fields_are_checked() {
 }
 
 #[test]
+fn detailed_smoke_fields_are_checked() {
+    expect(
+        &at("/layers/1/smoke/detail", json!(0)),
+        "scene.fire.smoke.detail",
+        "/layers/1/smoke/detail",
+    );
+    expect(
+        &at("/layers/1/smoke/detail", json!(5)),
+        "scene.fire.smoke.detail",
+        "/layers/1/smoke/detail",
+    );
+    for (f, v) in [
+        ("turbulence_px_s", json!(-1)),
+        ("turbulence_px_s", json!(401)),
+        ("turbulence_scale_px", json!(1)),
+        ("wind_px_s", json!(500)),
+        ("dissipation_per_s", json!(-0.5)),
+        ("top_dissipation_per_s", json!(-2)),
+        ("ragged", json!(1.5)),
+        ("self_shadow", json!(-0.1)),
+        ("warm_px", json!(0)),
+        ("warm_strength", json!(2)),
+    ] {
+        expect(
+            &at(&format!("/layers/1/smoke/{f}"), v),
+            "scene.fire.smoke.param",
+            &format!("/layers/1/smoke/{f}"),
+        );
+    }
+    expect(
+        &at("/layers/1/smoke/warm_color", json!(77)),
+        "scene.color.index_out_of_range",
+        "/layers/1/smoke/warm_color",
+    );
+    // Every field is opt-in: a valid detailed smoke has no errors, and its absence is the default.
+    let ok = at(
+        "/layers/1/smoke",
+        json!({ "colors": [3, 4], "detail": 3, "turbulence_px_s": 60, "wind_px_s": -20,
+                "ragged": 0.5, "self_shadow": 0.5, "warm_color": 2, "dither": true }),
+    );
+    assert!(errors(&ok).is_empty(), "{:?}", errors(&ok));
+}
+
+#[test]
 fn cloth_fields_are_checked() {
     expect(
         &at("/layers/2/cols", json!(1)),
@@ -430,6 +474,18 @@ fn the_schema_names_the_new_layers_and_their_fields() {
         "half_width_px",
         "smoke",
         "start_px",
+        "detail",
+        "turbulence_px_s",
+        "turbulence_scale_px",
+        "wind_px_s",
+        "dissipation_per_s",
+        "top_dissipation_per_s",
+        "ragged",
+        "self_shadow",
+        "warm_color",
+        "warm_px",
+        "warm_strength",
+        "dither",
         "buoyancy",
         "vorticity",
         "pin",

@@ -373,6 +373,9 @@ impl Validator<'_> {
                         for (j, c) in sm.colors.iter().enumerate() {
                             self.color(&format!("{p}/smoke/colors/{j}"), c);
                         }
+                        if let Some(c) = &sm.warm_color {
+                            self.color(&format!("{p}/smoke/warm_color"), c);
+                        }
                     }
                 }
                 Layer::Cloth(l) => {
@@ -1038,6 +1041,40 @@ impl Validator<'_> {
                     ),
                     "Set smoke `opacity` between 0 and 1 and `amount` and `start_px` to 0 or more.",
                 );
+            }
+            if !(1..=4).contains(&sm.detail) {
+                self.err(
+                    "scene.fire.smoke.detail",
+                    format!("{p}/smoke/detail"),
+                    format!("smoke detail {} is outside 1..4", sm.detail),
+                    "Set smoke `detail` between 1 (density on the fluid grid) and 4.",
+                );
+            }
+            let ranged = [
+                ("turbulence_px_s", sm.turbulence_px_s, 0.0, 400.0),
+                ("turbulence_scale_px", sm.turbulence_scale_px, 2.0, 1000.0),
+                ("wind_px_s", sm.wind_px_s, -400.0, 400.0),
+                ("dissipation_per_s", sm.dissipation_per_s, 0.0, 1000.0),
+                (
+                    "top_dissipation_per_s",
+                    sm.top_dissipation_per_s,
+                    0.0,
+                    1000.0,
+                ),
+                ("ragged", sm.ragged, 0.0, 1.0),
+                ("self_shadow", sm.self_shadow, 0.0, 1.0),
+                ("warm_px", sm.warm_px, 1.0, 10000.0),
+                ("warm_strength", sm.warm_strength, 0.0, 1.0),
+            ];
+            for (name, v, lo, hi) in ranged {
+                if !(lo..=hi).contains(&v) {
+                    self.err(
+                        "scene.fire.smoke.param",
+                        format!("{p}/smoke/{name}"),
+                        format!("smoke {name} {v} is outside {lo}..{hi}"),
+                        format!("Set smoke `{name}` between {lo} and {hi}."),
+                    );
+                }
             }
         }
         for (name, v) in [

@@ -258,6 +258,98 @@ fn fl_adv_sc(@builtin(global_invocation_id) gid: vec3<u32>) {
     fl_set(fb, FL_S2, x, y, max(s * (1.0 - min(fw(fb + 7u) * dt, 1.0)) + fw(fb + 13u) * lost, 0.0));
 }
 
+// ---- detailed smoke: density on a grid `detail` times finer than the fluid's (block words 24..42)
+
+fn fh_idx(fb: u32, k: u32, x: i32, y: i32) -> u32 {
+    let gw = i32(D[fb + 25u]);
+    let gh = i32(D[fb + 26u]);
+    let cx = clamp(x, 0, gw - 1);
+    let cy = clamp(y, 0, gh - 1);
+    return D[fb + 27u] + k * u32(gw * gh) + u32(cy * gw + cx);
+}
+
+fn fh_bilin(fb: u32, k: u32, p: vec2<f32>) -> f32 {
+    let f = floor(p);
+    let t = p - f;
+    let i = i32(clamp(f.x, -4.0, 4096.0));
+    let j = i32(clamp(f.y, -4.0, 4096.0));
+    return mix(mix(SIM[fh_idx(fb, k, i, j)], SIM[fh_idx(fb, k, i + 1, j)], t.x),
+               mix(SIM[fh_idx(fb, k, i, j + 1)], SIM[fh_idx(fb, k, i + 1, j + 1)], t.x), t.y);
+}
+
+// Smooth noise in [0, 1) of a point in pixels scrolling up at `rise` px/s with the clock: a
+// pattern that is carried along with the plume, not fixed on the screen.
+fn smoke_noise(pp: vec2<f32>, scale: f32, rise: f32, t: f32, seed: u32) -> f32 {
+    return 0.65 * vnoise(vec2<f32>(pp.x, pp.y + rise * t) / scale, seed)
+         + 0.35 * vnoise(vec2<f32>(pp.x + 17.0, pp.y + 1.7 * rise * t) / (scale * 0.45), seed + 3u);
+}
+
+// The thread's fire block when it has detailed smoke and the thread is inside its grid, else 0.
+fn fh_block(gid: vec3<u32>) -> u32 {
+    let g = D[9];
+    if (gid.z >= D[g + 3u]) { return 0u; }
+    let fb = D[g + 8u + gid.z];
+    if (D[fb + 24u] < 2u || gid.x >= D[fb + 25u] || gid.y >= D[fb + 26u]) { return 0u; }
+    return fb;
+}
+
+// Advect the smoke density along the fluid velocity (the new U2, V2) plus a deterministic
+// curl-noise turbulence (it grows with height above the fuel, so the plume starts smooth and
+// curls into wisps as it rises) and a wind drift, dissipate it over time and height, and add the
+// smoke that the heat lost this step makes, broken into puffs by noise: SH into SH2.
+@compute @workgroup_size(8, 8)
+fn fl_smoke(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let fb = fh_block(gid);
+    if (fb == 0u) { return; }
+    let hw = f32(D[fb + 25u]);
+    let hh = f32(D[fb + 26u]);
+    let cw = fw(fb + 28u);
+    let ch = fw(fb + 29u);
+    let rw = cw * f32(D[fb]);
+    let rh = ch * f32(D[fb + 1u]);
+    let spx = vec2<f32>(rw / hw, rh / hh);
+    let pp = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) * spx;
+    let gp = vec2<f32>(pp.x / cw - 0.5, pp.y / ch - 0.5);
+    let dt = fw(fb + 3u);
+    let tt = sim_time();
+    let seed = D[fb + 16u] + 11u;
+    let hf = clamp(1.0 - pp.y / rh, 0.0, 1.0);
+    let u = fl_bilin(fb, FL_U2, gp);
+    let v = fl_bilin(fb, FL_V2, gp);
+    var vel = vec2<f32>(u * cw, v * ch);
+    let turb = fw(fb + 30u);
+    if (turb > 0.0) {
+        let sc = fw(fb + 31u);
+        let e = 0.6;
+        // Stream function: velocity is its rotated gradient, so the flow is divergence free.
+        let dpx = smoke_noise(pp + vec2<f32>(e, 0.0), sc, 35.0, tt, seed) - smoke_noise(pp - vec2<f32>(e, 0.0), sc, 35.0, tt, seed);
+        let dpy = smoke_noise(pp + vec2<f32>(0.0, e), sc, 35.0, tt, seed) - smoke_noise(pp - vec2<f32>(0.0, e), sc, 35.0, tt, seed);
+        let gain = turb * sc / (2.0 * e) * smoothstep(0.1, 0.7, hf);
+        vel += gain * vec2<f32>(dpy, -dpx);
+    }
+    vel.x += fw(fb + 32u) * smoothstep(0.0, 1.0, hf);
+    let src = vec2<f32>(f32(gid.x), f32(gid.y)) - dt * vel / spx;
+    var s = fh_bilin(fb, 0u, src);
+    let rate = fw(fb + 33u) + fw(fb + 34u) * hf * hf;
+    s = s * (1.0 - min(rate * dt, 1.0));
+    // The heat lost at the point this air came from (the coarse temperature, before it cools).
+    let tc = fl_bilin(fb, FL_T, gp - dt * vec2<f32>(u, v));
+    let lost = tc * min(fw(fb + 6u) * dt, 1.0);
+    let rg = fw(fb + 35u);
+    let puff = mix(1.0, 2.0 * smoke_noise(pp, 3.5, 45.0, tt, seed + 5u), rg);
+    s = s + fw(fb + 13u) * lost * puff;
+    SIM[fh_idx(fb, 1u, i32(gid.x), i32(gid.y))] = max(s, 0.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn fl_smoke_commit(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let fb = fh_block(gid);
+    if (fb == 0u) { return; }
+    let x = i32(gid.x);
+    let y = i32(gid.y);
+    SIM[fh_idx(fb, 0u, x, y)] = SIM[fh_idx(fb, 1u, x, y)];
+}
+
 // The step's result becomes the state.
 @compute @workgroup_size(8, 8)
 fn fl_commit(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -293,6 +385,82 @@ fn fl_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // ---------------------------------------------------------------- fire rendering
 
+// Direction (screen x, y; y grows downwards) towards the first directional light, `(0, -1)` (from
+// above) without one.
+fn light_dir2() -> vec2<f32> {
+    if (!lights_on()) { return vec2<f32>(0.0, -1.0); }
+    let lb = D[7];
+    for (var k = 0u; k < D[lb]; k++) {
+        let o = lb + 8u + k * 12u;
+        if (D[o] == 1u) {
+            let d = vec2<f32>(fw(o + 1u), fw(o + 2u));
+            if (length(d) > 1e-3) { return normalize(d); }
+        }
+    }
+    return vec2<f32>(0.0, -1.0);
+}
+
+// Detailed smoke at (fx, fy) over c0 (see `fire_pixel`): the density of the fine grid, eroded by a
+// plume-carried noise (`ragged`), the colour interpolated along `colors` by density (the palette
+// pass, dithered, turns that into palette colours without bands), lit by ambient and moon, darkened
+// by the density between the pixel and the moon (`self_shadow`) and tinted warm near the fuel.
+// w is 3 where it painted with dithering, 1 where it painted without, 0 where there is no smoke.
+fn smoke_detail(b: u32, fb: u32, fx: f32, fy: f32, x0: f32, y0: f32, x1: f32, y1: f32, c0: vec3<f32>) -> vec4<f32> {
+    let hp = vec2<f32>((fx - x0) / (x1 - x0) * f32(D[fb + 25u]) - 0.5, (fy - y0) / (y1 - y0) * f32(D[fb + 26u]) - 0.5);
+    var s = fh_bilin(fb, 0u, hp);
+    let rg = fw(fb + 35u);
+    let tt = sim_time();
+    let seed = D[fb + 16u] + 11u;
+    let pl = vec2<f32>(fx - x0, fy - y0);
+    if (rg > 0.0) {
+        let n = smoke_noise(pl, 5.0, 38.0, tt, seed + 9u);
+        s = s + rg * (0.5 - n) * 0.5 * clamp(s * 3.0, 0.0, 1.0);
+    }
+    s = clamp(s, 0.0, 1.0);
+    let u = (fx - x0) / (x1 - x0);
+    let v = (fy - y0) / (y1 - y0);
+    let edge = clamp(min(min(u, 1.0 - u), v) / 0.14, 0.0, 1.0);
+    var a = s * fw(b + 10u) * edge;
+    // The smoke starts above `start_px`, over a ragged line: the noise moves the start by up to a
+    // third of it, so the plume's foot never ends in a flat edge.
+    let start = fw(fb + 23u);
+    if (start > 0.0) {
+        let sn0 = smoke_noise(pl, 7.0, 38.0, tt, seed + 13u);
+        let st = start * (0.8 + 0.4 * sn0);
+        a = a * smoothstep(0.0, 1.0, clamp((y1 - fy - st) / max(start * 0.9, 1.0), 0.0, 1.0));
+    }
+    let dith = D[fb + 42u] != 0u;
+    if (a <= select(0.01, 0.03, dith)) { return vec4<f32>(c0, 0.0); }
+    let sn = D[b + 9u];
+    let pos = s * f32(sn - 1u);
+    let i0 = min(u32(pos), sn - 1u);
+    let i1 = min(i0 + 1u, sn - 1u);
+    var lit = mix(rgb3(D[b + 8u] + i0 * 3u), rgb3(D[b + 8u] + i1 * 3u), pos - f32(i0));
+    if (D[b + 21u] == 1u && lights_on()) {
+        lit = shade_sel(lit, FLAT, vec2<f32>(fx, fy), vec2<i32>(i32(fx), i32(fy)), false, 0u);
+        let ss = fw(fb + 36u);
+        if (ss > 0.0) {
+            // Density towards the light, 6 samples 2.5 px apart: optical depth of the smoke above.
+            let ld = light_dir2() * 2.5;
+            let hs = vec2<f32>(f32(D[fb + 25u]) / (x1 - x0), f32(D[fb + 26u]) / (y1 - y0));
+            var tau = 0.0;
+            for (var k = 1; k <= 6; k++) {
+                tau += fh_bilin(fb, 0u, hp + f32(k) * ld * hs);
+            }
+            lit = lit * mix(1.0, exp(-tau * 0.45), ss);
+        }
+    }
+    let wst = fw(fb + 37u);
+    if (wst > 0.0) {
+        let cwid = fw(fb + 28u);
+        let sxp = fw(fb + 9u) * cwid;
+        let d = length(vec2<f32>(pl.x - sxp, pl.y - fw(fb + 29u) * f32(D[fb + 1u])));
+        let k = clamp(1.0 - d / fw(fb + 38u), 0.0, 1.0);
+        lit = mix(lit, rgb3(fb + 39u), wst * k * k);
+    }
+    return vec4<f32>(mix(c0, atmo(lit, b), a), select(1.0, 3.0, dith));
+}
+
 // Fire layer at pixel (px, py) over colour c0: smoke (alpha over the background; it takes ambient
 // and directional light only, like water, so the fire's own light never paints a disc on the sky
 // behind it) then the flame (emissive: the ramp colour of the temperature, no blending; it shows
@@ -313,7 +481,11 @@ fn fire_pixel(b: u32, px: i32, py: i32, c0: vec3<f32>) -> vec4<f32> {
     var col = c0;
     var painted = 0.0;
     let sn = D[b + 9u];
-    if (sn > 0u) {
+    if (sn > 0u && D[fb + 24u] > 1u) {
+        let r = smoke_detail(b, fb, fx, fy, x0, y0, x1, y1, col);
+        col = r.rgb;
+        painted = r.w;
+    } else if (sn > 0u) {
         let s = clamp(fl_bilin(fb, FL_S, gp), 0.0, 1.0);
         // Smoke fades out over the last 14% of the region's sides and top, so it never ends in a
         // hard edge where the grid does.

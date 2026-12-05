@@ -363,13 +363,18 @@ fn knight_thirds(edit: impl FnOnce(&mut Scene)) -> Option<([(f64, f64); 2], f64)
     ))
 }
 
+/// The scene's lights without the fire's point light: moon and ambient only.
+fn without_fire_light(s: &mut Scene) {
+    s.lights.retain(|l| !matches!(l, Light::Point(_)));
+}
+
 #[test]
 fn the_fire_facing_side_of_the_knight_is_warm_and_brighter_than_its_back() {
-    let Some(([(front, front_warmth), (back, back_warmth)], inner_warmth)) = knight_thirds(|_| {})
-    else {
-        return;
-    };
-    let Some((_, bevel_inner_warmth)) = knight_thirds(|s| {
+    // What the fire adds is measured against the same knight lit by moon and ambient alone, so
+    // whatever else changes the knight's pixels (smoke drifting over him, the moon's blue, the
+    // flicker's phase) cancels out: the gain of the fire-facing third has to beat the back's by a
+    // wide margin, in warmth (red minus blue) and in luma.
+    let bevel = |s: &mut Scene| {
         for l in &mut s.layers {
             if let Layer::SpriteInstance(i) = l
                 && i.id == "knight"
@@ -377,23 +382,39 @@ fn the_fire_facing_side_of_the_knight_is_warm_and_brighter_than_its_back() {
                 i.normals = Normals::Bevel;
             }
         }
-    }) else {
+    };
+    let (Some((on, inner_on)), Some((off, inner_off)), Some((_, bevel_on)), Some((_, bevel_off))) = (
+        knight_thirds(|_| {}),
+        knight_thirds(without_fire_light),
+        knight_thirds(bevel),
+        knight_thirds(|s| {
+            bevel(s);
+            without_fire_light(s);
+        }),
+    ) else {
         return;
     };
+    let gain = |i: usize, k: usize| {
+        let (a, b) = (on[i], off[i]);
+        if k == 0 { a.0 - b.0 } else { a.1 - b.1 }
+    };
+    let (front_luma, back_luma) = (gain(0, 0), gain(1, 0));
+    let (front_warm, back_warm) = (gain(0, 1), gain(1, 1));
+    let (dome_inner, bevel_inner) = (inner_on - inner_off, bevel_on - bevel_off);
     eprintln!(
-        "front {front:.1} back {back:.1} warmth {front_warmth:.1} / {back_warmth:.1}; inner {inner_warmth:.1}, bevel inner {bevel_inner_warmth:.1}"
+        "fire adds luma {front_luma:.1} front / {back_luma:.1} back, warmth {front_warm:.1} / {back_warm:.1}; inner warmth {dome_inner:.1}, bevel {bevel_inner:.1}"
     );
     assert!(
-        front >= 1.25 * back,
-        "front luma {front:.1} is not 25 % above the back {back:.1}"
+        front_luma > back_luma + 15.0,
+        "the fire adds {front_luma:.1} luma to the front, {back_luma:.1} to the back"
     );
     assert!(
-        front_warmth > back_warmth + 15.0,
-        "the front is not warmer (red minus blue {front_warmth:.1} vs {back_warmth:.1})"
+        front_warm > back_warm + 15.0,
+        "the fire adds {front_warm:.1} warmth (red minus blue) to the front, {back_warm:.1} to the back"
     );
     assert!(
-        inner_warmth > bevel_inner_warmth + 8.0,
-        "inside the silhouette dome normals (red minus blue {inner_warmth:.1}) are not warmer than bevel ({bevel_inner_warmth:.1})"
+        dome_inner > bevel_inner + 2.0,
+        "inside the silhouette dome normals gain {dome_inner:.1} warmth from the fire, bevel {bevel_inner:.1}"
     );
 }
 

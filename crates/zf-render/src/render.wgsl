@@ -765,7 +765,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
             case 8u: { // fire and smoke
                 let r = fire_pixel(b, px, py, col);
                 col = r.rgb;
-                if (r.w > 0.5) { dith = 0.0; }
+                if (r.w > 2.5) { dith = 2.0; } else if (r.w > 0.5) { dith = 0.0; }
             }
             case 9u: { // cloth
                 let r = cloth_pixel(b, px, py, col);

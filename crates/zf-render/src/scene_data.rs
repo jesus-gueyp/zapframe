@@ -31,6 +31,7 @@
 
 use crate::fx::{
     CLOCK_WORDS, CLOTH_ARRAYS, FIRE_ARRAYS, ParticlesDyn, WARMUP_S, cloth_block, fire_block,
+    smoke_grid, smoke_words,
 };
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
@@ -129,6 +130,8 @@ pub(crate) struct SimPlan {
     /// Fires and cloths, and the largest grid of each (the dispatch size covering all of them).
     pub fires: u32,
     pub fire_grid: (u32, u32),
+    /// Largest detailed-smoke grid of the fires (0 x 0 when none has one).
+    pub smoke_grid: (u32, u32),
     pub cloths: u32,
     pub cloth_grid: (u32, u32),
     /// Words of the shared `SIM` buffer.
@@ -606,9 +609,21 @@ impl SceneData {
                     sim_words += FIRE_ARRAYS * (gw * gh) as usize;
                     let heat_idx = sim_words;
                     sim_words += 1;
+                    let smoke_base = sim_words;
+                    sim_words += smoke_words(f);
+                    if let Some([sw, sh]) = smoke_grid(f) {
+                        plan.smoke_grid = (plan.smoke_grid.0.max(sw), plan.smoke_grid.1.max(sh));
+                    }
+                    let warm = f
+                        .smoke
+                        .as_ref()
+                        .and_then(|s| s.warm_color.as_ref())
+                        .map_or([0.0; 3], &color);
                     let seed = scene.seed ^ (li as u32 + 1).wrapping_mul(0x9E37_79B1);
                     let block = body_base + body.len();
-                    body.extend(fire_block(f, base, heat_idx, cv.fps, seed));
+                    body.extend(fire_block(
+                        f, base, heat_idx, smoke_base, warm, cv.fps, seed,
+                    ));
                     fire_blocks.push(block as u32);
                     fire_heat.insert(f.id.as_str(), heat_idx);
                     plan.fires += 1;
@@ -878,6 +893,7 @@ fn sim_base(scene: &Scene, frames: u32) -> SimPlan {
         impacts: Vec::new(),
         fires: 0,
         fire_grid: (0, 0),
+        smoke_grid: (0, 0),
         cloths: 0,
         cloth_grid: (0, 0),
         words: 0,

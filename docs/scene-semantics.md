@@ -259,6 +259,44 @@ Rendering at the pixel centre, sampling the grid bilinearly:
   fuel base (the region's bottom edge), fading in over half that again, so the plume starts above the
   flame instead of muddying its foot. Its alpha mix is the only blending; quantization to the palette
   follows.
+- Detailed smoke (`smoke.detail` above 1, opt-in): the density no longer lives on the fluid grid. It has its own
+  grid `detail` times finer each way (two extra arrays `SH`, `SH2` in the shared simulation buffer, no new
+  binding). After the fluid step's advection and before its commit, one kernel advects `SH` into `SH2` for
+  every fine cell (fields, all optional: `detail` 1 to 4, `turbulence_px_s` 0 to 400, `turbulence_scale_px` 2 or more,
+  `wind_px_s` -400 to 400, `dissipation_per_s` and `top_dissipation_per_s` 0 or more, `ragged`, `self_shadow` and
+  `warm_strength` 0 to 1, `warm_color`, `warm_px` above 0, `dither`; a bad `detail` is `scene.fire.smoke.detail`,
+  any other bad value `scene.fire.smoke.param`) at pixel position `p` (px from the region's top left), then `SH2` is committed:
+  1. Velocity: the fluid's new `(u, v)` sampled bilinearly (cells per s, scaled to px per s by the cell size),
+     plus the curl-noise turbulence `turbulence_px_s * scale * (dpsi/dy, -dpsi/dx) / (2 e) * smoothstep(0.1, 0.7, hf)`
+     with `hf` the height above the fuel base as a fraction of the region, `e` 0.6 px and the stream function
+     `psi = 0.65 vnoise((x, y + 35 t) / scale) + 0.35 vnoise((x + 17, y + 1.7 * 35 t) / (0.45 scale))`
+     (`scale` is `turbulence_scale_px`; the pattern scrolls up with the plume, so eddies ride along and the field
+     stays divergence free and deterministic: a function of position and the step clock), plus the wind
+     `wind_px_s * smoothstep(0, 1, hf)` along x: nothing at the fuel, full at the top of the region.
+  2. Semi-Lagrangian back-trace of `SH` (bilinear, clamped indices), then dissipation
+     `SH *= 1 - min((dissipation_per_s + top_dissipation_per_s * hf^2) * dt, 1)`: the plume thins as it
+     rises.
+  3. Source: `SH += amount * lost * puff`, with `lost` the heat the coarse temperature loses at the cell's
+     back-traced position (`T * min(cooling * dt, 1)`, the same as the fluid's own) and
+     `puff = mix(1, 2 * noise(p / 3.5, rising 45 px/s), ragged)`: a unit-mean noise that breaks the smoke into
+     puffs at birth.
+  Rendering reads `SH` bilinearly at the pixel centre, `s`, then: `ragged` erodes it,
+  `s += ragged * (0.5 - n) * 0.5 * clamp(3 s, 0, 1)` with `n` a plume-carried noise (holes and ragged edges
+  where the density is low, the dense core stays), the coverage is `s * opacity` times the same edge and
+  `start_px` factors as above (the start line is moved by up to a third by noise, so the plume's foot is not a
+  flat edge, and fades in over 90 % of `start_px` with a smoothstep), and the colour is the
+  interpolation of `smoke.colors` at `s * (len - 1)` (continuous, no bands). Shading, in linear light: ambient and
+  directional lighting of a flat surface as before, times `mix(1, exp(-0.45 tau), self_shadow)` where
+  `tau` is the sum of `SH` at 6 samples 2.5 px apart towards the first directional light (the density between
+  the pixel and the moon: the top of a plume is lighter than its underside), then a mix towards `warm_color`
+  of `warm_strength * k^2` with `k = clamp(1 - d / warm_px, 0, 1)` and `d` the distance in px to the fuel
+  centre at the base (the fire's glow on the smoke; none without `warm_color`); the layer's atmosphere then
+  applies. With `dither: true` the pixel's result is quantised with the Bayer-8 ramp dither of `lit_dither`
+  (between the palette colours bracketing the blended colour; world-stable, so it is both the coverage and the
+  shade that are dithered and the plume fades into the background without flat bands or a hard silhouette),
+  and only pixels with coverage above 0.03 are touched, so background without smoke never changes. Without
+  `dither` the pixel is quantised to the nearest palette colour. A fire without `detail` (or 1) renders
+  exactly as before, byte for byte; the other new fields do nothing without `detail`.
 - Then the flame, emissive and opaque: with `Te` the temperature read at the pixel, where
   `Te > flame_min` (default 0.08) the pixel is `ramp[floor(clamp(Te, 0, 0.9999) * len)]`. A ramp that runs
   white-yellow core, orange, red tips spreads over temperatures 0 to 1, so raising `flame_min` drops the
@@ -284,7 +322,11 @@ so scale the light's `intensity` for the look you want.
 The north-star campfire uses a 120 x 128 grid over a 120 x 196 px region (cells about 1 x 1.5 px): a fuel
 strip 26 px wide with `jitter` 1 and `strength` 1.3, `buoyancy` 75, `vorticity` 8, `cooling_per_s` 5.5,
 `flame_min` 0.2 and `lick` 1.4 give a flame with a wide base and licking tongues; a smoke block with
-`start_px` 64 lets a faint moon-lit plume form above the flame and drift away. The ground sprite has
+`start_px` 44 lets a plume form above the flame. Its smoke is detailed (`detail` 2, 240 x 256 density cells):
+`opacity` 0.6, `amount` 0.55, `turbulence_px_s` 60 at 9 px, `wind_px_s` 14, dissipation 1.2 per s plus 2.4 at the top,
+`ragged` 0.8, `self_shadow` 0.6, a warm tint (`warm_color` the light orange, 60 px, 0.35) and `dither`: a thin
+column that leaves the flame tips, widens and curls into wisps, drifts to the right and thins with height,
+lighter on the side the moon lights, with a faint warm cast near the flame and a dithered edge. The ground sprite has
 `lit_dither`, so the fire's light pool is a dithered gradient, and the knight, rock and shield use
 `normals: dome`. The cool lights are weak enough (ambient 0.5, moon from the upper right, so the
 fire-facing left of a body gets no moonlight) that the fire's orange wins on the side facing it, while the

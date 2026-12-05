@@ -11,8 +11,14 @@
 //! 9 fuel centre (cells), 10 fuel half width (cells), 11 fuel strength, 12 jitter, 13 smoke amount,
 //! 14 `SIM` index of the heat word, 15 rows of the heat region, 16 noise seed, 17 smoke on,
 //! 18 fuel rows, 19 reference temperature of the heat, 20 drag per s, 21 flame minimum
-//! temperature, 22 lick, 23 smoke start (px above the fuel base). The fire owns 12 arrays of `w * h` f32: U V T S, the same four again as scratch
-//! (U2 V2 T2 S2), pressure P0 P1, divergence and curl.
+//! temperature, 22 lick, 23 smoke start (px above the fuel base), then the detailed smoke:
+//! 24 detail (1 = the smoke density is the fluid's `S`), 25 and 26 its grid, 27 `SIM` index of its two
+//! arrays, 28 and 29 px per fluid cell (x, y), 30 turbulence px/s, 31 eddy size px, 32 wind px/s,
+//! 33 dissipation per s, 34 extra dissipation at the top, 35 ragged, 36 self-shadow, 37 warm
+//! strength (0 without a warm colour), 38 warm radius px, 39..41 warm linear rgb, 42 dither on.
+//! The fire owns 12 arrays of `w * h` f32: U V T S, the same four again as scratch
+//! (U2 V2 T2 S2), pressure P0 P1, divergence and curl, plus (detail above 1) the density SH and its
+//! scratch SH2 on the `detail`-times finer grid.
 //!
 //! Cloth block: 0 cols, 1 rows, 2 `SIM` index of the first array, 3 dt, 4 spacing, 5 gravity,
 //! 6 velocity keep per step, 7 stiffness, 8 pin mode, 9 wind accel, 10 gust, 11 gust Hz, 12 phase,
@@ -239,9 +245,29 @@ impl ParticlesDyn {
     }
 }
 
+/// The finer smoke grid of a fire: `[w, h]`, or `None` when its smoke density is the fluid's.
+pub(crate) fn smoke_grid(l: &Fire) -> Option<[u32; 2]> {
+    let d = l.smoke.as_ref().map_or(1, |s| s.detail);
+    (d > 1).then(|| [l.grid[0] * d, l.grid[1] * d])
+}
+
+/// `SIM` words of a fire's detailed smoke (two arrays), 0 without it.
+pub(crate) fn smoke_words(l: &Fire) -> usize {
+    smoke_grid(l).map_or(0, |[w, h]| 2 * (w * h) as usize)
+}
+
 /// The parameter block of a fire (module docs) and its heat region, for the fire laid out at
-/// `SIM` index `base`; `heat_idx` is the `SIM` word receiving its heat.
-pub(crate) fn fire_block(l: &Fire, base: usize, heat_idx: usize, fps: u32, seed: u32) -> Vec<u32> {
+/// `SIM` index `base`; `heat_idx` is the `SIM` word receiving its heat, `smoke_base` the `SIM` index
+/// of its detailed smoke and `warm` the linear rgb of the smoke's warm tint.
+pub(crate) fn fire_block(
+    l: &Fire,
+    base: usize,
+    heat_idx: usize,
+    smoke_base: usize,
+    warm: [f32; 3],
+    fps: u32,
+    seed: u32,
+) -> Vec<u32> {
     let [gw, gh] = l.grid;
     let dt = 1.0 / (f64::from(fps) * f64::from(FIRE_STEPS_PER_FRAME));
     let cell_w = (l.x1 - l.x0) / f64::from(gw);
@@ -274,6 +300,41 @@ pub(crate) fn fire_block(l: &Fire, base: usize, heat_idx: usize, fps: u32, seed:
     push_f(&mut b, l.flame_min);
     push_f(&mut b, l.lick);
     push_f(&mut b, l.smoke.as_ref().map_or(0.0, |s| s.start_px));
+    let cell_h = (l.y1 - l.y0) / f64::from(gh);
+    let [hw, hh] = smoke_grid(l).unwrap_or([0, 0]);
+    b.extend([
+        l.smoke.as_ref().map_or(1, |s| s.detail),
+        hw,
+        hh,
+        smoke_base as u32,
+    ]);
+    push_f(&mut b, cell_w);
+    push_f(&mut b, cell_h);
+    if let Some(s) = &l.smoke {
+        for v in [
+            s.turbulence_px_s,
+            s.turbulence_scale_px,
+            s.wind_px_s,
+            s.dissipation_per_s,
+            s.top_dissipation_per_s,
+            s.ragged,
+            s.self_shadow,
+            if s.warm_color.is_some() {
+                s.warm_strength
+            } else {
+                0.0
+            },
+            s.warm_px,
+            f64::from(warm[0]),
+            f64::from(warm[1]),
+            f64::from(warm[2]),
+        ] {
+            push_f(&mut b, v);
+        }
+        b.push(u32::from(s.dither));
+    } else {
+        b.extend([0; 13]);
+    }
     b
 }
 

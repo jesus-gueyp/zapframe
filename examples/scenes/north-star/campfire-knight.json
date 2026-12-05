@@ -271,13 +271,27 @@
    ],
    "smoke": {
     "colors": [
-     4,
-     5,
-     6
+     6,
+     7,
+     8,
+     9,
+     9
     ],
-    "opacity": 0.4,
-    "amount": 0.6,
-    "start_px": 64
+    "opacity": 0.6,
+    "amount": 0.55,
+    "start_px": 44,
+    "detail": 2,
+    "turbulence_px_s": 60,
+    "turbulence_scale_px": 9,
+    "wind_px_s": 14,
+    "dissipation_per_s": 1.2,
+    "top_dissipation_per_s": 2.4,
+    "ragged": 0.8,
+    "self_shadow": 0.6,
+    "warm_color": 33,
+    "warm_px": 60,
+    "warm_strength": 0.35,
+    "dither": true
    },
    "buoyancy": 75,
    "vorticity": 8,

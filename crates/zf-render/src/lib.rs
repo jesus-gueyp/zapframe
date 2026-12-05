@@ -449,9 +449,21 @@ impl Renderer {
             run(pass, &fx.fl_jac_a, dims);
             run(pass, &fx.fl_jac_b, dims);
         }
-        for p in [&fx.fl_sub, &fx.fl_adv_sc, &fx.fl_commit] {
+        for p in [&fx.fl_sub, &fx.fl_adv_sc] {
             run(pass, p, dims);
         }
+        // The detailed smoke density, on its own finer grid: advected by the new velocity, then
+        // committed (it reads the temperature before `fl_commit` cools it).
+        if sim.smoke_grid.0 > 0 {
+            let hi = (
+                sim.smoke_grid.0.div_ceil(8),
+                sim.smoke_grid.1.div_ceil(8),
+                sim.fires,
+            );
+            run(pass, &fx.fl_smoke, hi);
+            run(pass, &fx.fl_smoke_commit, hi);
+        }
+        run(pass, &fx.fl_commit, dims);
     }
 
     fn dispatch(
@@ -647,6 +659,8 @@ struct FxPipes {
     fl_sub: wgpu::ComputePipeline,
     fl_adv_sc: wgpu::ComputePipeline,
     fl_commit: wgpu::ComputePipeline,
+    fl_smoke: wgpu::ComputePipeline,
+    fl_smoke_commit: wgpu::ComputePipeline,
     fl_heat: wgpu::ComputePipeline,
     /// Whether the fires diffuse their velocity (any with viscosity above 0).
     diffuse: bool,
@@ -811,6 +825,8 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
         fl_sub: pipeline("fl_sub", &[]),
         fl_adv_sc: pipeline("fl_adv_sc", &[]),
         fl_commit: pipeline("fl_commit", &[]),
+        fl_smoke: pipeline("fl_smoke", &[]),
+        fl_smoke_commit: pipeline("fl_smoke_commit", &[]),
         fl_heat: pipeline("fl_heat", &[]),
         diffuse: data.diffuse,
     });

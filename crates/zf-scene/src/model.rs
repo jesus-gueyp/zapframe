@@ -923,6 +923,72 @@ pub struct Smoke {
     /// smoke everywhere it forms.
     #[serde(default)]
     pub start_px: f64,
+    /// Resolution of the smoke density relative to the fluid grid, 1 to 4. Above 1 the density
+    /// lives on its own finer grid (`detail` times the cells each way), advected by the fluid
+    /// velocity plus `turbulence_px_s`, so it keeps wisps and holes the fluid grid cannot. 1, the
+    /// default, keeps the density on the fluid grid and ignores the other fields below.
+    #[serde(default = "default_smoke_detail")]
+    pub detail: u32,
+    /// Speed in px/s of the curl-noise turbulence that curls the plume into wisps (it grows with
+    /// height above the fuel), 0 to 400. Needs `detail` above 1. Defaults to 0.
+    #[serde(default)]
+    pub turbulence_px_s: f64,
+    /// Size in px of the largest turbulent eddies, 2 or more. Defaults to 14.
+    #[serde(default = "default_smoke_scale")]
+    pub turbulence_scale_px: f64,
+    /// Sideways drift in px/s (positive to the right) that grows from nothing at the fuel base to
+    /// its full value at the top of the region, -400 to 400. Defaults to 0.
+    #[serde(default)]
+    pub wind_px_s: f64,
+    /// Smoke density lost per second as a fraction, 0 or more. Defaults to 1.
+    #[serde(default = "default_smoke_dissipation")]
+    pub dissipation_per_s: f64,
+    /// Extra dissipation per second reached at the top of the region and growing with the square of
+    /// the height above the fuel, 0 or more: the plume thins out as it rises. Defaults to 0.
+    #[serde(default)]
+    pub top_dissipation_per_s: f64,
+    /// Raggedness, 0 to 1: noise that eats holes and ragged edges into the density (and breaks the
+    /// puffs it is born in). Defaults to 0.
+    #[serde(default)]
+    pub ragged: f64,
+    /// Self-shadow, 0 to 1: how much the density between a pixel and the directional light darkens
+    /// it, so the top of the plume is lighter than its underside. Defaults to 0.
+    #[serde(default)]
+    pub self_shadow: f64,
+    /// Warm tint of the smoke near the flame (the fire's glow on it); with `warm_px` and
+    /// `warm_strength`. No tint when absent.
+    #[serde(default)]
+    pub warm_color: Option<Color>,
+    /// Distance in px from the fuel over which the warm tint fades out, above 0. Defaults to 50.
+    #[serde(default = "default_smoke_warm_px")]
+    pub warm_px: f64,
+    /// Strongest mix toward `warm_color`, 0 to 1. Defaults to 0.3.
+    #[serde(default = "default_smoke_warm_strength")]
+    pub warm_strength: f64,
+    /// Ordered dithering (Bayer 8, world-stable) of the smoke's coverage and shade between the
+    /// palette colours, so it fades into the background without flat bands. Defaults to false.
+    #[serde(default)]
+    pub dither: bool,
+}
+
+fn default_smoke_detail() -> u32 {
+    1
+}
+
+fn default_smoke_scale() -> f64 {
+    14.0
+}
+
+fn default_smoke_dissipation() -> f64 {
+    1.0
+}
+
+fn default_smoke_warm_px() -> f64 {
+    50.0
+}
+
+fn default_smoke_warm_strength() -> f64 {
+    0.3
 }
 
 fn default_smoke_opacity() -> f64 {

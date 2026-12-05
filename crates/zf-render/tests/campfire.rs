@@ -369,7 +369,18 @@ fn the_flag_streams_and_the_castle_stays_put() {
         .filter(|&(x, y)| px(&a, x, y) != px(&b, x, y))
         .count();
     assert!(moved > 3, "{moved} flag pixels change as it waves");
-    // The castle body below the flag is baked and unlit: identical frame to frame.
+    // The castle body below the flag is baked and unlit: identical frame to frame. The plume can
+    // drift over it, so this is checked on the scene without its smoke.
+    let Some(mut bare) = variant(|s| {
+        for l in &mut s.layers {
+            if let Layer::Fire(f) = l {
+                f.smoke = None;
+            }
+        }
+    }) else {
+        return;
+    };
+    let (a, b) = (frame(&mut bare, 100), frame(&mut bare, 160));
     let body = |f: &[u8]| -> Vec<[u8; 3]> {
         (185..212)
             .flat_map(|y| (132..170).map(move |x| (x, y)))
