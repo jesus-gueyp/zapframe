@@ -2,17 +2,30 @@
 //! computes the per-frame values (breath shifts, star levels) that are cheaper and more exact in f64.
 //!
 //! Word layout of the static buffer `D` (see `render.wgsl`):
-//! - header (8 words): internal w, h, scale, palette len, layer count, layers offset, palette offset
+//! - header (8 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
+//!   lights block offset (0 when the scene has neither lights nor atmosphere)
 //! - palette: 4 words per colour: linear r, g, b (f32 bits) and the packed sRGB RGBA8 output word
-//! - layers: 16 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
-//!   5 rect, 6 sprite) and the rest are kind specific
+//! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
+//!   5 rect, 6 sprite); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
+//!   the rest are kind specific
+//! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
+//!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
+//!   (point: x, y; directional: unit direction), linear rgb (ambient and directional pre-multiplied
+//!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity
 //! - body: stop lists, star lists, silhouette heights and the sprite atlas the layers point into
 
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
-use zf_scene::{Anchor, Color, Layer, Scene};
+use zf_scene::{Anchor, Color, Layer, Light, Normals, Scene};
 
 const HEADER_WORDS: usize = 8;
-const LAYER_WORDS: usize = 16;
+const LAYER_WORDS: usize = 24;
+/// Layer word of the atmospheric depth, then the lit flag and the occluder flag.
+const W_DEPTH: usize = 20;
+const LIGHT_HEADER_WORDS: usize = 8;
+const LIGHT_WORDS: usize = 12;
+/// A bevelled sprite tilts its normals over this many pixels from the alpha edge.
+const BEVEL_WIDTH: u32 = 3;
 /// Atlas value of a transparent sprite cell.
 const NO_CELL: u32 = u32::MAX;
 
@@ -30,6 +43,17 @@ pub(crate) struct SceneData {
     fps: f64,
     stars: Vec<StarsDyn>,
     sprites: Vec<SpriteDyn>,
+    lights: Vec<LightDyn>,
+    /// Whether any light casts shadows, so the occluder pass has to run.
+    pub has_shadows: bool,
+}
+
+/// Flicker of one point light: `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`.
+struct LightDyn {
+    off: usize,
+    intensity: f64,
+    /// `(amp, hz, phase)` terms.
+    flicker: Vec<(f64, f64, f64)>,
 }
 
 struct StarsDyn {
@@ -100,6 +124,7 @@ impl SceneData {
             }
         };
         let color = |c: &Color| lin(color_idx(c));
+        let has_lights = !scene.lights.is_empty();
 
         let layers_off = HEADER_WORDS + rgb.len() * 4;
         let body_base = layers_off + scene.layers.len() * LAYER_WORDS;
@@ -107,12 +132,16 @@ impl SceneData {
         let mut layer_words: Vec<u32> = Vec::new();
         let mut stars_dyn = Vec::new();
         let mut sprites_dyn = Vec::new();
+        let mut lights_dyn = Vec::new();
         // Word 0 of the per-frame buffer is the time; dynamic slots follow.
         let mut dyn_len = 1usize;
         let mut rng = Mulberry32::new(scene.seed);
 
         for layer in &scene.layers {
             let mut l: Vec<u32> = Vec::with_capacity(LAYER_WORDS);
+            // Whether lights shade this layer and whether it blocks them.
+            let mut lit = false;
+            let mut occludes = false;
             match layer {
                 Layer::SkyGradient(s) => {
                     let off = body_base + body.len();
@@ -213,6 +242,8 @@ impl SceneData {
                         }
                         None => l.extend([0; 4]),
                     }
+                    lit = r.lit;
+                    occludes = r.occludes_light;
                 }
                 Layer::SpriteInstance(s) => {
                     let Some(sprite) = scene.sprites.iter().find(|p| p.id == s.sprite) else {
@@ -224,17 +255,28 @@ impl SceneData {
                         sprite.grid.iter().map(|r| r.chars().collect()).collect();
                     let (sw, sh) = (rows.first().map_or(0, Vec::len), rows.len());
                     let atlas = body_base + body.len();
+                    let mut cells = Vec::with_capacity(sw * sh);
                     for row in &rows {
                         for ch in row {
-                            let cell = sprite
-                                .legend
-                                .get(&ch.to_string())
-                                .copied()
-                                .flatten()
-                                .unwrap_or(NO_CELL);
-                            body.push(cell);
+                            cells.push(
+                                sprite
+                                    .legend
+                                    .get(&ch.to_string())
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or(NO_CELL),
+                            );
                         }
                     }
+                    body.extend(&cells);
+                    // Bevelled normals are packed right after the atlas; 0 means flat.
+                    let normals_off = if has_lights && s.normals == Normals::Bevel {
+                        let off = body_base + body.len();
+                        body.extend(bevel_normals(&cells, sw, sh));
+                        off
+                    } else {
+                        0
+                    };
                     let (ox, oy) = match s.anchor {
                         Anchor::TopLeft => (0.0, 0.0),
                         Anchor::BottomLeft => (0.0, -(sh as f64)),
@@ -263,10 +305,33 @@ impl SceneData {
                         }
                         None => l.extend([0; 4]),
                     }
+                    l.push(normals_off as u32);
+                    match &s.rim {
+                        Some(r) if has_lights => {
+                            l.push(1);
+                            push_rgb(&mut l, color(&r.color).map(|c| c * r.strength as f32));
+                        }
+                        _ => l.extend([0; 4]),
+                    }
+                    lit = s.lit.unwrap_or(has_lights);
+                    occludes = sprite.occludes_light;
                 }
             }
+            // Common words, after the kind specific ones.
+            l.resize(W_DEPTH, 0);
+            push_f(&mut l, layer.depth());
+            l.push(u32::from(lit));
+            l.push(u32::from(occludes));
             layer_words.extend(pad(l));
         }
+        let lights_off = if has_lights || scene.atmosphere.is_some() {
+            let off = body_base + body.len();
+            let block = light_block(scene, &color, &mut dyn_len, &mut lights_dyn);
+            body.extend(block);
+            off
+        } else {
+            0
+        };
 
         let mut words = Vec::with_capacity(body_base + body.len());
         words.extend([
@@ -277,7 +342,7 @@ impl SceneData {
             scene.layers.len() as u32,
             layers_off as u32,
             HEADER_WORDS as u32,
-            0,
+            lights_off as u32,
         ]);
         for (i, c) in rgb.iter().enumerate() {
             push_rgb(&mut words, lin(i));
@@ -298,6 +363,11 @@ impl SceneData {
             fps: f64::from(cv.fps),
             stars: stars_dyn,
             sprites: sprites_dyn,
+            has_shadows: scene
+                .lights
+                .iter()
+                .any(|l| matches!(l, Light::Point(p) if p.casts_shadows)),
+            lights: lights_dyn,
         }
     }
 
@@ -315,6 +385,15 @@ impl SceneData {
             };
             out[s.off] = shift as u32;
         }
+        for light in &self.lights {
+            let wobble: f64 = light
+                .flicker
+                .iter()
+                .map(|(amp, hz, phase)| amp * (TAU * hz * t + phase).sin())
+                .sum();
+            let level = (light.intensity * (1.0 + wobble)).max(0.0);
+            out[light.off] = (level as f32).to_bits();
+        }
         for layer in &self.stars {
             for (j, (f, phi)) in layer.stars.iter().enumerate() {
                 let level = layer.min_level
@@ -328,4 +407,119 @@ impl SceneData {
 fn pad(mut l: Vec<u32>) -> Vec<u32> {
     l.resize(LAYER_WORDS, 0);
     l
+}
+
+/// The lights block (see the module docs): atmosphere, then one record per light. Every point
+/// light gets a per-frame slot (`dyn_len` grows) holding its flickering intensity.
+fn light_block(
+    scene: &Scene,
+    color: &dyn Fn(&Color) -> [f32; 3],
+    dyn_len: &mut usize,
+    dyn_lights: &mut Vec<LightDyn>,
+) -> Vec<u32> {
+    let mut b = Vec::new();
+    b.push(scene.lights.len() as u32);
+    match &scene.atmosphere {
+        Some(a) => {
+            push_f(&mut b, a.strength);
+            push_rgb(&mut b, color(&a.color));
+        }
+        None => b.extend([0; 4]),
+    }
+    b.push(u32::from(
+        scene
+            .lights
+            .iter()
+            .any(|l| matches!(l, Light::Point(p) if p.casts_shadows)),
+    ));
+    b.resize(LIGHT_HEADER_WORDS, 0);
+    for light in &scene.lights {
+        let mut l: Vec<u32> = Vec::with_capacity(LIGHT_WORDS);
+        match light {
+            Light::Ambient(a) => {
+                l.extend([0, 0, 0, 0]);
+                push_rgb(&mut l, color(&a.color).map(|c| c * a.strength as f32));
+            }
+            Light::Directional(d) => {
+                let len = d.dir.iter().map(|c| c * c).sum::<f64>().sqrt();
+                l.push(1);
+                for c in d.dir {
+                    push_f(&mut l, c / len);
+                }
+                push_rgb(&mut l, color(&d.color).map(|c| c * d.strength as f32));
+            }
+            Light::Point(p) => {
+                l.push(2);
+                push_f(&mut l, p.x);
+                push_f(&mut l, p.y);
+                l.push(0);
+                push_rgb(&mut l, color(&p.color));
+                push_f(&mut l, p.radius);
+                push_f(&mut l, p.shadow_strength);
+                l.push(u32::from(p.casts_shadows));
+                l.push(*dyn_len as u32);
+                dyn_lights.push(LightDyn {
+                    off: *dyn_len,
+                    intensity: p.intensity,
+                    flicker: p.flicker.iter().map(|f| (f.amp, f.hz, f.phase)).collect(),
+                });
+                *dyn_len += 1;
+            }
+        }
+        l.resize(LIGHT_WORDS, 0);
+        b.extend(l);
+    }
+    b
+}
+
+/// Per-pixel normals of a sprite from its alpha edge, packed as two snorm16 (x low, y high) per
+/// cell; z is `sqrt(1 - x^2 - y^2)` in the shader. A height field rises from 0 at the edge to
+/// `BEVEL_WIDTH` pixels inside (Manhattan distance to the nearest transparent cell, the border
+/// outside the grid counting as transparent); the normal tilts against its gradient.
+fn bevel_normals(cells: &[u32], sw: usize, sh: usize) -> Vec<u32> {
+    let (pw, ph) = (sw + 2, sh + 2);
+    let at = |x: usize, y: usize| (y + 1) * pw + x + 1;
+    // Distance field on a grid padded by one transparent cell on every side.
+    let mut dist = vec![u32::MAX; pw * ph];
+    let mut queue = VecDeque::new();
+    for y in 0..ph {
+        for x in 0..pw {
+            let inside = (1..=sw).contains(&x) && (1..=sh).contains(&y);
+            if !inside || cells[(y - 1) * sw + x - 1] == NO_CELL {
+                dist[y * pw + x] = 0;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        let d = dist[y * pw + x];
+        for (nx, ny) in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if nx < pw && ny < ph && dist[ny * pw + nx] == u32::MAX {
+                dist[ny * pw + nx] = d + 1;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    let height = |x: i64, y: i64| -> f64 {
+        if x < 0 || y < 0 || x >= sw as i64 || y >= sh as i64 {
+            return 0.0;
+        }
+        f64::from(dist[at(x as usize, y as usize)].min(BEVEL_WIDTH))
+    };
+    let snorm = |v: f64| ((v * 32767.0).round() as i16 as u16) as u32;
+    let mut out = Vec::with_capacity(sw * sh);
+    for y in 0..sh as i64 {
+        for x in 0..sw as i64 {
+            let gx = (height(x + 1, y) - height(x - 1, y)) / 2.0;
+            let gy = (height(x, y + 1) - height(x, y - 1)) / 2.0;
+            let len = (gx * gx + gy * gy + 1.0).sqrt();
+            out.push(snorm(-gx / len) | snorm(-gy / len) << 16);
+        }
+    }
+    out
 }

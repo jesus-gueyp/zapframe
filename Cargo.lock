@@ -1897,6 +1897,7 @@ name = "zf-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "png",
  "pollster",
  "serde",
  "sha2",

@@ -20,15 +20,29 @@ pub struct Scene {
     pub palette: Vec<String>,
     /// Layers drawn back to front. Each one has a `type` and a unique `id`.
     pub layers: Vec<Layer>,
-    /// Lights applied to every layer with `lit: true` and to water.
+    /// Lights applied to every `rect` with `lit: true` and to every lit `sprite_instance`. A scene
+    /// without lights renders every layer flat, exactly as before lights existed.
     #[serde(default)]
     pub lights: Vec<Light>,
+    /// Atmospheric perspective: layers with `depth > 0` fade toward this colour. Optional.
+    #[serde(default)]
+    pub atmosphere: Option<Atmosphere>,
     /// Pixel-art sprites that `sprite_instance` layers refer to by id.
     #[serde(default)]
     pub sprites: Vec<Sprite>,
     /// Text overlays drawn by HyperFrames above the pixel art (1080x1920 output coordinates).
     #[serde(default)]
     pub overlays: Vec<Overlay>,
+}
+
+/// Atmospheric perspective: a colour that deep layers fade toward, mixed in linear light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Atmosphere {
+    /// Colour of the haze.
+    pub color: Color,
+    /// Mix factor at `depth` 1, 0 to 1. A layer mixes by `strength * depth`.
+    pub strength: f64,
 }
 
 /// Internal render size, upscale factor and timing. Output is always 1080x1920.
@@ -90,6 +104,19 @@ impl Layer {
             Layer::SpriteInstance(l) => &l.id,
         }
     }
+
+    /// The layer's atmospheric depth, 0 to 1.
+    pub fn depth(&self) -> f64 {
+        match self {
+            Layer::SkyGradient(l) => l.depth,
+            Layer::Stars(l) => l.depth,
+            Layer::Disc(l) => l.depth,
+            Layer::Silhouette(l) => l.depth,
+            Layer::Water(l) => l.depth,
+            Layer::Rect(l) => l.depth,
+            Layer::SpriteInstance(l) => l.depth,
+        }
+    }
 }
 
 /// Dithering applied when quantizing a gradient to the palette.
@@ -127,6 +154,11 @@ pub struct SkyGradient {
     /// Quantization dithering. Defaults to `none`.
     #[serde(default = "default_dither")]
     pub dither: Dither,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 fn default_dither() -> Dither {
@@ -151,6 +183,11 @@ pub struct Stars {
     pub min_level: f64,
     /// Star colour at full brightness.
     pub color: Color,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 /// Additive glow around a disc.
@@ -182,6 +219,11 @@ pub struct Disc {
     /// Optional glow.
     #[serde(default)]
     pub halo: Option<Halo>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 /// `silhouette` layer: side-by-side columns of random height standing on `base_y`.
@@ -202,6 +244,11 @@ pub struct Silhouette {
     pub max_h: u32,
     /// Column width in pixels.
     pub segment_w: u32,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 /// Wave simulation parameters of a water layer.
@@ -309,6 +356,11 @@ pub struct Water {
     /// Splash particles, if any.
     #[serde(default)]
     pub splash: Option<Splash>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 /// Evenly spaced 1 px gaps drawn inside a rect (plank seams).
@@ -349,6 +401,11 @@ pub struct Rect {
     /// Whether this rect blocks shadow-casting lights. Defaults to false.
     #[serde(default)]
     pub occludes_light: bool,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
 }
 
 /// Which point of the sprite grid sits on the instance position.
@@ -408,6 +465,41 @@ pub struct SpriteInstance {
     /// Optional breathing animation.
     #[serde(default)]
     pub breath: Option<Breath>,
+    /// Whether lights affect this sprite. Defaults to true when the scene has any light.
+    #[serde(default)]
+    pub lit: Option<bool>,
+    /// Per-pixel normals used by lights. Defaults to `flat`.
+    #[serde(default)]
+    pub normals: Normals,
+    /// Optional rim light on the sprite's edge pixels, from point lights.
+    #[serde(default)]
+    pub rim: Option<Rim>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`. Additive
+    /// layers (`stars`, a disc `halo`) fade by the same factor instead.
+    #[serde(default)]
+    pub depth: f64,
+}
+
+/// How a sprite's per-pixel normals are derived.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Normals {
+    /// Every pixel faces the viewer, normal `(0, 0, 1)`.
+    #[default]
+    Flat,
+    /// Pixels near the sprite's alpha edge tilt outward, up to 3 px deep, like a rounded bevel.
+    Bevel,
+}
+
+/// Rim light of a sprite instance: edge pixels facing a point light glow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rim {
+    /// Rim colour.
+    pub color: Color,
+    /// Strength, 0 to 1. Added as `color * strength * max(0, edge_normal . to_light) * falloff`.
+    pub strength: f64,
 }
 
 fn default_anchor() -> Anchor {
@@ -420,7 +512,7 @@ fn default_anchor() -> Anchor {
 pub enum Light {
     /// Uniform light on every lit surface.
     Ambient(Ambient),
-    /// Parallel light with a direction, lights the water surface by its normal.
+    /// Parallel light with a direction; lights a surface by `max(0, normal . dir)`.
     Directional(Directional),
     /// Light with a position and falloff, optionally flickering and casting shadows.
     Point(Point),
@@ -469,7 +561,7 @@ pub struct Directional {
 pub struct Flicker {
     /// Amplitude relative to the intensity.
     pub amp: f64,
-    /// Frequency in Hz.
+    /// Frequency in Hz, 0 or more.
     pub hz: f64,
     /// Phase in radians.
     pub phase: f64,
@@ -487,16 +579,27 @@ pub struct Point {
     pub y: f64,
     /// Light colour.
     pub color: Color,
-    /// Falloff radius in pixels.
+    /// Falloff radius in pixels, greater than 0. The light reaches a surface pixel at distance `d`
+    /// as `color * intensity * (1 - d/radius)^2 * max(0, n . L)`, where `L` points from the pixel
+    /// to the light, which floats 12 px in front of the canvas so that flat surfaces are lit.
     pub radius: f64,
-    /// Intensity multiplier.
+    /// Intensity multiplier, 0 or more.
     pub intensity: f64,
     /// Flicker terms summed onto the intensity.
     #[serde(default)]
     pub flicker: Vec<Flicker>,
-    /// Whether `occludes_light` shapes block this light. Defaults to false.
+    /// Whether `occludes_light` shapes block this light. A shadowed pixel is found by marching
+    /// 1 px at a time toward the light. Defaults to false.
     #[serde(default)]
     pub casts_shadows: bool,
+    /// Fraction of the light that remains inside a shadow, 0 (black) to 1 (no shadow). Only used
+    /// with `casts_shadows`. Defaults to 0.15.
+    #[serde(default = "default_shadow_strength")]
+    pub shadow_strength: f64,
+}
+
+fn default_shadow_strength() -> f64 {
+    0.15
 }
 
 /// A pixel-art sprite defined by a character grid.

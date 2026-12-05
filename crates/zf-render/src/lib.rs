@@ -1,9 +1,12 @@
 //! Headless GPU renderer (wgpu): turns a scene into 1080x1920 RGBA8 frames.
 //!
-//! M1 renders every layer type flat: no lights, water as a plain gradient. The CPU precomputes the
-//! RNG-driven data (stars, silhouette heights, sprite atlas); the GPU runs `compose` (layers per
-//! internal pixel), `quantize` (nearest palette colour in OKLab, Bayer-4 dither on the sky) and
-//! `upscale` (nearest neighbour to the output size). Readback is pipelined over several staging
+//! Layers render flat unless the scene has lights: then lit rects and sprites are shaded per pixel
+//! (ambient, directional and point lights with flicker, cast shadows, bevel normals, rim light) and
+//! `atmosphere` fades deep layers, all in linear light before palette quantization; water is still
+//! a plain gradient. The CPU precomputes the RNG-driven data (stars, silhouette heights, sprite
+//! atlas and normals, light records); the GPU runs `occlude` (only with shadow casters), `compose`
+//! (layers per internal pixel), `quantize` (nearest palette colour in OKLab, Bayer-4 dither on the
+//! sky) and `upscale` (nearest neighbour to the output size). Readback is pipelined over several staging
 //! buffers. The same scene and frame give identical bytes on the same machine.
 
 mod scene_data;
@@ -50,6 +53,7 @@ pub struct Renderer {
     adapter: AdapterReport,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    occlude: wgpu::ComputePipeline,
     compose: wgpu::ComputePipeline,
     quantize: wgpu::ComputePipeline,
     upscale: wgpu::ComputePipeline,
@@ -103,6 +107,7 @@ impl Renderer {
             ))]);
         }
         let Gpu {
+            occlude,
             compose,
             quantize,
             upscale,
@@ -117,6 +122,7 @@ impl Renderer {
             adapter: report,
             device,
             queue,
+            occlude,
             compose,
             quantize,
             upscale,
@@ -236,11 +242,24 @@ impl Renderer {
             .write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&self.dyn_words));
         let (w, h, s) = (self.data.width, self.data.height, self.data.scale);
         let mut enc = self.device.create_command_encoder(&Default::default());
-        for (pipeline, gx, gy) in [
-            (&self.compose, w.div_ceil(8), h.div_ceil(8)),
-            (&self.quantize, w.div_ceil(8), h.div_ceil(8)),
-            (&self.upscale, (w * s).div_ceil(8), (h * s).div_ceil(8)),
-        ] {
+        let passes = [
+            // Occluders are only read by shadow casting lights.
+            (
+                &self.occlude,
+                w.div_ceil(8),
+                h.div_ceil(8),
+                self.data.has_shadows,
+            ),
+            (&self.compose, w.div_ceil(8), h.div_ceil(8), true),
+            (&self.quantize, w.div_ceil(8), h.div_ceil(8), true),
+            (
+                &self.upscale,
+                (w * s).div_ceil(8),
+                (h * s).div_ceil(8),
+                true,
+            ),
+        ];
+        for (pipeline, gx, gy, _) in passes.into_iter().filter(|p| p.3) {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -304,6 +323,7 @@ impl Renderer {
 // ---------------------------------------------------------------- GPU setup
 
 struct Gpu {
+    occlude: wgpu::ComputePipeline,
     compose: wgpu::ComputePipeline,
     quantize: wgpu::ComputePipeline,
     upscale: wgpu::ComputePipeline,
@@ -343,6 +363,7 @@ fn bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             bind_entry(3, false),
             bind_entry(4, false),
             bind_entry(5, false),
+            bind_entry(6, false),
         ],
     })
 }
@@ -394,6 +415,7 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
     );
     let hdr_buf = storage("linear colour", w * h * 16, wgpu::BufferUsages::empty());
     let idx_buf = storage("palette index", w * h * 4, wgpu::BufferUsages::empty());
+    let occ_buf = storage("occluders", w * h * 4, wgpu::BufferUsages::empty());
     let out_buf = storage("output", FRAME_BYTES as u64, wgpu::BufferUsages::COPY_SRC);
     let staging = (0..STAGING)
         .map(|_| {
@@ -421,9 +443,11 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
             entry(3, &hdr_buf),
             entry(4, &idx_buf),
             entry(5, &out_buf),
+            entry(6, &occ_buf),
         ],
     });
     Gpu {
+        occlude: pipeline("occlude"),
         compose: pipeline("compose"),
         quantize: pipeline("quantize"),
         upscale: pipeline("upscale"),

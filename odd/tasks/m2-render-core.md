@@ -22,7 +22,7 @@ Branch: m2/render-core (from main). Delivery: single-pr, conventional commits pe
 - S7 Flicker metric: "flicker (cell-change rate in static regions)" (PLAN §3.6) is computed per render and reported; threshold set from the north-star clips and enforced in tests.
 
 ## Tasks
-- T1 S2 light: pack lights (ambient, directional, point with flicker), lit rects/sprites, per-pixel normals (sprite bevel from alpha), cast shadows from `casts_shadows` lights via occluders, rim light, atmospheric perspective by depth. Route: delegated (context backstop; one unit, ~800 lines). Status: pending.
+- T1 S2 light: pack lights (ambient, directional, point with flicker), lit rects/sprites, per-pixel normals (sprite bevel from alpha), cast shadows from `casts_shadows` lights via occluders, rim light, atmospheric perspective by depth. Route: delegated (context backstop; one unit). Status: done.
 - T2 S5 S6 stateful frames + perfect-loop framework. Route: delegated after T1 (same files). Pending.
 - T3 S2 S4 water: wave sim port from bakeoff, drops, splash, Fresnel/sky/column reflections, SEMANTICS v2, lake north-star scene → user review. Pending.
 - T4 S2 particles (rain, embers, sparks) + fire/smoke stable fluids with fire-driven flicker + Verlet cloth, campfire knight north-star → user review. Pending.
@@ -32,3 +32,4 @@ Branch: m2/render-core (from main). Delivery: single-pr, conventional commits pe
 ## Log
 - L1 2026-12-04 User: "1. Abre los PRs en cadena y haz merge de ellos. Procura que sean conventionall commit los commits y que el MR use la skill que usualmente usamos para proyectos de Yoomi. 2. Procede con M2. Más tarde te daré acceso a un machine de Windows que quizá podemos usar para acelerar las pruebas y el CI en Windows, es una pc que tiene GPU dedicada"
 - L2 2026-12-04 PRs #1–#3 merged into main with conventional merge commits (4e4d928, b8b7316, ec32373). M2 decisions S3 taken via questions. RDD is off globally, so no native review; checks are tests + CI + user review of clips.
+- L3 2026-12-04 T1 done by a writer: lights packed (header word 7), lit rects and sprites, bevel normals, an occluder pass with 1 px march shadows, rim light, atmosphere plus per-layer depth, and 9 new validation codes; layer records grew to 24 words; 7 of 8 storage bindings are now used. A scene without lights stays byte-identical (pinned by SHA on m1-skeleton and full_scene). Benchmark: 600 frames in 0.26→0.27 s. All workspace tests pass. Frame 120 of lake-drop shows the warm lantern on the planks.

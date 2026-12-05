@@ -527,3 +527,135 @@ fn overlay_id_unique_across_layers_and_overlays() {
     v["overlays"].as_array_mut().unwrap().push(first);
     find(&errors(&v), "scene.overlay.duplicate_id", "/overlays/1/id");
 }
+
+/// Like `mutated`, but also creates the key when it is absent (for new optional fields).
+fn with(pointer: &str, value: Value) -> Value {
+    let mut v = fixture();
+    let (parent, key) = pointer.rsplit_once('/').unwrap();
+    let target = v
+        .pointer_mut(parent)
+        .unwrap_or_else(|| panic!("no {parent}"));
+    match target {
+        Value::Array(a) => a[key.parse::<usize>().unwrap()] = value,
+        Value::Object(o) => {
+            o.insert(key.to_string(), value);
+        }
+        _ => panic!("{parent} is not a container"),
+    }
+    v
+}
+
+#[test]
+fn schema_names_the_lighting_fields() {
+    let text = schema().to_string();
+    for field in [
+        "atmosphere",
+        "depth",
+        "shadow_strength",
+        "normals",
+        "bevel",
+        "rim",
+    ] {
+        assert!(
+            text.contains(&format!("\"{field}\"")),
+            "schema lacks {field}"
+        );
+    }
+}
+
+#[test]
+fn lighting_fields_are_accepted_when_valid() {
+    let mut v = fixture();
+    v["atmosphere"] = json!({ "color": "#6a7fb5", "strength": 0.6 });
+    v["layers"][3]["depth"] = json!(0.8);
+    v["layers"][11]["normals"] = json!("bevel");
+    v["layers"][11]["lit"] = json!(true);
+    v["layers"][11]["rim"] = json!({ "color": "#ffd27a", "strength": 0.7 });
+    v["lights"][2]["shadow_strength"] = json!(0.3);
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+}
+
+#[test]
+fn point_light_radius_must_be_positive() {
+    let e = errors(&mutated("/lights/2/radius", json!(0)));
+    let i = find(&e, "scene.light.radius", "/lights/2/radius");
+    assert!(i.hint.contains("radius"));
+}
+
+#[test]
+fn point_light_intensity_must_not_be_negative() {
+    let e = errors(&mutated("/lights/2/intensity", json!(-0.5)));
+    find(&e, "scene.light.intensity", "/lights/2/intensity");
+}
+
+#[test]
+fn ambient_and_directional_strength_are_in_0_to_1() {
+    let e = errors(&mutated("/lights/0/strength", json!(1.5)));
+    find(&e, "scene.light.strength", "/lights/0/strength");
+    let e = errors(&mutated("/lights/1/strength", json!(-0.1)));
+    find(&e, "scene.light.strength", "/lights/1/strength");
+}
+
+#[test]
+fn directional_light_needs_a_direction() {
+    let e = errors(&mutated("/lights/1/dir", json!([0, 0, 0])));
+    find(&e, "scene.light.dir", "/lights/1/dir");
+}
+
+#[test]
+fn flicker_frequency_must_not_be_negative() {
+    let e = errors(&mutated("/lights/2/flicker/1/hz", json!(-1)));
+    find(&e, "scene.light.flicker_hz", "/lights/2/flicker/1/hz");
+}
+
+#[test]
+fn shadow_strength_is_in_0_to_1() {
+    for bad in [json!(1.2), json!(-0.2)] {
+        let e = errors(&with("/lights/2/shadow_strength", bad));
+        find(
+            &e,
+            "scene.light.shadow_strength",
+            "/lights/2/shadow_strength",
+        );
+    }
+}
+
+#[test]
+fn layer_depth_is_in_0_to_1() {
+    for (i, bad) in [(3, json!(1.5)), (6, json!(-1)), (11, json!(2))] {
+        let e = errors(&with(&format!("/layers/{i}/depth"), bad));
+        find(&e, "scene.layer.depth", &format!("/layers/{i}/depth"));
+    }
+}
+
+#[test]
+fn atmosphere_strength_is_in_0_to_1() {
+    let e = errors(&with(
+        "/atmosphere",
+        json!({ "color": "#6a7fb5", "strength": 1.1 }),
+    ));
+    find(&e, "scene.atmosphere.strength", "/atmosphere/strength");
+}
+
+#[test]
+fn atmosphere_and_rim_colours_follow_the_palette_rule() {
+    let e = errors(&with(
+        "/atmosphere",
+        json!({ "color": "#123456", "strength": 0.5 }),
+    ));
+    find(&e, "scene.color.not_in_palette", "/atmosphere/color");
+    let e = errors(&with(
+        "/layers/11/rim",
+        json!({ "color": 99, "strength": 0.5 }),
+    ));
+    find(&e, "scene.color.index_out_of_range", "/layers/11/rim/color");
+}
+
+#[test]
+fn rim_strength_is_in_0_to_1() {
+    let e = errors(&with(
+        "/layers/11/rim",
+        json!({ "color": "#ffd27a", "strength": 3 }),
+    ));
+    find(&e, "scene.rim.strength", "/layers/11/rim/strength");
+}

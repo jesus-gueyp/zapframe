@@ -1,7 +1,9 @@
-// Flat scene renderer: pal_init (once), compose -> quantize -> upscale (every frame).
+// Scene renderer: pal_init (once), occlude -> compose -> quantize -> upscale (every frame; occlude
+// only runs when a light casts shadows).
 //
 // D   : static scene data (u32 words, floats bit-cast). Layout is written by scene_data.rs.
-// DYN : per-frame data (breath shifts, star levels), written by the CPU every frame.
+// DYN : per-frame data (breath shifts, star levels, light intensities), written by the CPU every frame.
+// OCC : one word per internal pixel, 1 where a layer that occludes light covers the pixel.
 
 @group(0) @binding(0) var<storage, read> D: array<u32>;
 @group(0) @binding(1) var<storage, read> DYN: array<u32>;
@@ -9,8 +11,15 @@
 @group(0) @binding(3) var<storage, read_write> HDR: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> IDX: array<u32>;
 @group(0) @binding(5) var<storage, read_write> OUT: array<u32>;
+@group(0) @binding(6) var<storage, read_write> OCC: array<u32>;
 
 const NONE: u32 = 0xFFFFFFFFu;
+// Words per layer record (LAYER_WORDS in scene_data.rs); words 20..22 are depth, lit, occludes.
+const LW: u32 = 24u;
+// Height of point lights in front of the canvas, in pixels: a flat surface (n = 0,0,1) is lit by
+// n.L = H / sqrt(d^2 + H^2), so it dims with distance but never goes black next to the light.
+const LIGHT_H: f32 = 12.0;
+const FLAT = vec3<f32>(0.0, 0.0, 1.0);
 
 fn fw(i: u32) -> f32 { return bitcast<f32>(D[i]); }
 fn rgb3(i: u32) -> vec3<f32> { return vec3<f32>(fw(i), fw(i + 1u), fw(i + 2u)); }
@@ -68,6 +77,153 @@ fn nearest_dither(col: vec3<f32>, x: u32, y: u32) -> u32 {
     return select(a, c, t + b * 0.5 > 0.5);
 }
 
+// ---------------------------------------------------------------- shapes
+
+fn rect_hit(b: u32, rx: f32, ry: f32) -> bool {
+    return rx >= fw(b + 1u) && rx < fw(b + 3u) && ry >= fw(b + 2u) && ry < fw(b + 4u);
+}
+
+// Atlas index (row * width + column) of the sprite cell shown at (px, py) once breath has moved
+// the block, or -1 outside the sprite. The cell may still be transparent (NONE).
+fn sprite_src(b: u32, px: i32, py: i32) -> i32 {
+    let sw = i32(D[b + 3u]);
+    let sh = i32(D[b + 4u]);
+    let gx = px - bitcast<i32>(D[b + 1u]);
+    if (gx < 0 || gx >= sw) { return -1; }
+    let p = py - bitcast<i32>(D[b + 2u]);
+    let r0 = i32(D[b + 6u]);
+    let r1 = i32(D[b + 7u]);
+    var k = 0;
+    if (D[b + 8u] == 1u) { k = bitcast<i32>(DYN[D[b + 9u]]); }
+    var src = -1;
+    if (k > 0 && p >= r0 - k && p <= r1 - k) {
+        src = p + k;
+    } else if (k > 0 && p > r1 - k && p <= r1) {
+        src = r1; // the row under the lifted block repeats the block's last row
+    } else if (p >= 0 && p < sh) {
+        src = p;
+    }
+    if (src < 0 || src >= sh) { return -1; }
+    return src * sw + gx;
+}
+
+fn sprite_solid(b: u32, px: i32, py: i32) -> bool {
+    let i = sprite_src(b, px, py);
+    return i >= 0 && D[D[b + 5u] + u32(i)] != NONE;
+}
+
+fn sprite_normal(b: u32, idx: i32) -> vec3<f32> {
+    let off = D[b + 10u];
+    if (off == 0u) { return FLAT; }
+    let w = D[off + u32(idx)];
+    let nx = f32(bitcast<i32>(w << 16u) >> 16u) / 32767.0;
+    let ny = f32(bitcast<i32>(w) >> 16u) / 32767.0;
+    return vec3<f32>(nx, ny, sqrt(max(0.0, 1.0 - nx * nx - ny * ny)));
+}
+
+// ---------------------------------------------------------------- lighting and atmosphere
+
+// Lights block (D[7], 0 when absent): 8 header words, then 12 words per light.
+fn lights_on() -> bool { return D[7] != 0u && D[D[7]] > 0u; }
+
+fn occ_at(q: vec2<i32>) -> bool {
+    if (q.x < 0 || q.y < 0 || q.x >= i32(D[0]) || q.y >= i32(D[1])) { return false; }
+    return OCC[u32(q.y) * D[0] + u32(q.x)] != 0u;
+}
+
+// March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow.
+fn shadowed(p: vec2<f32>, ipx: vec2<i32>, dir: vec2<f32>, dist: f32) -> bool {
+    var i = 1.0;
+    loop {
+        if (i >= dist) { break; }
+        let q = vec2<i32>(floor(p + dir * i));
+        if (any(q != ipx) && occ_at(q)) { return true; }
+        i += 1.0;
+    }
+    return false;
+}
+
+// Light of the point light record at o reaching pixel p with surface normal n.
+fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
+    let r = fw(o + 7u);
+    let dv = vec2<f32>(fw(o + 1u), fw(o + 2u)) - p;
+    let dist = length(dv);
+    if (dist >= r) { return vec3<f32>(0.0); }
+    var k = 1.0 - dist / r;
+    k = k * k;
+    let ndl = max(0.0, dot(n, normalize(vec3<f32>(dv, LIGHT_H))));
+    var l = rgb3(o + 4u) * (bitcast<f32>(DYN[D[o + 10u]]) * k * ndl);
+    if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
+    return l;
+}
+
+// albedo * (ambient + sum directional * max(0, n.dir) + sum point), lights in scene order.
+fn shade(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
+    let lb = D[7];
+    var l = vec3<f32>(0.0);
+    for (var k = 0u; k < D[lb]; k++) {
+        let o = lb + 8u + k * 12u;
+        switch D[o] {
+            case 0u: { l += rgb3(o + 4u); }
+            case 1u: { l += rgb3(o + 4u) * max(0.0, dot(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)))); }
+            default: { l += point_term(o, p, ipx, n); }
+        }
+    }
+    return albedo * l;
+}
+
+// Rim of a sprite pixel: an edge pixel (an empty 4-neighbour) glows towards each point light that
+// its 2D edge normal faces. rgb is already multiplied by the rim strength.
+fn rim_term(b: u32, px: i32, py: i32, p: vec2<f32>) -> vec3<f32> {
+    var en = vec2<f32>(0.0);
+    if (!sprite_solid(b, px - 1, py)) { en += vec2<f32>(-1.0, 0.0); }
+    if (!sprite_solid(b, px + 1, py)) { en += vec2<f32>(1.0, 0.0); }
+    if (!sprite_solid(b, px, py - 1)) { en += vec2<f32>(0.0, -1.0); }
+    if (!sprite_solid(b, px, py + 1)) { en += vec2<f32>(0.0, 1.0); }
+    if (all(en == vec2<f32>(0.0))) { return vec3<f32>(0.0); }
+    en = normalize(en);
+    let lb = D[7];
+    var rim = vec3<f32>(0.0);
+    for (var k = 0u; k < D[lb]; k++) {
+        let o = lb + 8u + k * 12u;
+        if (D[o] != 2u) { continue; }
+        let dv = vec2<f32>(fw(o + 1u), fw(o + 2u)) - p;
+        let dist = length(dv);
+        let r = fw(o + 7u);
+        if (dist >= r || dist <= 0.0) { continue; }
+        var f = 1.0 - dist / r;
+        f = f * f;
+        rim += rgb3(b + 12u) * (bitcast<f32>(DYN[D[o + 10u]]) * max(0.0, dot(en, dv / dist)) * f);
+    }
+    return rim;
+}
+
+// Atmospheric perspective: mix a layer's colour towards the haze by strength * depth (linear light).
+fn haze(b: u32) -> f32 {
+    if (D[7] == 0u) { return 0.0; }
+    return min(fw(D[7] + 1u) * fw(b + 20u), 1.0);
+}
+
+fn atmo(c: vec3<f32>, b: u32) -> vec3<f32> {
+    let h = haze(b);
+    if (h <= 0.0) { return c; }
+    return mix(c, rgb3(D[7] + 2u), h);
+}
+
+// Additive layers (stars, halo) fade by the same factor instead of mixing.
+fn fade(b: u32) -> f32 { return 1.0 - haze(b); }
+
+// A lit layer's colour at a pixel (sprites add their rim light); unlit layers and scenes without lights pass albedo through.
+fn finish(b: u32, albedo: vec3<f32>, n: vec3<f32>, px: i32, py: i32) -> vec3<f32> {
+    var c = albedo;
+    if (D[b + 21u] == 1u && lights_on()) {
+        let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+        c = shade(albedo, n, p, vec2<i32>(px, py));
+        if (D[b] == 6u && D[b + 11u] == 1u) { c += rim_term(b, px, py, p); }
+    }
+    return atmo(c, b);
+}
+
 // ---------------------------------------------------------------- passes
 
 @compute @workgroup_size(64)
@@ -93,6 +249,22 @@ fn sky_color(b: u32, fy: f32) -> vec3<f32> {
 }
 
 @compute @workgroup_size(8, 8)
+fn occlude(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = D[0];
+    if (gid.x >= w || gid.y >= D[1]) { return; }
+    let px = i32(gid.x);
+    let py = i32(gid.y);
+    var hit = 0u;
+    for (var i = 0u; i < D[4]; i++) {
+        let b = D[5] + i * LW;
+        if (D[b + 22u] != 1u) { continue; }
+        if (D[b] == 5u && rect_hit(b, f32(px), f32(py))) { hit = 1u; }
+        if (D[b] == 6u && sprite_solid(b, px, py)) { hit = 1u; }
+    }
+    OCC[gid.y * w + gid.x] = hit;
+}
+
+@compute @workgroup_size(8, 8)
 fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = D[0];
     let h = D[1];
@@ -106,11 +278,11 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     var col = vec3<f32>(0.0);
     var dith = 0.0;
     for (var i = 0u; i < D[4]; i++) {
-        let b = D[5] + i * 16u;
+        let b = D[5] + i * LW;
         switch D[b] {
             case 0u: { // sky_gradient
                 if (ry >= fw(b + 1u) && ry < fw(b + 2u)) {
-                    col = sky_color(b, fy);
+                    col = atmo(sky_color(b, fy), b);
                     dith = select(0.0, 1.0, D[b + 5u] == 1u);
                 }
             }
@@ -119,7 +291,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let so = D[b + 2u];
                 for (var j = 0u; j < cnt; j++) {
                     if (D[so + j * 4u] == gid.x && D[so + j * 4u + 1u] == gid.y) {
-                        col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]);
+                        col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]) * fade(b);
                         dith = 0.0; // only the sky is dithered
                     }
                 }
@@ -129,17 +301,17 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let hr = fw(b + 7u);
                 if (hr > 0.0 && d < hr) {
                     let k = 1.0 - d / hr;
-                    col += rgb3(b + 8u) * (fw(b + 11u) * k * k);
+                    col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
                     if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
                 }
-                if (d <= fw(b + 3u)) { col = rgb3(b + 4u); dith = 0.0; }
+                if (d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
             }
             case 3u: { // silhouette
                 let ci = u32(px) / D[b + 2u];
                 if (ci < D[b + 4u]) {
                     let hh = f32(D[D[b + 3u] + ci]);
                     let base = fw(b + 1u);
-                    if (ry >= base - hh && ry < base) { col = rgb3(b + 5u); dith = 0.0; }
+                    if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
                 }
             }
             case 4u: { // water, flat vertical gradient
@@ -147,14 +319,14 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let y1 = fw(b + 2u);
                 if (ry >= y0 && ry < y1) {
                     let t = clamp((fy - y0) / max(y1 - y0, 1e-6), 0.0, 1.0);
-                    col = mix(rgb3(b + 3u), rgb3(b + 6u), t);
+                    col = atmo(mix(rgb3(b + 3u), rgb3(b + 6u), t), b);
                     dith = 0.0;
                 }
             }
             case 5u: { // rect
                 let x0 = fw(b + 1u);
                 let y0 = fw(b + 2u);
-                if (rx >= x0 && rx < fw(b + 3u) && ry >= y0 && ry < fw(b + 4u)) {
+                if (rect_hit(b, rx, ry)) {
                     var c = rgb3(b + 5u);
                     if (D[b + 8u] == 1u && ry < y0 + 1.0) { c = rgb3(b + 9u); }
                     let every = D[b + 12u];
@@ -162,31 +334,17 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let dx = px - i32(ceil(x0));
                         if (dx >= 0 && (u32(dx) + 1u) % every == 0u) { c = rgb3(b + 13u); }
                     }
-                    col = c;
+                    col = finish(b, c, FLAT, px, py);
                     dith = 0.0;
                 }
             }
             case 6u: { // sprite_instance with breath
-                let sw = i32(D[b + 3u]);
-                let sh = i32(D[b + 4u]);
-                let gx = px - bitcast<i32>(D[b + 1u]);
-                if (gx >= 0 && gx < sw) {
-                    let p = py - bitcast<i32>(D[b + 2u]);
-                    let r0 = i32(D[b + 6u]);
-                    let r1 = i32(D[b + 7u]);
-                    var k = 0;
-                    if (D[b + 8u] == 1u) { k = bitcast<i32>(DYN[D[b + 9u]]); }
-                    var src = -1;
-                    if (k > 0 && p >= r0 - k && p <= r1 - k) {
-                        src = p + k;
-                    } else if (k > 0 && p > r1 - k && p <= r1) {
-                        src = r1; // the row under the lifted block repeats the block's last row
-                    } else if (p >= 0 && p < sh) {
-                        src = p;
-                    }
-                    if (src >= 0 && src < sh) {
-                        let v = D[D[b + 5u] + u32(src * sw + gx)];
-                        if (v != NONE) { col = pal_lin(v); dith = 0.0; }
+                let src = sprite_src(b, px, py);
+                if (src >= 0) {
+                    let v = D[D[b + 5u] + u32(src)];
+                    if (v != NONE) {
+                        col = finish(b, pal_lin(v), sprite_normal(b, src), px, py);
+                        dith = 0.0;
                     }
                 }
             }

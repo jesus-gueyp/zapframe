@@ -68,6 +68,7 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.references();
     v.sprites();
     v.geometry();
+    v.lighting();
     v.overlays();
     if !v.errors.is_empty() {
         return Err(v.errors);
@@ -345,8 +346,15 @@ impl Validator<'_> {
                         self.color(&format!("{p}/gaps/color"), &g.color);
                     }
                 }
-                Layer::SpriteInstance(_) => {}
+                Layer::SpriteInstance(l) => {
+                    if let Some(r) = &l.rim {
+                        self.color(&format!("{p}/rim/color"), &r.color);
+                    }
+                }
             }
+        }
+        if let Some(a) = &s.atmosphere {
+            self.color("/atmosphere/color", &a.color);
         }
         for (i, l) in s.lights.iter().enumerate() {
             let c = match l {
@@ -521,6 +529,106 @@ impl Validator<'_> {
 }
 
 impl Validator<'_> {
+    /// Ranges of lights, rim lights, layer depth and atmosphere.
+    fn lighting(&mut self) {
+        let s = self.scene;
+        for (i, l) in s.lights.iter().enumerate() {
+            let at = |f: &str| format!("/lights/{i}/{f}");
+            match l {
+                Light::Ambient(l) => self.light_strength(&at("strength"), l.strength),
+                Light::Directional(l) => {
+                    self.light_strength(&at("strength"), l.strength);
+                    let len = l.dir.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    if !(len > 0.0 && len.is_finite()) {
+                        self.err(
+                            "scene.light.dir",
+                            at("dir"),
+                            format!("direction {:?} has no length", l.dir),
+                            "Set `dir` to a non-zero vector `[x, y, z]` pointing towards the light, e.g. `[-0.45, 0.35, 0.82]`.",
+                        );
+                    }
+                }
+                Light::Point(l) => {
+                    if !(0.0..).contains(&l.radius) || l.radius == 0.0 {
+                        self.err(
+                            "scene.light.radius",
+                            at("radius"),
+                            format!("radius {} is not above 0", l.radius),
+                            "Set `radius` to a positive number of pixels, e.g. 70.",
+                        );
+                    }
+                    if !(0.0..).contains(&l.intensity) {
+                        self.err(
+                            "scene.light.intensity",
+                            at("intensity"),
+                            format!("intensity {} is negative", l.intensity),
+                            "Set `intensity` to 0 or more.",
+                        );
+                    }
+                    for (j, f) in l.flicker.iter().enumerate() {
+                        if !(0.0..).contains(&f.hz) {
+                            self.err(
+                                "scene.light.flicker_hz",
+                                format!("/lights/{i}/flicker/{j}/hz"),
+                                format!("flicker frequency {} Hz is negative", f.hz),
+                                "Set `hz` to 0 or more.",
+                            );
+                        }
+                    }
+                    if !(0.0..=1.0).contains(&l.shadow_strength) {
+                        self.err(
+                            "scene.light.shadow_strength",
+                            at("shadow_strength"),
+                            format!("shadow_strength {} is outside 0..1", l.shadow_strength),
+                            "Set `shadow_strength` between 0 (black shadow) and 1 (no shadow); the default is 0.15.",
+                        );
+                    }
+                }
+            }
+        }
+        for (i, l) in s.layers.iter().enumerate() {
+            if !(0.0..=1.0).contains(&l.depth()) {
+                self.err(
+                    "scene.layer.depth",
+                    format!("/layers/{i}/depth"),
+                    format!("depth {} is outside 0..1", l.depth()),
+                    "Set `depth` between 0 (near, no haze) and 1 (far, full haze).",
+                );
+            }
+            if let Layer::SpriteInstance(SpriteInstance { rim: Some(r), .. }) = l
+                && !(0.0..=1.0).contains(&r.strength)
+            {
+                self.err(
+                    "scene.rim.strength",
+                    format!("/layers/{i}/rim/strength"),
+                    format!("rim strength {} is outside 0..1", r.strength),
+                    "Set the rim `strength` between 0 and 1.",
+                );
+            }
+        }
+        if let Some(a) = &s.atmosphere
+            && !(0.0..=1.0).contains(&a.strength)
+        {
+            self.err(
+                "scene.atmosphere.strength",
+                "/atmosphere/strength",
+                format!("atmosphere strength {} is outside 0..1", a.strength),
+                "Set `strength` between 0 and 1.",
+            );
+        }
+    }
+
+    fn light_strength(&mut self, path: &str, strength: f64) {
+        if !(0.0..=1.0).contains(&strength) {
+            self.err(
+                "scene.light.strength",
+                path,
+                format!("strength {strength} is outside 0..1"),
+                "Set `strength` between 0 and 1.",
+            );
+        }
+    }
+
     fn overlays(&mut self) {
         let duration = self.scene.canvas.duration_s;
         for (i, o) in self.scene.overlays.iter().enumerate() {
