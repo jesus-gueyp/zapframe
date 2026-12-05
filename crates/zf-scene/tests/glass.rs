@@ -74,6 +74,9 @@ fn the_base_scene_is_valid_without_warnings_and_defaults_fill_in() {
         (g.refract, g.gain, g.rim, g.darken, g.refill_s),
         (2.5, 1.3, 0.45, 0.0, 5.0)
     );
+    assert!(g.mist.is_none(), "no mist unless asked");
+    let d = g.drops.as_ref().unwrap();
+    assert_eq!((d.trail_width, d.streak, d.residue), (0.8, 0.0, 0.0));
     assert_eq!(glass_cycle(g, 10.0, true), 10.0);
     let Layer::Bokeh(b) = &r.0.layers[0] else {
         panic!()
@@ -309,5 +312,56 @@ fn the_schema_names_the_new_layers() {
         "highlight",
     ] {
         assert!(s.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn mist_and_trail_fields_default_and_are_checked() {
+    let v = at("/layers/1/mist", json!({ "color": 3 }));
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+    let scene = parse_str(&v.to_string()).unwrap().data;
+    let Layer::Glass(g) = &scene.layers[1] else {
+        panic!()
+    };
+    let m = g.mist.as_ref().expect("mist parses");
+    assert_eq!((m.amount, m.density), (0.3, 1.0));
+    expect(
+        &at("/layers/1/mist", json!({ "color": 3, "amount": 1.5 })),
+        "scene.glass.mist",
+        "/layers/1/mist/amount",
+    );
+    expect(
+        &at("/layers/1/mist", json!({ "color": 3, "density": -0.1 })),
+        "scene.glass.mist",
+        "/layers/1/mist/density",
+    );
+    expect(
+        &at("/layers/1/mist", json!({ "color": "#123456" })),
+        "scene.color.not_in_palette",
+        "/layers/1/mist/color",
+    );
+    let drops = |k: &str, val: Value| {
+        let mut d = base()["layers"][1]["drops"].clone();
+        d[k] = val;
+        at("/layers/1/drops", d)
+    };
+    for (k, bad) in [
+        ("trail_width", json!(0.1)),
+        ("trail_width", json!(2)),
+        ("streak", json!(1.2)),
+        ("residue", json!(-1)),
+        ("residue", json!(31)),
+    ] {
+        expect(
+            &drops(k, bad),
+            "scene.glass.trail",
+            &format!("/layers/1/drops/{k}"),
+        );
+    }
+    let ok = drops("streak", json!(0.7));
+    assert!(errors(&ok).is_empty(), "{:#?}", errors(&ok));
+    let s = schema().to_string();
+    for word in ["mist", "trail_width", "streak", "residue"] {
+        assert!(s.contains(word), "{word} in the schema");
     }
 }

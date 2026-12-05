@@ -30,7 +30,8 @@
 //! - bokeh layer words: 1 disc count, 2 body offset (4 words per disc: radius, linear rgb), 3 DYN
 //!   slot (x, y, level per disc), 4 softness; glass layer words: 1..5 pane x0, y0, x1, y1, 5 DYN
 //!   slot of its pixel map (see `glass.rs`), 6 tint amount, 7 darken, 8 rim brightness, 9..12 tint
-//!   linear rgb, 12 highlight on, 13..16 highlight linear rgb, 16 lens gain
+//!   linear rgb, 12 highlight on, 13..16 highlight linear rgb, 16 lens gain, 17 body offset of its
+//!   mist and streak record (0 when none: mist linear rgb, mist amount, mist density, streak)
 //! - body: stop lists, star lists, silhouette heights and the sprite atlas the layers point into
 
 use crate::fx::{
@@ -730,6 +731,18 @@ impl SceneData {
                     l.push(u32::from(g.highlight.is_some()));
                     push_rgb(&mut l, g.highlight.as_ref().map_or([0.0; 3], &color));
                     push_f(&mut l, g.gain);
+                    // Mist and streak record (0 when the pane has neither).
+                    let streak = g.drops.as_ref().map_or(0.0, |d| d.streak);
+                    if g.mist.is_some() || (streak > 0.0 && g.highlight.is_some()) {
+                        l.push((body_base + body.len()) as u32);
+                        let m = g.mist.as_ref();
+                        push_rgb(&mut body, m.map_or([0.0; 3], |m| color(&m.color)));
+                        push_f(&mut body, m.map_or(0.0, |m| m.amount));
+                        push_f(&mut body, m.map_or(0.0, |m| m.density));
+                        push_f(&mut body, streak);
+                    } else {
+                        l.push(0);
+                    }
                     dyn_len += dynl.words();
                     glasses.push(dynl);
                 }

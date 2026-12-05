@@ -489,7 +489,10 @@
     ],
     "stutter": 0.5,
     "wobble_px": 2.5,
-    "hang_s": 1.2
+    "hang_s": 1.2,
+    "trail_width": 0.85,
+    "streak": 0.45,
+    "residue": 8
    },
    "refill_s": 5,
    "gain": 1.5,
@@ -499,7 +502,12 @@
    "darken": 0.12,
    "rim": 0.55,
    "highlight": 35,
-   "light": "street"
+   "light": "street",
+   "mist": {
+    "color": 25,
+    "amount": 0.25,
+    "density": 1
+   }
   },
   {
    "type": "rect",

@@ -1284,20 +1284,63 @@ pub struct GlassDrops {
     /// Drops per cycle, 0 to 32. Their start times are spread evenly over the cycle with some
     /// jitter, so several run at staggered times.
     pub count: u32,
-    /// `[min, max]` radius of a drop's head in pixels, each at least 2. A drop grows by a third
-    /// as it absorbs the beads in its way.
+    /// `[min, max]` radius of a drop's head in pixels, each at least 2. A drop grows (up to half
+    /// again) as it absorbs the beads in its way and shrinks as it sheds water onto its trail.
     pub radius_px: [f64; 2],
-    /// `[min, max]` average speed in pixels per second, including the stops, each above 0.
+    /// `[min, max]` average speed in pixels per second, including the stops, each above 0. Bigger
+    /// drops draw from the faster end; within a run a drop accelerates toward a terminal speed
+    /// proportional to its radius.
     pub speed_px_s: [f64; 2],
     /// Share of the time a drop rests between its runs, 0 to 0.9. Defaults to 0.45.
     #[serde(default = "default_stutter")]
     pub stutter: f64,
-    /// Peak sideways wander of the path in pixels, 0 to 8. Defaults to 2.
+    /// Sideways jog of the path, 0 to 8: the run drifts sideways by up to `0.025 * wobble_px` px per
+    /// px of descent, the drift flipping direction at most stalls. Defaults to 2.
     #[serde(default = "default_wobble")]
     pub wobble_px: f64,
     /// Seconds a drop hangs and grows at its starting point before it detaches. Defaults to 1.2.
     #[serde(default = "default_hang")]
     pub hang_s: f64,
+    /// Width of the clear strip a drop cuts through the pane's `mist`, as a share of the head's
+    /// width, 0.2 to 1.5. The strip narrows as it ages and re-mists. Defaults to 0.8.
+    #[serde(default = "default_trail_width")]
+    pub trail_width: f64,
+    /// Strength of the 1 px wet sheen along a fresh trail, on its side toward the light, in the
+    /// `highlight` colour, 0 (none) to 1. It fades with the trail's age. Defaults to 0.
+    #[serde(default)]
+    pub streak: f64,
+    /// Residual micro-droplets a drop leaves along its trail, per 100 px of run, 0 to 30. They are
+    /// 0.5 to 1.5 px lenses with a highlight pixel and stay until the drop's next cycle. Defaults
+    /// to 0.
+    #[serde(default)]
+    pub residue: f64,
+}
+
+fn default_trail_width() -> f64 {
+    0.8
+}
+
+/// The film of fine mist on a `glass` pane: what a drop's trail cuts through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlassMist {
+    /// Colour the misted pane is lifted toward.
+    pub color: Color,
+    /// Mix toward `color` of a misted pixel, in linear light, 0 to 1. Defaults to 0.3.
+    #[serde(default = "default_mist_amount")]
+    pub amount: f64,
+    /// Share of the pane's pixels that are misted where no drop has passed, 0 to 1, as a world-stable
+    /// Bayer-8 pattern. Defaults to 1 (all of them).
+    #[serde(default = "default_mist_density")]
+    pub density: f64,
+}
+
+fn default_mist_amount() -> f64 {
+    0.3
+}
+
+fn default_mist_density() -> f64 {
+    1.0
 }
 
 fn default_stutter() -> f64 {
@@ -1316,9 +1359,10 @@ fn default_hang() -> f64 {
 /// it. Each water bead and each drop is a tiny lens: its pixels show what is behind the glass
 /// sampled at the mirrored point `centre + (centre - pixel) * refract`, an inverted and shrunk view,
 /// with a dark rim on the side away from the light and one highlight pixel on the side facing it.
-/// Drops detach periodically, run down the pane in stuttering, slightly zig-zag paths, absorb the
-/// beads they cross (those vanish and regrow later) and leave a thin clear trail that refills with
-/// fine beads. Everything is a closed form of time with a period of `cycle_s`: no GPU state, exact
+/// Drops hang, detach periodically and run down the pane: they accelerate, stall at dry spots, jog
+/// sideways, stretch into teardrops at speed, absorb the beads they touch (growing and jumping ahead;
+/// those beads vanish and regrow later) and leave a trail that refills with fine beads, cuts a clear
+/// strip through the optional `mist`, and can carry a wet streak and residual droplets. Everything is a closed form of time with a period of `cycle_s`: no GPU state, exact
 /// frames for any `n`, and a perfect loop. Whatever is not a bead is the clear pane: the scene
 /// behind it, darkened and tinted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1378,6 +1422,10 @@ pub struct Glass {
     /// Without it the light is straight above.
     #[serde(default)]
     pub light: Option<String>,
+    /// A film of mist on the pane, lifted toward a colour; drops cut clear trails through it that
+    /// re-mist over `refill_s`. No mist when absent.
+    #[serde(default)]
+    pub mist: Option<GlassMist>,
 }
 
 fn default_gain() -> f64 {

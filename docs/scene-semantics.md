@@ -401,24 +401,62 @@ inside the cell), a radius `min + (max - min) * u^2` (skewed small), a birth tim
 smoothstep. A renewing bead starts a life at its birth time each cycle and shrinks away over the last
 1.5 s before the next (`fade`); the others are permanent.
 
-**Sliding drops.** Drop `i` of `count` starts its hang at `(i + 0.7 u) / count * cycle`: it sits at
-its start point and grows for `hang_s`, then runs down a path `x(y) = x0 + A sin(2 pi (y - y0) / lambda
-+ phi)` (`A` up to `wobble_px`, `lambda` 30 to 60 px) to just below the pane at an average speed drawn
-from `speed_px_s`. Its progress is a monotone stop-and-go curve: 3 to 7 segments of random length, a
-share `stutter` of each at rest, the rest a smoothstep move over a random share of the distance. Its
-head is an ellipse `r` wide and 1.3 `r` tall, `r` growing by a third along the run. The drop
-disappears below the pane; validation rejects a slowest speed that cannot leave within the cycle
-(`scene.glass.drops_slow`).
+**Sliding drops.** Drop `i` of `count` starts its hang at `(i + 0.7 u) / count * cycle`. It is pinned
+at its start point, round, and grows to its radius `r0` (from `radius_px`) over `hang_s`, swallowing the
+beads it reaches. Its run is then simulated once, when the scene is built, with a fixed step of 1/240 s
+and stored as samples, so its state at any `t` is a lookup (closed form in `t`, periodic over `cycle`,
+independent of the order frames are drawn in):
 
-**Absorbing and refilling.** When a drop's head passes a bead's centre while the bead is within
-`0.7` head radii (plus half the bead's radius) of the path, the bead vanishes at that instant and
-regrows after `refill_s * (0.3 + 0.7 u)` seconds over `grow_s`: the drop leaves a thin clear trail
-that refills with fine beads. The passing times are computed once per bead by inverting the progress
-curve (bisection), so a bead's state at any `t` is closed form: the latest birth or regrowth start at
-or before `t`, taken modulo `cycle`.
+- Speed: it accelerates (time constant 0.3 s) toward a terminal speed proportional to its current
+  radius, so bigger drops run faster; the drop's average speed, stalls included, is drawn from
+  `speed_px_s` toward its larger end for larger drops, and the run is time-scaled so it crosses the
+  pane in exactly `distance / average`.
+- Stalls: with `stutter > 0` it brakes (0.05 s) at dry spots 18 to 68 px apart and rests there for
+  `stutter / (1 - stutter)` times the time a gap takes at speed, times 0.4 to 1.6; then it starts again
+  from rest.
+- Path: mostly straight down with a small sideways jog (`dx = slope * dy`, slope up to
+  `0.025 * wobble_px`) whose direction flips at most stalls (80 %).
+- Merging: when its head touches a live bead (centre within the head's radius plus half the bead's),
+  the bead is absorbed: the head's area grows by the bead's area (up to `1.5 r0` in radius), the
+  speed jumps by `2.5 * terminal * bead area / head area` and decays back, and the head is pulled
+  toward the bead by its share of the combined mass. A running head sheds `0.35 * radius` px² of area
+  per pixel of travel onto the trail (down to `0.8 r0`).
+- Shape: the head is stretched along its motion by `s = 1 + 0.6 * smoothstep(v / v_ref)`
+  (`v_ref` three quarters of its starting terminal speed): `rx = r / sqrt(s)`, `ry = r * sqrt(s)`, so
+  `ry / rx` goes from 1 at rest to 1.6 at speed with the area kept. Above its centre it is a teardrop:
+  it reaches `ry * (1 + 0.7 n)` up and narrows to `1 - 0.6 n` of its width toward that tip
+  (`n = smoothstep(v / v_ref)`, `neck` in `glass_shapes`), the narrow neck that joins the trail. The
+  lens, rim and highlight shading of beads applies to the head.
 
-Limits: at most 8192 bead cells, 32 drops. `zf_render::glass_shapes(scene, id, t)` returns the beads
-and drops of frame time `t` for tools and tests.
+The drop disappears below the pane; validation rejects a slowest speed that cannot leave within the
+cycle (`scene.glass.drops_slow`).
+
+**Absorbing and refilling.** A bead a drop absorbs vanishes at that instant and regrows after
+`refill_s * (0.3 + 0.7 u)` seconds over `grow_s`, so the drop leaves a trail free of beads that
+refills with fine beads. Drops are simulated in start order, each seeing the beads earlier drops
+absorbed. A bead's state at any `t` is closed form: the latest birth or regrowth start at or before `t`,
+taken modulo `cycle`.
+
+**Mist and trails.** With `mist`, the bare pane (not a lens) is lifted toward `mist.color` by
+`mist.amount` in linear light wherever `density * (1 - clear)` exceeds the pixel's Bayer-8 threshold
+(world stable). `clear` is 0 except on a trail: the rows a drop's centre crossed carry a strip centred on
+its path, `trail_width` times the head's half width when the head passed, that is fully clear when fresh
+and re-mists over `refill_s` (`clear = 1 - smoothstep(age / refill_s)`, the strip narrowing to half its
+width), so a trail is a crisp clear cut through the haze that fades back, tapering toward its old end.
+With `streak > 0` and a `highlight`, one pixel per trail row, `0.6` fresh half widths from the path
+toward the light, is the wet sheen: mixed toward the highlight colour by `streak` where
+`(1 - min(1, 2 age / refill_s))^2` exceeds the Bayer-8 threshold, so it dries into a dotted line over
+the first half of the re-misting. With `residue > 0` a drop leaves residual micro-droplets behind its
+head, on average `residue` per 100 px of run at irregular gaps (0.3 to 1.7 times the mean), plus one
+where it leaves each stall: 0.5 to 1.5 px lenses centred on a pixel, with a highlight pixel toward the
+light (or their centre pixel), drawn from their own seed so they never change the motion. They stay
+until the drop hangs again, shrinking away over the last 1.5 s of its cycle. Without `mist`, `streak` and
+`residue` a pane renders as before they existed.
+
+Limits: at most 8192 bead cells, 32 drops. `zf_render::glass_shapes(scene, id, t)` returns the beads,
+residual droplets (`residue`) and drops (`drop`, with `neck`) of frame time `t` for tools and tests.
+Validation: `scene.glass.mist` (mist `amount` or `density` outside 0..1) and `scene.glass.trail`
+(`trail_width` outside 0.2..1.5, `streak` outside 0..1, `residue` outside 0..30).
 
 ## Rain behind glass
 

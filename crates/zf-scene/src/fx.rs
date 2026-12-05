@@ -21,10 +21,11 @@ pub const MAX_GLASS_CELLS: u32 = 8192;
 pub const MAX_GLASS_DROPS: u32 = 32;
 /// Seconds over which a bead shrinks away at the end of its life, before it is reborn.
 pub const GLASS_FADE_S: f64 = 1.5;
-/// Height of a drop over its width.
-pub const GLASS_DROP_ASPECT: f64 = 1.3;
-/// Growth of a drop's radius over its run, as a fraction of its starting radius.
-pub const GLASS_DROP_GROWTH: f64 = 1.0 / 3.0;
+/// Most a sliding drop's head stretches along its motion (height over width) at full speed; it is
+/// round while it hangs or rests.
+pub const GLASS_DROP_ASPECT: f64 = 1.6;
+/// Most a drop's radius grows over its starting radius by absorbing beads, as a fraction of it.
+pub const GLASS_DROP_GROWTH: f64 = 0.5;
 
 /// Seconds after which a glass layer's beads and drops repeat: `cycle_s` (default `duration_s`),
 /// snapped to a whole number of cycles per `duration_s` when the clip loops.

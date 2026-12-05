@@ -401,6 +401,9 @@ impl Validator<'_> {
                     if let Some(c) = &l.highlight {
                         self.color(&format!("{p}/highlight"), c);
                     }
+                    if let Some(m) = &l.mist {
+                        self.color(&format!("{p}/mist/color"), &m.color);
+                    }
                 }
             }
         }
@@ -1400,7 +1403,33 @@ impl Validator<'_> {
                 );
             }
         }
+        if let Some(m) = &l.mist {
+            for (name, v) in [("amount", m.amount), ("density", m.density)] {
+                if !(0.0..=1.0).contains(&v) {
+                    self.err(
+                        "scene.glass.mist",
+                        format!("{p}/mist/{name}"),
+                        format!("mist {name} {v} is outside 0..1"),
+                        format!("Set `{name}` between 0 and 1."),
+                    );
+                }
+            }
+        }
         let Some(d) = &l.drops else { return };
+        for (name, v, lo, hi) in [
+            ("trail_width", d.trail_width, 0.2, 1.5),
+            ("streak", d.streak, 0.0, 1.0),
+            ("residue", d.residue, 0.0, 30.0),
+        ] {
+            if !(lo..=hi).contains(&v) {
+                self.err(
+                    "scene.glass.trail",
+                    format!("{p}/drops/{name}"),
+                    format!("{name} {v} is outside {lo}..{hi}"),
+                    format!("Set `{name}` between {lo} and {hi}."),
+                );
+            }
+        }
         if d.count > MAX_GLASS_DROPS {
             self.err(
                 "scene.glass.drops_count",

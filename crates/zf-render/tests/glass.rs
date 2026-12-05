@@ -428,6 +428,296 @@ fn glass_is_deterministic_and_independent_of_call_order() {
     );
 }
 
+// ---------------------------------------------------------------- mist, trails and sliding
+
+/// One drop on a misted pane over a dark back (grey 8), no beads: the mist lifts the pane toward
+/// grey 96; `drops_extra` and `extra` add drop and layer fields.
+fn misted(drops_extra: &str, extra: &str) -> String {
+    let back =
+        r#"{ "type": "rect", "id": "back", "x0": 0, "y0": 0, "x1": 270, "y1": 480, "color": 1 }"#;
+    let beads = r#"{ "density": 0, "radius_px": [2, 2.5], "grow_s": 1 }"#;
+    let drops = format!(
+        r#"{{ "count": 1, "radius_px": [5, 5], "speed_px_s": [100, 100], "stutter": 0.4, "wobble_px": 0, "hang_s": 0.5 {drops_extra} }}"#
+    );
+    let g = glass_layer(
+        beads,
+        &drops,
+        &format!(r#", "mist": {{ "color": 12, "amount": 0.3 }} {extra}"#),
+    )
+    .replace(r#""gain": 1"#, r#""gain": 1, "refill_s": 3, "cycle_s": 20"#);
+    scene_json(20.0, false, &format!("{back}, {g}"))
+}
+
+/// The drop sampled every 1/60 s over the cycle: (t, shape).
+fn track(scene: &Scene) -> Vec<(f64, GlassShape)> {
+    (0..1200)
+        .filter_map(|n| {
+            let t = f64::from(n) / 60.0;
+            drop_of(scene, t).map(|d| (t, d))
+        })
+        .collect()
+}
+
+/// Where the drop's centre first crossed row `y`: its x and the time.
+fn crossed(tr: &[(f64, GlassShape)], y: f64) -> Option<(f64, f64)> {
+    tr.iter().find(|(_, d)| d.y >= y).map(|(t, d)| (d.x, *t))
+}
+
+/// Mean brightness (sum of rgb) of the trail centre and of the pane 10 to 14 px beside it, over
+/// rows `y0..y1` of frame `f`.
+fn trail_contrast(f: &[u8], tr: &[(f64, GlassShape)], y0: i64, y1: i64) -> (f64, f64) {
+    let (mut c, mut s, mut nc, mut ns) = (0.0, 0.0, 0.0, 0.0);
+    for y in y0..y1 {
+        let (x, _) = crossed(tr, y as f64 + 0.5).expect("the drop crossed the row");
+        let xc = x.floor() as i64;
+        for dx in -1..=1 {
+            c += f64::from(sum(px(f, (xc + dx) as usize, y as usize)));
+            nc += 1.0;
+        }
+        for dx in (10..=14).chain(-14..=-10) {
+            s += f64::from(sum(px(f, (xc + dx) as usize, y as usize)));
+            ns += 1.0;
+        }
+    }
+    (c / nc, s / ns)
+}
+
+/// The first frame time at which the drop's centre is at or below `y`.
+fn when_at(tr: &[(f64, GlassShape)], y: f64) -> f64 {
+    crossed(tr, y).expect("the drop gets there").1
+}
+
+#[test]
+fn a_drop_cuts_a_clear_trail_through_the_mist_that_re_mists() {
+    let json = misted("", "");
+    let scene = parse(&json);
+    let tr = track(&scene);
+    let t1 = when_at(&tr, 320.0);
+    let (y0, y1) = (240, 300);
+    let Some(mut r) = renderer(&json) else {
+        return;
+    };
+    let fresh = frame(&mut r, (t1 * 60.0).round() as u32);
+    let (strip, pane) = trail_contrast(&fresh, &tr, y0, y1);
+    assert!(
+        pane - strip > 60.0,
+        "a fresh trail reads over the dark back: strip {strip}, misted pane {pane}"
+    );
+    // Half way through `refill_s` the strip is misting again; after it the contrast is gone.
+    // The pane repeats every 20 s cycle, as long as the clip.
+    let half = frame(&mut r, ((t1 + 1.5) * 60.0).round() as u32 % 1200);
+    let (hs, hp) = trail_contrast(&half, &tr, y0, y1);
+    let late = frame(&mut r, ((t1 + 3.6) * 60.0).round() as u32 % 1200);
+    let (ls, lp) = trail_contrast(&late, &tr, y0, y1);
+    assert!(
+        hp - hs < pane - strip - 10.0 && hp - hs > 5.0,
+        "re-misting: fresh {} -> half {}",
+        pane - strip,
+        hp - hs
+    );
+    assert!((lp - ls).abs() < 5.0, "re-misted: strip {ls}, pane {lp}");
+}
+
+#[test]
+fn a_fresh_trail_has_a_wet_streak_and_leaves_residual_droplets() {
+    let json = misted(r#", "streak": 1, "residue": 15"#, r#", "highlight": 33"#);
+    let scene = parse(&json);
+    let tr = track(&scene);
+    let t1 = when_at(&tr, 320.0);
+    let n = (t1 * 60.0).round() as u32;
+    let t = f64::from(n) / 60.0;
+    let Some(mut r) = renderer(&json) else {
+        return;
+    };
+    let f = frame(&mut r, n);
+    const CYAN: [u8; 3] = [0x30, 0xe0, 0xe0];
+    // The rows the drop's centre crossed in the last 0.6 s, above its head.
+    let head = drop_of(&scene, t).unwrap();
+    let rows: Vec<i64> = (40..(head.y - 15.0) as i64)
+        .filter(|y| crossed(&tr, *y as f64 + 0.5).is_some_and(|(_, tc)| tc >= t - 0.6))
+        .collect();
+    assert!(rows.len() >= 10, "{} fresh rows", rows.len());
+    let lit = rows
+        .iter()
+        .filter(|y| {
+            let (x, _) = crossed(&tr, **y as f64 + 0.5).unwrap();
+            (-2..=2).any(|dx| px(&f, (x.floor() as i64 + dx) as usize, **y as usize) == CYAN)
+        })
+        .count();
+    assert!(
+        lit * 2 > rows.len(),
+        "{lit} of {} fresh rows carry the streak",
+        rows.len()
+    );
+    let residues: Vec<GlassShape> = glass_shapes(&scene, "pane", t)
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.residue)
+        .collect();
+    assert!(residues.len() >= 3, "{} residual droplets", residues.len());
+    for s in &residues {
+        assert!((0.5..=1.5).contains(&s.rx) && !s.drop, "{s:?}");
+        let (x, _) = crossed(&tr, s.y).expect("left on the trail");
+        assert!((s.x - x).abs() < 5.0, "{s:?} beside the path at {x}");
+    }
+    // A droplet shows its highlight pixel, and they all stay after the trail re-mists.
+    let shown = residues
+        .iter()
+        .filter(|s| {
+            let (x, y) = (s.x.floor() as i64, s.y.floor() as i64);
+            (-1..=1)
+                .any(|dy| (-1..=1).any(|dx| px(&f, (x + dx) as usize, (y + dy) as usize) == CYAN))
+        })
+        .count();
+    assert!(
+        shown * 2 >= residues.len(),
+        "{shown} of {} shown",
+        residues.len()
+    );
+    let later = glass_shapes(&scene, "pane", t + 5.0)
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.residue)
+        .count();
+    assert!(later >= residues.len(), "{later} droplets later");
+    let none = parse(&misted(r#", "streak": 1"#, r#", "highlight": 33"#));
+    assert!(
+        glass_shapes(&none, "pane", t)
+            .unwrap()
+            .iter()
+            .all(|s| !s.residue),
+        "no residue unless asked"
+    );
+}
+
+/// Speed (px/s, downward) at sample `k` of a track sampled every 1/60 s.
+fn speed(tr: &[(f64, GlassShape)], k: usize) -> f64 {
+    (tr[k + 1].1.y - tr[k].1.y) * 60.0
+}
+
+#[test]
+fn a_running_drop_stretches_into_a_teardrop_and_is_round_while_hanging() {
+    let scene = parse(&one_drop(""));
+    let tr = track(&scene);
+    let hang: Vec<_> = tr.iter().take_while(|(_, d)| d.y == tr[0].1.y).collect();
+    assert!(hang.len() >= 20, "hangs for {} frames", hang.len());
+    for (t, d) in &hang {
+        assert!(
+            (d.ry / d.rx - 1.0).abs() < 0.02 && d.neck < 0.02,
+            "round at {t}: {d:?}"
+        );
+    }
+    let k = (hang.len()..tr.len() - 1)
+        .max_by(|a, b| speed(&tr, *a).total_cmp(&speed(&tr, *b)))
+        .unwrap();
+    let d = tr[k].1;
+    assert!(
+        d.ry / d.rx > 1.2 && d.neck > 0.5,
+        "stretched at full speed: {d:?}"
+    );
+    // Roughly the same area as it stretches.
+    let r = (d.rx * d.ry).sqrt();
+    assert!((4.0..=7.6).contains(&r), "radius {r}");
+}
+
+#[test]
+fn a_drop_grows_and_bursts_ahead_when_it_absorbs_a_bead() {
+    let scene = parse(&one_drop(""));
+    let dt = 1.0 / 240.0;
+    let tr: Vec<(f64, GlassShape)> = (0..20 * 240)
+        .filter_map(|n| {
+            let t = f64::from(n) * dt;
+            drop_of(&scene, t).map(|d| (t, d))
+        })
+        .collect();
+    let r = |k: usize| (tr[k].1.rx * tr[k].1.ry).sqrt();
+    let v = |k: usize| (tr[k + 1].1.y - tr[k].1.y) / dt;
+    let start = tr.iter().position(|(_, d)| d.y > tr[0].1.y).unwrap() + 2;
+    let (mut events, mut faster) = (0, 0);
+    for k in start..tr.len() - 4 {
+        if r(k + 1) > r(k) + 0.02 && v(k - 2) > 1.0 {
+            events += 1;
+            faster += usize::from(v(k + 2) > v(k - 2));
+        }
+    }
+    assert!(events >= 3, "{events} absorptions");
+    assert!(
+        faster * 10 >= events * 7,
+        "{faster} of {events} speed up after"
+    );
+    assert!(
+        (start..tr.len()).map(r).fold(0.0, f64::max) > 5.2,
+        "the head grows beyond its start radius of 5"
+    );
+}
+
+#[test]
+fn a_drop_accelerates_stalls_and_jogs_the_other_way_after_a_stall() {
+    let json = misted("", "").replace(r#""wobble_px": 0"#, r#""wobble_px": 4"#);
+    let scene = parse(&json);
+    let tr = track(&scene);
+    let start = tr.iter().position(|(_, d)| d.y > tr[0].1.y).unwrap();
+    let vs: Vec<f64> = (start..tr.len() - 1).map(|k| speed(&tr, k)).collect();
+    // Rests: runs of at least 6 frames without motion.
+    let mut stalls = Vec::new();
+    let mut k = 0;
+    while k < vs.len() {
+        let e = (k..vs.len()).find(|&j| vs[j] >= 0.5).unwrap_or(vs.len());
+        if e - k >= 6 {
+            stalls.push((start + k, start + e));
+        }
+        k = e + 1;
+    }
+    assert!(stalls.len() >= 2, "{} stalls", stalls.len());
+    let moving: Vec<f64> = vs.iter().copied().filter(|v| *v > 0.5).collect();
+    let (lo, hi) = (
+        moving.iter().copied().fold(f64::INFINITY, f64::min),
+        moving.iter().copied().fold(0.0, f64::max),
+    );
+    assert!(hi > 3.0 * lo, "speed is not constant: {lo}..{hi}");
+    let accelerates = stalls
+        .iter()
+        .filter(|(_, e)| {
+            *e + 5 < tr.len() && (*e..*e + 4).all(|j| speed(&tr, j + 1) > speed(&tr, j))
+        })
+        .count();
+    assert!(accelerates >= 1, "speeds up after a stall");
+    // Net sideways motion of each run between stalls: the jog flips at a stall.
+    let mut bounds = vec![start];
+    for (s, e) in &stalls {
+        bounds.extend([*s, *e]);
+    }
+    bounds.push(tr.len() - 1);
+    let dxs: Vec<f64> = bounds
+        .chunks(2)
+        .map(|c| tr[c[1]].1.x - tr[c[0]].1.x)
+        .filter(|dx| dx.abs() > 0.3)
+        .collect();
+    assert!(
+        dxs.windows(2).any(|w| w[0] * w[1] < 0.0),
+        "jogs change direction: {dxs:?}"
+    );
+    let steady = tr[start..]
+        .windows(2)
+        .all(|w| (w[1].1.x - w[0].1.x).abs() <= 0.5 * (w[1].1.y - w[0].1.y) + 1e-9);
+    assert!(steady, "mostly straight down: small sideways jogs only");
+}
+
+#[test]
+fn mist_streaks_and_residue_are_deterministic_and_order_independent() {
+    let json = misted(r#", "streak": 0.8, "residue": 10"#, r#", "highlight": 33"#);
+    let (Some(mut a), Some(mut b)) = (renderer(&json), renderer(&json)) else {
+        return;
+    };
+    let order = [40u32, 250, 40, 700, 1100];
+    let fa: Vec<_> = order.iter().map(|n| frame(&mut a, *n)).collect();
+    let fb: Vec<_> = order.iter().rev().map(|n| frame(&mut b, *n)).collect();
+    assert!(fa[0] == fa[2], "same frame twice");
+    for (i, j) in [(0, 4), (1, 3), (3, 1), (4, 0)] {
+        assert!(fa[i] == fb[j], "frame {} in reverse order", order[i]);
+    }
+}
+
 // ---------------------------------------------------------------- the north-star scene
 
 fn rain_window() -> PathBuf {

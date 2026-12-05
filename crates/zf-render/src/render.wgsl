@@ -822,13 +822,17 @@ fn compose_range(end: u32, px: i32, py: i32) -> vec4<f32> {
 
 // Glass layer (record b, layer number i): over what lies behind it (c0), the clear pane darkens and
 // tints it; a pixel of a bead or drop (the CPU map, see glass.rs) shows the same scene at the lens'
-// mirrored sample point, with a dark rim or a highlight pixel on top.
+// mirrored sample point, with a dark rim or a highlight pixel on top. With a mist and streak record
+// (word 17), the bare pane is lifted toward the mist colour where a world-stable Bayer-8 pattern
+// says so (density times how misted the pixel still is: 1 minus the trail's clearness, map bits
+// 24..31), and a streak pixel (kind 4) turns toward the highlight colour with its strength dithered.
 fn glass_apply(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
     if (!(f32(px) >= fw(b + 1u) && f32(px) < fw(b + 3u) && f32(py) >= fw(b + 2u) && f32(py) < fw(b + 4u))) { return c0; }
     let v = DYN[D[b + 5u] + u32(py) * D[0] + u32(px)];
-    let kind = v >> 20u;
+    let kind = (v >> 20u) & 15u;
+    let lens = kind >= 1u && kind <= 3u;
     var src = c0;
-    if (kind != 0u) {
+    if (lens) {
         let sx = min(i32(v & 1023u), i32(D[0]) - 1);
         let sy = min(i32((v >> 10u) & 1023u), i32(D[1]) - 1);
         src = compose_range(i, sx, sy);
@@ -836,11 +840,23 @@ fn glass_apply(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
     var col = src.rgb * (1.0 - fw(b + 7u));
     col = mix(col, rgb3(b + 9u), fw(b + 6u));
     var dith = src.w;
-    if (kind != 0u) { col = col * fw(b + 16u); }
+    if (lens) { col = col * fw(b + 16u); }
     if (kind == 2u) { col = col * fw(b + 8u); }
     if (kind == 3u && D[b + 12u] == 1u) {
         col = rgb3(b + 13u);
         dith = 0.0;
+    }
+    let ex = D[b + 17u];
+    if (ex != 0u && !lens) {
+        let aux = f32(v >> 24u) / 255.0;
+        let thr = bayer8(u32(px), u32(py));
+        if (kind == 0u && fw(ex + 4u) * (1.0 - aux) > thr) {
+            col = mix(col, rgb3(ex), fw(ex + 3u));
+        }
+        if (kind == 4u && aux > thr) {
+            col = mix(col, rgb3(b + 13u), fw(ex + 5u));
+            dith = 0.0;
+        }
     }
     return vec4<f32>(col, dith);
 }
