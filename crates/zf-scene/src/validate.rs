@@ -1,7 +1,10 @@
 //! Semantic validation: every rule JSON Schema cannot express. Collects all errors.
 
 use crate::model::*;
-use crate::{CLOTH_MAX_SIDE, FIRE_GRID, MAX_PARTICLES, SceneSummary, loop_snaps, sim_substeps};
+use crate::{
+    CLOTH_MAX_SIDE, FIRE_GRID, GLASS_DROP_ASPECT, GLASS_FADE_S, MAX_BOKEH, MAX_GLASS_CELLS,
+    MAX_GLASS_DROPS, MAX_PARTICLES, SceneSummary, glass_cycle, loop_snaps, sim_substeps,
+};
 use std::collections::HashSet;
 use zf_core::{Issue, Outcome, Reported};
 
@@ -383,6 +386,22 @@ impl Validator<'_> {
                         self.color(&format!("{p}/colors/{j}"), c);
                     }
                 }
+                Layer::Bokeh(l) => {
+                    for (j, c) in l.warm.iter().enumerate() {
+                        self.color(&format!("{p}/warm/{j}"), c);
+                    }
+                    for (j, c) in l.cool.iter().enumerate() {
+                        self.color(&format!("{p}/cool/{j}"), c);
+                    }
+                }
+                Layer::Glass(l) => {
+                    if let Some(c) = &l.tint {
+                        self.color(&format!("{p}/tint"), c);
+                    }
+                    if let Some(c) = &l.highlight {
+                        self.color(&format!("{p}/highlight"), c);
+                    }
+                }
             }
         }
         if let Some(a) = &s.atmosphere {
@@ -452,6 +471,20 @@ impl Validator<'_> {
                         format!("sprite `{}` does not exist", si.sprite),
                         format!("Set `sprite` to the id of an entry in /sprites ({known})."),
                     );
+                }
+                Layer::Glass(g) => {
+                    if let Some(id) = &g.light
+                        && !s.lights.iter().any(|l| {
+                            l.id() == id && matches!(l, Light::Point(_) | Light::Directional(_))
+                        })
+                    {
+                        self.err(
+                            "scene.glass.light",
+                            format!("/layers/{i}/light"),
+                            format!("`{id}` is not a `point` or `directional` light"),
+                            "Set `light` to the id of a `point` or `directional` light in /lights, or remove it.",
+                        );
+                    }
                 }
                 Layer::Water(w) => {
                     for (j, col) in w.reflection.columns.iter().enumerate() {
@@ -564,6 +597,10 @@ impl Validator<'_> {
                 }
                 Layer::Fire(l) => l.x0 < 0.0 || l.y0 < 0.0 || l.x1 > w || l.y1 > h,
                 Layer::Cloth(l) => l.x < 0.0 || l.x > w || l.y < 0.0 || l.y > h,
+                Layer::Bokeh(l) => {
+                    l.x_range[0] < 0.0 || l.x_range[1] > w || l.y_range[0] < 0.0 || l.y_range[1] > h
+                }
+                Layer::Glass(l) => l.x0 < 0.0 || l.y0 < 0.0 || l.x1 > w || l.y1 > h,
                 // Particles are born off-canvas on purpose (rain), and die off it.
                 Layer::Particles(_) => false,
             };
@@ -852,6 +889,8 @@ impl Validator<'_> {
                 Layer::Particles(l) => self.particles(&p, l),
                 Layer::Fire(l) => self.fire(&p, l),
                 Layer::Cloth(l) => self.cloth(&p, l),
+                Layer::Bokeh(l) => self.bokeh(&p, l),
+                Layer::Glass(l) => self.glass(&p, l),
                 _ => {}
             }
         }
@@ -1154,6 +1193,279 @@ impl Validator<'_> {
         }
         if let Some(w) = &l.wind {
             self.wind("scene.cloth.wind", &format!("{p}/wind"), w);
+        }
+    }
+
+    /// A `[min, max]` range: finite, ordered and at least `lo`, at most `hi`.
+    fn range_ok(r: [f64; 2], lo: f64, hi: f64) -> bool {
+        r.iter().all(|v| v.is_finite() && (lo..=hi).contains(v)) && r[0] <= r[1]
+    }
+
+    fn bokeh(&mut self, p: &str, l: &Bokeh) {
+        if !(1..=MAX_BOKEH).contains(&l.count) {
+            self.err(
+                "scene.bokeh.count",
+                format!("{p}/count"),
+                format!("{} discs is outside 1..{MAX_BOKEH}", l.count),
+                format!("Set `count` between 1 and {MAX_BOKEH}."),
+            );
+        }
+        for (name, r) in [("x_range", l.x_range), ("y_range", l.y_range)] {
+            if !Self::range_ok(r, f64::MIN, f64::MAX) {
+                self.err(
+                    "scene.bokeh.region",
+                    format!("{p}/{name}"),
+                    format!("{name} {r:?} is not `[min, max]` with min <= max"),
+                    "Give finite `[min, max]` ranges of internal pixels for the disc centres.",
+                );
+            }
+        }
+        if !Self::range_ok(l.radius_px, 1.0, 256.0) {
+            self.err(
+                "scene.bokeh.radius",
+                format!("{p}/radius_px"),
+                format!("radius {:?} is not `[min, max]` within 1..256", l.radius_px),
+                "Set `radius_px` to `[min, max]` pixels with 1 <= min <= max, e.g. `[4, 12]`.",
+            );
+        }
+        if l.warm.len() > 8 || l.cool.len() > 8 || l.warm.len() + l.cool.len() == 0 {
+            self.err(
+                "scene.bokeh.colors",
+                p,
+                format!(
+                    "{} warm and {} cool colours given, expected 0 to 8 of each and at least one",
+                    l.warm.len(),
+                    l.cool.len()
+                ),
+                "List 1 to 8 palette colours in `warm` and/or `cool`.",
+            );
+        }
+        if !(0.0..=1.0).contains(&l.warm_ratio) {
+            self.err(
+                "scene.bokeh.warm_ratio",
+                format!("{p}/warm_ratio"),
+                format!("warm_ratio {} is outside 0..1", l.warm_ratio),
+                "Set `warm_ratio` between 0 (all cool) and 1 (all warm).",
+            );
+        }
+        if !Self::range_ok(l.brightness, 0.0, 2.0) {
+            self.err(
+                "scene.bokeh.brightness",
+                format!("{p}/brightness"),
+                format!(
+                    "brightness {:?} is not `[min, max]` within 0..2",
+                    l.brightness
+                ),
+                "Set `brightness` to `[min, max]` between 0 and 2, e.g. `[0.5, 1]`.",
+            );
+        }
+        if !(l.softness > 0.0 && l.softness <= 1.0) {
+            self.err(
+                "scene.bokeh.softness",
+                format!("{p}/softness"),
+                format!("softness {} is outside (0, 1]", l.softness),
+                "Set `softness` above 0 and at most 1; the default is 0.45.",
+            );
+        }
+        if let Some(t) = &l.twinkle
+            && !((0.0..=1.0).contains(&t.amp) && Self::range_ok(t.hz_range, 0.0, 60.0))
+        {
+            self.err(
+                "scene.bokeh.twinkle",
+                format!("{p}/twinkle"),
+                format!(
+                    "twinkle amp {} or hz_range {:?} is out of range",
+                    t.amp, t.hz_range
+                ),
+                "Set `amp` between 0 and 1 and `hz_range` to `[min, max]` Hz with 0 <= min <= max.",
+            );
+        }
+        if let Some(d) = &l.drift
+            && !((0.0..=32.0).contains(&d.amp_px) && d.period_s > 0.0 && d.period_s.is_finite())
+        {
+            self.err(
+                "scene.bokeh.drift",
+                format!("{p}/drift"),
+                format!(
+                    "drift amp {} px or period {} s is out of range",
+                    d.amp_px, d.period_s
+                ),
+                "Set `amp_px` between 0 and 32 and `period_s` above 0.",
+            );
+        }
+    }
+
+    fn glass(&mut self, p: &str, l: &Glass) {
+        if !(l.x0.is_finite() && l.y0.is_finite() && l.x0 < l.x1 && l.y0 < l.y1) {
+            self.err(
+                "scene.glass.pane",
+                p,
+                format!("pane x {}..{}, y {}..{} is empty", l.x0, l.x1, l.y0, l.y1),
+                "Set `x0 < x1` and `y0 < y1` (y grows downwards).",
+            );
+        }
+        let b = &l.beads;
+        if !(0.0..=1.0).contains(&b.density) {
+            self.err(
+                "scene.glass.density",
+                format!("{p}/beads/density"),
+                format!("density {} is outside 0..1", b.density),
+                "Set `density` between 0 and 1.",
+            );
+        }
+        if !Self::range_ok(b.radius_px, 1.0, 32.0) {
+            self.err(
+                "scene.glass.bead_radius",
+                format!("{p}/beads/radius_px"),
+                format!(
+                    "bead radius {:?} is not `[min, max]` within 1..32",
+                    b.radius_px
+                ),
+                "Set `radius_px` to `[min, max]` pixels with 1 <= min <= max, e.g. `[1.5, 4.5]`.",
+            );
+        } else if l.x0 < l.x1 && l.y0 < l.y1 {
+            let cell = (2.0 * b.radius_px[1]).ceil().max(2.0);
+            let cells = ((l.x1 - l.x0) / cell).ceil() * ((l.y1 - l.y0) / cell).ceil();
+            if cells > f64::from(MAX_GLASS_CELLS) {
+                self.err(
+                    "scene.glass.beads_count",
+                    format!("{p}/beads/radius_px"),
+                    format!(
+                        "the bead grid needs {cells} cells of {cell} px, above {MAX_GLASS_CELLS}"
+                    ),
+                    "Use a larger maximum bead radius or a smaller pane.",
+                );
+            }
+        }
+        if !(b.grow_s > 0.0 && b.grow_s.is_finite()) {
+            self.err(
+                "scene.glass.grow",
+                format!("{p}/beads/grow_s"),
+                format!("grow_s {} is not above 0", b.grow_s),
+                "Set `grow_s` to a positive number of seconds, e.g. 3.",
+            );
+        }
+        let duration = self.scene.canvas.duration_s;
+        let cycle = glass_cycle(l, duration, self.scene.canvas.looped);
+        if !(l.cycle_s.is_none_or(|c| c > 0.0 && c.is_finite())) {
+            self.err(
+                "scene.glass.cycle",
+                format!("{p}/cycle_s"),
+                format!("cycle_s {:?} is not above 0", l.cycle_s),
+                "Set `cycle_s` to a positive number of seconds, or remove it to use `duration_s`.",
+            );
+        } else if cycle <= GLASS_FADE_S {
+            self.err(
+                "scene.glass.cycle",
+                format!("{p}/cycle_s"),
+                format!("the cycle of {cycle} s is not longer than the {GLASS_FADE_S} s bead fade"),
+                "Use a cycle of several seconds.",
+            );
+        }
+        if !(l.refill_s >= 0.0 && l.refill_s.is_finite()) {
+            self.err(
+                "scene.glass.refill",
+                format!("{p}/refill_s"),
+                format!("refill_s {} is negative", l.refill_s),
+                "Set `refill_s` to 0 or more seconds.",
+            );
+        }
+        if !(0.5..=3.0).contains(&l.gain) {
+            self.err(
+                "scene.glass.gain",
+                format!("{p}/gain"),
+                format!("gain {} is outside 0.5..3", l.gain),
+                "Set `gain` between 0.5 and 3; the default is 1.3.",
+            );
+        }
+        if !(1.0..=6.0).contains(&l.refract) {
+            self.err(
+                "scene.glass.refract",
+                format!("{p}/refract"),
+                format!("refract {} is outside 1..6", l.refract),
+                "Set `refract` between 1 and 6; the default is 2.5.",
+            );
+        }
+        for (name, v) in [
+            ("tint_amount", l.tint_amount),
+            ("darken", l.darken),
+            ("rim", l.rim),
+        ] {
+            if !(0.0..=1.0).contains(&v) {
+                self.err(
+                    "scene.glass.mix",
+                    format!("{p}/{name}"),
+                    format!("{name} {v} is outside 0..1"),
+                    format!("Set `{name}` between 0 and 1."),
+                );
+            }
+        }
+        let Some(d) = &l.drops else { return };
+        if d.count > MAX_GLASS_DROPS {
+            self.err(
+                "scene.glass.drops_count",
+                format!("{p}/drops/count"),
+                format!("{} drops is above {MAX_GLASS_DROPS}", d.count),
+                format!("Set `count` between 0 and {MAX_GLASS_DROPS}."),
+            );
+        }
+        if !Self::range_ok(d.radius_px, 2.0, 32.0) {
+            self.err(
+                "scene.glass.drop_radius",
+                format!("{p}/drops/radius_px"),
+                format!(
+                    "drop radius {:?} is not `[min, max]` within 2..32",
+                    d.radius_px
+                ),
+                "Set `radius_px` to `[min, max]` pixels with 2 <= min <= max, e.g. `[4, 6]`.",
+            );
+        }
+        if !(d.speed_px_s.iter().all(|v| v.is_finite() && *v > 0.0)
+            && d.speed_px_s[0] <= d.speed_px_s[1])
+        {
+            self.err(
+                "scene.glass.drop_speed",
+                format!("{p}/drops/speed_px_s"),
+                format!("speed {:?} is not `[min, max]` above 0", d.speed_px_s),
+                "Set `speed_px_s` to `[min, max]` pixels per second with 0 < min <= max, e.g. `[40, 80]`.",
+            );
+        }
+        for (name, v, hi) in [("stutter", d.stutter, 0.9), ("wobble_px", d.wobble_px, 8.0)] {
+            if !(0.0..=hi).contains(&v) {
+                self.err(
+                    "scene.glass.drop_motion",
+                    format!("{p}/drops/{name}"),
+                    format!("{name} {v} is outside 0..{hi}"),
+                    format!("Set `{name}` between 0 and {hi}."),
+                );
+            }
+        }
+        if !(d.hang_s >= 0.0 && d.hang_s.is_finite()) {
+            self.err(
+                "scene.glass.drop_motion",
+                format!("{p}/drops/hang_s"),
+                format!("hang_s {} is negative", d.hang_s),
+                "Set `hang_s` to 0 or more seconds.",
+            );
+        }
+        // The slowest drop must leave the pane before its cycle ends, or it would vanish mid-pane.
+        if Self::range_ok(d.radius_px, 2.0, 32.0)
+            && d.speed_px_s[0] > 0.0
+            && d.hang_s >= 0.0
+            && l.y0 < l.y1
+        {
+            let run = (l.y1 - l.y0 + 2.0 * GLASS_DROP_ASPECT * d.radius_px[1]) / d.speed_px_s[0];
+            if run + d.hang_s > cycle {
+                self.err(
+                    "scene.glass.drops_slow",
+                    format!("{p}/drops/speed_px_s"),
+                    format!(
+                        "the slowest drop needs {:.1} s to cross the pane and hang, more than the {cycle} s cycle",
+                        run + d.hang_s
+                    ),
+                    "Raise the minimum speed, shorten the pane or `hang_s`, or lengthen `cycle_s`.",
+                );
+            }
         }
     }
 

@@ -8,7 +8,7 @@
 //!   cloth; see `fx.rs`)
 //! - palette: 4 words per colour: linear r, g, b (f32 bits) and the packed sRGB RGBA8 output word
 //! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
-//!   5 rect, 6 sprite, 7 particles, 8 fire, 9 cloth); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
+//!   5 rect, 6 sprite, 7 particles, 8 fire, 9 cloth, 10 bokeh, 11 glass); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
 //!   the rest are kind specific; a water layer has the simulation block offset (0 when it is not
 //!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour,
 //!   then words 15..19: Fresnel far and near, the offset of its reflection columns block (0 when
@@ -27,17 +27,22 @@
 //! - DYN (per frame): word 0 time, word 1 the crossfade slot (`u32::MAX` when none), word 2 its
 //!   weight, then the slots the layers and lights point at; a particle layer owns one word per
 //!   internal pixel (its rasterised map)
+//! - bokeh layer words: 1 disc count, 2 body offset (4 words per disc: radius, linear rgb), 3 DYN
+//!   slot (x, y, level per disc), 4 softness; glass layer words: 1..5 pane x0, y0, x1, y1, 5 DYN
+//!   slot of its pixel map (see `glass.rs`), 6 tint amount, 7 darken, 8 rim brightness, 9..12 tint
+//!   linear rgb, 12 highlight on, 13..16 highlight linear rgb, 16 lens gain
 //! - body: stop lists, star lists, silhouette heights and the sprite atlas the layers point into
 
 use crate::fx::{
     CLOCK_WORDS, CLOTH_ARRAYS, FIRE_ARRAYS, ParticlesDyn, WARMUP_S, cloth_block, fire_block,
     smoke_grid, smoke_words,
 };
+use crate::glass::{BokehDyn, GlassDyn, GlassShape, LightDir};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use zf_scene::{
-    Anchor, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Scene, Water, sim_substeps,
-    snap_hz, snap_period,
+    Anchor, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Scene, Water, glass_cycle,
+    sim_substeps, snap_hz, snap_period,
 };
 
 const HEADER_WORDS: usize = 10;
@@ -74,6 +79,8 @@ pub(crate) struct SceneData {
     sprites: Vec<SpriteDyn>,
     lights: Vec<LightDyn>,
     particles: Vec<ParticlesDyn>,
+    bokehs: Vec<BokehDyn>,
+    glasses: Vec<GlassDyn>,
     falling: Vec<FallingDyn>,
     splashes: Vec<SplashDyn>,
     /// Whether any light casts shadows, so the occluder pass has to run.
@@ -263,6 +270,8 @@ impl SceneData {
         let mut falling = Vec::new();
         let mut splashes = Vec::new();
         let mut particles = Vec::new();
+        let mut bokehs = Vec::new();
+        let mut glasses = Vec::new();
         let mut sim: Option<SimPlan> = None;
         let mut sim_off = 0usize;
         let frames = (cv.duration_s * f64::from(cv.fps)).round() as u32;
@@ -679,6 +688,51 @@ impl SceneData {
                     }
                     lit = c.lit.unwrap_or(has_lights);
                 }
+                Layer::Bokeh(b) => {
+                    let off = body_base + body.len();
+                    let (dynl, words) = BokehDyn::new(b, &color, dyn_len, looped.then_some(period));
+                    body.extend(words);
+                    l.push(10);
+                    l.push(b.count);
+                    l.push(off as u32);
+                    l.push(dyn_len as u32);
+                    push_f(&mut l, b.softness);
+                    dyn_len += dynl.words();
+                    bokehs.push(dynl);
+                }
+                Layer::Glass(g) => {
+                    let light = match g
+                        .light
+                        .as_deref()
+                        .and_then(|id| scene.lights.iter().find(|l| l.id() == id))
+                    {
+                        Some(Light::Point(p)) => LightDir::Point(p.x, p.y),
+                        Some(Light::Directional(d)) => LightDir::Dir(d.dir[0], d.dir[1]),
+                        _ => LightDir::Up,
+                    };
+                    let dynl = GlassDyn::new(
+                        g,
+                        (cv.internal_w, cv.internal_h),
+                        dyn_len,
+                        glass_cycle(g, period, looped),
+                        g.highlight.is_some(),
+                        light,
+                    );
+                    l.push(11);
+                    for v in [g.x0, g.y0, g.x1, g.y1] {
+                        push_f(&mut l, v);
+                    }
+                    l.push(dyn_len as u32);
+                    push_f(&mut l, if g.tint.is_some() { g.tint_amount } else { 0.0 });
+                    push_f(&mut l, g.darken);
+                    push_f(&mut l, g.rim);
+                    push_rgb(&mut l, g.tint.as_ref().map_or([0.0; 3], &color));
+                    l.push(u32::from(g.highlight.is_some()));
+                    push_rgb(&mut l, g.highlight.as_ref().map_or([0.0; 3], &color));
+                    push_f(&mut l, g.gain);
+                    dyn_len += dynl.words();
+                    glasses.push(dynl);
+                }
             }
             // Common words, after the kind specific ones.
             l.resize(W_DEPTH - 1, 0);
@@ -767,6 +821,8 @@ impl SceneData {
             falling,
             splashes,
             particles,
+            bokehs,
+            glasses,
             looped,
             period_s: period,
             warmup_frames,
@@ -787,6 +843,14 @@ impl SceneData {
                 .any(|l| matches!(l, Light::Point(p) if p.casts_shadows)),
             lights: lights_dyn,
         }
+    }
+
+    /// The beads and drops of glass layer `id` at time `t` seconds (see `glass_shapes`).
+    pub fn glass_shapes(&self, id: &str, t: f64) -> Option<Vec<GlassShape>> {
+        self.glasses
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| g.shapes(t))
     }
 
     /// Fill the per-frame buffer for frame `n` (negative while a loop prewarms): a pure function of
@@ -847,6 +911,12 @@ impl SceneData {
         }
         for p in &self.particles {
             p.fill(t, &mut out[p.off..p.off + p.words()]);
+        }
+        for b in &self.bokehs {
+            b.fill(t, &mut out[b.off..b.off + b.words()]);
+        }
+        for g in &self.glasses {
+            g.fill(t, &mut out[g.off..g.off + g.words()]);
         }
         for s in &self.sprites {
             let shift = if s.period > 0.0 {

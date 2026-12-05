@@ -110,6 +110,10 @@ pub enum Layer {
     Fire(Fire),
     /// Verlet cloth (a flag, a cape) pinned to the canvas and moved by gravity and wind.
     Cloth(Cloth),
+    /// Out-of-focus city lights: soft dithered additive discs.
+    Bokeh(Bokeh),
+    /// A window pane with water on it: beads that refract what is behind, and sliding drops.
+    Glass(Glass),
 }
 
 impl Layer {
@@ -126,6 +130,8 @@ impl Layer {
             Layer::Particles(l) => &l.id,
             Layer::Fire(l) => &l.id,
             Layer::Cloth(l) => &l.id,
+            Layer::Bokeh(l) => &l.id,
+            Layer::Glass(l) => &l.id,
         }
     }
 
@@ -142,6 +148,9 @@ impl Layer {
             Layer::Particles(l) => l.depth,
             Layer::Fire(l) => l.depth,
             Layer::Cloth(l) => l.depth,
+            Layer::Bokeh(l) => l.depth,
+            // A glass pane is transparent: it has no haze of its own.
+            Layer::Glass(_) => 0.0,
         }
     }
 }
@@ -1159,5 +1168,234 @@ fn default_cloth_damping() -> f64 {
 }
 
 fn default_cloth_stiffness() -> f64 {
+    0.45
+}
+
+/// Slow brightness flicker of the discs of a `bokeh` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BokehTwinkle {
+    /// Depth of the flicker as a fraction of a disc's brightness, 0 to 1: the level is
+    /// `brightness * (1 + amp * sin(2 pi hz t + phase))`.
+    pub amp: f64,
+    /// `[min, max]` frequency in Hz, each disc draws its own (0 or more). In a loop each snaps to a
+    /// multiple of `1 / duration_s` (a `scene.loop.snapped` warning).
+    pub hz_range: [f64; 2],
+}
+
+/// Slow circular drift of the discs of a `bokeh` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BokehDrift {
+    /// Radius of each disc's circular drift in pixels, 0 to 32.
+    pub amp_px: f64,
+    /// Seconds per turn, above 0. In a loop it snaps so that a whole number of turns fits
+    /// `duration_s` (a `scene.loop.snapped` warning).
+    pub period_s: f64,
+}
+
+/// `bokeh` layer: `count` out-of-focus lights (a city seen through a lens that is not in focus).
+/// Each disc has a position, radius, colour and brightness drawn from `seed`. A disc is solid in its
+/// centre and fades toward its edge by ordered dithering (a Bayer 8x8 threshold fixed to the
+/// canvas, so the pattern never crawls); there is no blur filter. Every disc adds its colour to what
+/// is behind it in linear light, so overlapping discs add up. Optional twinkle and drift are
+/// closed forms of time, periodic over `duration_s` in a loop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bokeh {
+    /// Unique layer id.
+    pub id: String,
+    /// Seed of the discs, independent of the scene seed.
+    pub seed: u32,
+    /// Number of discs, 1 to 256.
+    pub count: u32,
+    /// `[min, max]` x range disc centres are placed in (internal pixels).
+    pub x_range: [f64; 2],
+    /// `[min, max]` y range disc centres are placed in (internal pixels).
+    pub y_range: [f64; 2],
+    /// `[min, max]` disc radius in pixels, each at least 1.
+    pub radius_px: [f64; 2],
+    /// Warm colours (street lamps, windows); each disc takes one when it is warm. 0 to 8 colours.
+    #[serde(default)]
+    pub warm: Vec<Color>,
+    /// Cool colours (signs, neon); each disc takes one when it is cool. 0 to 8 colours; `warm` and
+    /// `cool` together need at least one.
+    #[serde(default)]
+    pub cool: Vec<Color>,
+    /// Share of discs that are warm, 0 to 1. Defaults to 0.6. A disc whose list is empty uses the
+    /// other list.
+    #[serde(default = "default_warm_ratio")]
+    pub warm_ratio: f64,
+    /// `[min, max]` brightness multiplier of a disc's colour, each 0 to 2. Defaults to `[0.5, 1]`.
+    #[serde(default = "default_bokeh_brightness")]
+    pub brightness: [f64; 2],
+    /// Fraction of the radius, above 0 up to 1, over which a disc fades from solid to nothing.
+    /// Defaults to 0.45.
+    #[serde(default = "default_bokeh_softness")]
+    pub softness: f64,
+    /// Twinkle, if any.
+    #[serde(default)]
+    pub twinkle: Option<BokehTwinkle>,
+    /// Drift, if any.
+    #[serde(default)]
+    pub drift: Option<BokehDrift>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). The additive discs fade by
+    /// `atmosphere.strength * depth`.
+    #[serde(default)]
+    pub depth: f64,
+}
+
+fn default_warm_ratio() -> f64 {
+    0.6
+}
+
+fn default_bokeh_brightness() -> [f64; 2] {
+    [0.5, 1.0]
+}
+
+fn default_bokeh_softness() -> f64 {
+    0.45
+}
+
+/// The static beads of a `glass` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlassBeads {
+    /// Chance that a cell of the bead grid holds a bead, 0 to 1. The grid has one cell of
+    /// `2 * radius_px[1]` pixels per bead at most, so it also bounds how many beads the pane has
+    /// (at most 8192 cells).
+    pub density: f64,
+    /// `[min, max]` bead radius in pixels, each at least 1. Sizes are skewed to the small end
+    /// (`min + (max - min) * u^2`).
+    pub radius_px: [f64; 2],
+    /// Seconds a new bead takes to grow to its radius. Defaults to 3.
+    #[serde(default = "default_bead_grow")]
+    pub grow_s: f64,
+}
+
+fn default_bead_grow() -> f64 {
+    3.0
+}
+
+/// The sliding drops of a `glass` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlassDrops {
+    /// Drops per cycle, 0 to 32. Their start times are spread evenly over the cycle with some
+    /// jitter, so several run at staggered times.
+    pub count: u32,
+    /// `[min, max]` radius of a drop's head in pixels, each at least 2. A drop grows by a third
+    /// as it absorbs the beads in its way.
+    pub radius_px: [f64; 2],
+    /// `[min, max]` average speed in pixels per second, including the stops, each above 0.
+    pub speed_px_s: [f64; 2],
+    /// Share of the time a drop rests between its runs, 0 to 0.9. Defaults to 0.45.
+    #[serde(default = "default_stutter")]
+    pub stutter: f64,
+    /// Peak sideways wander of the path in pixels, 0 to 8. Defaults to 2.
+    #[serde(default = "default_wobble")]
+    pub wobble_px: f64,
+    /// Seconds a drop hangs and grows at its starting point before it detaches. Defaults to 1.2.
+    #[serde(default = "default_hang")]
+    pub hang_s: f64,
+}
+
+fn default_stutter() -> f64 {
+    0.45
+}
+
+fn default_wobble() -> f64 {
+    2.0
+}
+
+fn default_hang() -> f64 {
+    1.2
+}
+
+/// `glass` layer: a pane covering `x0..x1`, `y0..y1` with water on it, drawn over everything before
+/// it. Each water bead and each drop is a tiny lens: its pixels show what is behind the glass
+/// sampled at the mirrored point `centre + (centre - pixel) * refract`, an inverted and shrunk view,
+/// with a dark rim on the side away from the light and one highlight pixel on the side facing it.
+/// Drops detach periodically, run down the pane in stuttering, slightly zig-zag paths, absorb the
+/// beads they cross (those vanish and regrow later) and leave a thin clear trail that refills with
+/// fine beads. Everything is a closed form of time with a period of `cycle_s`: no GPU state, exact
+/// frames for any `n`, and a perfect loop. Whatever is not a bead is the clear pane: the scene
+/// behind it, darkened and tinted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Glass {
+    /// Unique layer id.
+    pub id: String,
+    /// Left edge of the pane (internal pixels).
+    pub x0: f64,
+    /// Top edge.
+    pub y0: f64,
+    /// Right edge, exclusive.
+    pub x1: f64,
+    /// Bottom edge, exclusive.
+    pub y1: f64,
+    /// Seed of the beads and drops, independent of the scene seed.
+    pub seed: u32,
+    /// Static water beads.
+    pub beads: GlassBeads,
+    /// Sliding drops, if any.
+    #[serde(default)]
+    pub drops: Option<GlassDrops>,
+    /// Seconds after which beads and drop schedules repeat. Defaults to `duration_s`. In a loop it
+    /// snaps so that a whole number of cycles fits `duration_s` (a `scene.loop.snapped` warning).
+    /// About a third of the beads are reborn once per cycle (they shrink away over the last 1.5 s
+    /// of their life and grow back); the rest stay until a drop clears them.
+    #[serde(default)]
+    pub cycle_s: Option<f64>,
+    /// Seconds after a drop clears a bead before it grows back (each bead waits 0.3 to 1 times
+    /// this). Defaults to 5.
+    #[serde(default = "default_refill")]
+    pub refill_s: f64,
+    /// Lens strength, 1 to 6: a bead of radius `r` shows a view `refract` times as wide, inverted.
+    /// Defaults to 2.5.
+    #[serde(default = "default_refract")]
+    pub refract: f64,
+    /// Brightness of the lens pixels of beads and drops relative to the clear pane (water gathers
+    /// light), 0.5 to 3. Defaults to 1.3.
+    #[serde(default = "default_gain")]
+    pub gain: f64,
+    /// Colour the pane is tinted with, mixed in linear light by `tint_amount`. Optional.
+    #[serde(default)]
+    pub tint: Option<Color>,
+    /// Mix toward `tint`, 0 to 1. Defaults to 0.15.
+    #[serde(default = "default_tint_amount")]
+    pub tint_amount: f64,
+    /// How much the scene seen through the pane is darkened, 0 to 1. Defaults to 0.
+    #[serde(default)]
+    pub darken: f64,
+    /// Brightness of a bead's rim relative to what it shows, 0 (black) to 1 (no rim). Defaults to 0.45.
+    #[serde(default = "default_rim")]
+    pub rim: f64,
+    /// Colour of the one highlight pixel of each bead and drop. No highlight when absent.
+    #[serde(default)]
+    pub highlight: Option<Color>,
+    /// Id of a `point` or `directional` light the highlights face (a rim goes on the opposite side).
+    /// Without it the light is straight above.
+    #[serde(default)]
+    pub light: Option<String>,
+}
+
+fn default_gain() -> f64 {
+    1.3
+}
+
+fn default_refill() -> f64 {
+    5.0
+}
+
+fn default_refract() -> f64 {
+    2.5
+}
+
+fn default_tint_amount() -> f64 {
+    0.15
+}
+
+fn default_rim() -> f64 {
     0.45
 }

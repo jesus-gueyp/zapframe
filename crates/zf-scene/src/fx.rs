@@ -1,7 +1,8 @@
 //! Effect layers shared by the validator and the renderer: the particle presets and the limits of
 //! the fire and cloth simulations.
 
-use crate::model::{ParticleKind, Particles, Wind};
+use crate::model::{Glass, ParticleKind, Particles, Wind};
+use crate::timing::snap_period;
 
 /// Most particle slots one emitter may have (`rate * life_max`, rounded up).
 pub const MAX_PARTICLES: u32 = 2048;
@@ -11,6 +12,30 @@ pub const FIRE_GRID: (u32, u32) = (8, 128);
 pub const CLOTH_MAX_SIDE: u32 = 16;
 /// Fire simulation steps per rendered frame; the step is `1 / (fps * FIRE_STEPS_PER_FRAME)` s.
 pub const FIRE_STEPS_PER_FRAME: u32 = 2;
+
+/// Most discs a `bokeh` layer may have.
+pub const MAX_BOKEH: u32 = 256;
+/// Most cells the bead grid of a `glass` layer may have (one bead at most per cell).
+pub const MAX_GLASS_CELLS: u32 = 8192;
+/// Most sliding drops a `glass` layer may have per cycle.
+pub const MAX_GLASS_DROPS: u32 = 32;
+/// Seconds over which a bead shrinks away at the end of its life, before it is reborn.
+pub const GLASS_FADE_S: f64 = 1.5;
+/// Height of a drop over its width.
+pub const GLASS_DROP_ASPECT: f64 = 1.3;
+/// Growth of a drop's radius over its run, as a fraction of its starting radius.
+pub const GLASS_DROP_GROWTH: f64 = 1.0 / 3.0;
+
+/// Seconds after which a glass layer's beads and drops repeat: `cycle_s` (default `duration_s`),
+/// snapped to a whole number of cycles per `duration_s` when the clip loops.
+pub fn glass_cycle(g: &Glass, duration_s: f64, looped: bool) -> f64 {
+    let c = g.cycle_s.unwrap_or(duration_s);
+    if looped {
+        snap_period(c, duration_s)
+    } else {
+        c
+    }
+}
 
 /// A particle emitter with every preset filled in.
 #[derive(Debug, Clone, PartialEq)]

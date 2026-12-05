@@ -28,12 +28,15 @@ canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
 
 - Analytic signals are periodic over the duration `T`: star twinkle and light flicker frequencies
   snap to the nearest `k / T`, breath periods to `T / k` and the gust frequency of every wind
-  (particles, cloth) to the nearest `k / T`. Each snap is a `scene.loop.snapped` warning; a scene
+  (particles, cloth) to the nearest `k / T`, and bokeh twinkle frequencies, bokeh drift periods and
+  glass cycles to `k / T` and `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
   that already sits on the grid has no warnings.
 - Events repeat every `T`: a drop at `t_impact` also acts at `t_impact - T`, so frame 0 already carries
   the ripples and splash of an impact late in the previous period.
 - Particles are periodic by construction (see Particles): the picture at `t + T` is the picture at
   `t`, so their crossfade blends identical frames.
+- Bokeh and glass are closed forms of time with a period dividing `T` (see Bokeh and Glass): like
+  particles, the picture at `t + T` is the picture at `t`.
 - Stateful simulations (water, fire, cloth) prewarm over one period before frame 0. A clip that does
   not loop still runs its fires and cloths for 6 s before frame 0, so it starts burning and settled
   rather than from a cold, flat start.
@@ -356,6 +359,75 @@ points (`cross(p[i+1] - p[i-1], p[j+1] - p[j-1])`), turned to face the viewer, a
 band colour `colors[floor(row / (rows - 1) * len)]` by it (flat when the scene has no lights or `lit`
 is false).
 
+## Bokeh
+
+A `bokeh` layer is a set of out-of-focus lights: `count` discs drawn once from the layer's own `seed`
+(mulberry32, in a fixed order per disc: x, y, radius, warm or cool pick, colour pick, brightness,
+twinkle frequency, twinkle phase, drift phase). A disc picks warm when `u < warm_ratio` (an empty list
+falls back to the other) and then one colour of its list. There is no blur filter. A pixel at distance
+`d` of a disc of radius `r` has coverage `clamp((1 - d / r) / softness, 0, 1)`, so a disc is solid
+inside `r * (1 - softness)` and fades to nothing at `r`; the pixel is lit when coverage exceeds the
+Bayer 8x8 threshold of its canvas coordinates. The threshold depends only on the pixel, so the dither
+never crawls while a disc is still. A lit pixel adds `colour * level` (linear light, times the haze
+fade of `depth`) to what is behind, so overlapping discs add up, and is then quantised flat to the
+palette (a lit disc pixel is never dithered by the sky). `level` is `brightness * (1 + amp * sin(2 pi
+hz t + phase))` with the optional twinkle; the optional drift moves the centre on a circle of radius
+`amp_px` with period `period_s`. In a loop `hz` snaps to `k / T` and the drift period to `T / k`.
+Up to 256 discs.
+
+## Glass
+
+A `glass` layer is a window pane (rect `x0..x1`, `y0..y1`) with water on it, drawn over every layer
+before it. Everything is a closed form of time with period `cycle` (`cycle_s`, default `T`, snapped to
+`T / k` in a loop): there is no GPU state, any frame is exact, and the loop is perfect without the
+prewarm doing any work. The CPU computes the beads and drops of frame `n` and rasterises them into a
+per-pixel map; the shader reads it. Rendering: pixels of the pane that are not water show the scene
+behind, darkened by `darken` and mixed toward `tint` by `tint_amount` in linear light.
+
+**Lens.** Every bead or drop is a tiny lens. A pixel at `q` of a lens centred at `c` shows what is
+behind the glass at `floor(c + (c - q) * refract)`: the composed layers before the glass at that
+point (sky, buildings, bokeh, rain, anything), so the view is inverted and `refract` times wider than
+the bead, shrunk into it. The result is multiplied by `gain` (water gathers light). On a lens with
+radius of at least 2 px the outermost ring (1 px) on the side facing away from the light (outward
+normal . light below -0.15) is multiplied by `rim` (the dark lower rim), and one pixel at
+`c + L * 0.55 r` (two for a drop 4 px wide or more), where `L` is the unit 2D direction toward the
+light, is the `highlight` colour. `light` names a point light (L points from the lens to it) or a
+directional light (L is its `dir` x and y); without it L points straight up.
+
+**Beads.** A grid of square cells `2 * radius_px[1]` wide covers the pane. Per cell, in a fixed order,
+mulberry32(`seed`) draws a presence number (a bead exists when below `density`), its centre (kept
+inside the cell), a radius `min + (max - min) * u^2` (skewed small), a birth time, a renew flag
+(`u < 0.35`) and a refill factor. A bead's radius is `r * grow(age / grow_s) * fade`, `grow` a
+smoothstep. A renewing bead starts a life at its birth time each cycle and shrinks away over the last
+1.5 s before the next (`fade`); the others are permanent.
+
+**Sliding drops.** Drop `i` of `count` starts its hang at `(i + 0.7 u) / count * cycle`: it sits at
+its start point and grows for `hang_s`, then runs down a path `x(y) = x0 + A sin(2 pi (y - y0) / lambda
++ phi)` (`A` up to `wobble_px`, `lambda` 30 to 60 px) to just below the pane at an average speed drawn
+from `speed_px_s`. Its progress is a monotone stop-and-go curve: 3 to 7 segments of random length, a
+share `stutter` of each at rest, the rest a smoothstep move over a random share of the distance. Its
+head is an ellipse `r` wide and 1.3 `r` tall, `r` growing by a third along the run. The drop
+disappears below the pane; validation rejects a slowest speed that cannot leave within the cycle
+(`scene.glass.drops_slow`).
+
+**Absorbing and refilling.** When a drop's head passes a bead's centre while the bead is within
+`0.7` head radii (plus half the bead's radius) of the path, the bead vanishes at that instant and
+regrows after `refill_s * (0.3 + 0.7 u)` seconds over `grow_s`: the drop leaves a thin clear trail
+that refills with fine beads. The passing times are computed once per bead by inverting the progress
+curve (bisection), so a bead's state at any `t` is closed form: the latest birth or regrowth start at
+or before `t`, taken modulo `cycle`.
+
+Limits: at most 8192 bead cells, 32 drops. `zf_render::glass_shapes(scene, id, t)` returns the beads
+and drops of frame time `t` for tools and tests.
+
+## Rain behind glass
+
+The `rain` preset is drawn as a `particles` layer before the glass, so the glass lenses it like any
+other layer. For a window, override the preset: `emissive: true` (the streaks are lights seen
+outside), a dim ramp colour, `depth` for haze, `vx_px_s` for the wind slant, `life_s` long enough to
+cross the pane and a small `trail_px`. A far and a near layer with different speeds, trail lengths
+and ramps give depth. The `rain-window` north-star scene uses two.
+
 ## Palette design for lit sprites
 
 A lit sprite's colours are albedo: `lit = albedo * (ambient + directional + point)`, then the nearest
@@ -384,7 +456,7 @@ Back to front, as in v1: sky gradient (linear RGB gradient), stars (1 px, level
 `min_level + (1 - min_level) * (0.5 + 0.5 * sin(2 pi f t + phi))`, added onto the sky), disc with
 additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` wide, heights from the
 silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
-sprites; the effect layers (`particles`, `fire`, `cloth`) are drawn in layer order like any other.
+sprites; the effect layers (`particles`, `fire`, `cloth`, `bokeh`, `glass`) are drawn in layer order like any other.
 A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
 8 px above. Sprite breath shifts the rows in `rows` up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the

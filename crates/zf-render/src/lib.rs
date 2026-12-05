@@ -26,8 +26,10 @@
 //! scene and frame give identical bytes on the same machine, whatever the call order.
 
 mod fx;
+mod glass;
 mod scene_data;
 
+pub use glass::GlassShape;
 use scene_data::SceneData;
 use scene_data::SimPlan;
 use serde::Serialize;
@@ -42,6 +44,13 @@ pub const OUT_W: u32 = 1080;
 pub const OUT_H: u32 = 1920;
 /// Bytes of one RGBA8 output frame.
 pub const FRAME_BYTES: usize = (OUT_W as usize) * (OUT_H as usize) * 4;
+
+/// The water beads and sliding drops of the `glass` layer `id` at time `t` seconds, in internal
+/// pixels, beads first: what the renderer lenses at that instant (see `GlassShape`). `None` when the
+/// scene has no such layer. The scene must have passed `zf_scene::validate`.
+pub fn glass_shapes(scene: &Scene, id: &str, t: f64) -> Option<Vec<GlassShape>> {
+    SceneData::build(scene).glass_shapes(id, t)
+}
 
 /// Mean absolute RGB difference between two RGBA8 frames, from 0 (identical) to 1. It samples every
 /// 4th pixel in x and y: frames are nearest-upscaled by at least 2, so this keeps the cost of a

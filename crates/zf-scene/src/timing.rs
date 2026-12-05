@@ -97,6 +97,39 @@ pub fn loop_snaps(scene: &Scene) -> Vec<Snap> {
                     );
                 }
             }
+            Layer::Bokeh(b) => {
+                if let Some(tw) = &b.twinkle {
+                    for (j, hz) in tw.hz_range.iter().enumerate() {
+                        push(
+                            format!("/layers/{i}/twinkle/hz_range/{j}"),
+                            "bokeh twinkle frequency bound",
+                            "Hz",
+                            *hz,
+                            snap_hz(*hz, t),
+                        );
+                    }
+                }
+                if let Some(d) = &b.drift {
+                    push(
+                        format!("/layers/{i}/drift/period_s"),
+                        "bokeh drift period",
+                        "s",
+                        d.period_s,
+                        snap_period(d.period_s, t),
+                    );
+                }
+            }
+            Layer::Glass(g) => {
+                if let Some(c) = g.cycle_s {
+                    push(
+                        format!("/layers/{i}/cycle_s"),
+                        "glass cycle",
+                        "s",
+                        c,
+                        snap_period(c, t),
+                    );
+                }
+            }
             Layer::SpriteInstance(s) => {
                 if let Some(b) = &s.breath {
                     push(

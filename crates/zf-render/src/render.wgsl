@@ -690,6 +690,161 @@ fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>, body: bool) -> vec4<f32> {
     return vec4<f32>(col, dith);
 }
 
+// Bayer 8x8 threshold in (0, 1) at a pixel: world-stable, the same matrix the lit dither uses.
+fn bayer8(x: u32, y: u32) -> f32 {
+    let m8 = 4.0 * BAYER4[(y & 3u) * 4u + (x & 3u)] + BAYER2[((y >> 2u) & 1u) * 2u + ((x >> 2u) & 1u)];
+    return (m8 + 0.5) / 64.0;
+}
+
+// Bokeh layer (record b): out-of-focus discs, additive. A disc is solid in its core and fades to
+// its edge by ordered dithering (coverage compared with the Bayer 8 threshold), then adds its
+// colour times its level; overlapping discs add up. Disc j: body words (radius, rgb) at D[b + 2],
+// per-frame (x, y, level) at DYN[D[b + 3]].
+fn bokeh_apply(b: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
+    var col = c0.rgb;
+    var dith = c0.w;
+    let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+    let thr = bayer8(u32(px), u32(py));
+    let soft = max(fw(b + 4u), 1e-3);
+    for (var j = 0u; j < min(D[b + 1u], 256u); j++) {
+        let o = D[b + 2u] + j * 4u;
+        let r = fw(o);
+        let e = D[b + 3u] + j * 3u;
+        let c = vec2<f32>(bitcast<f32>(DYN[e]), bitcast<f32>(DYN[e + 1u]));
+        let d = length(p - c);
+        if (d >= r) { continue; }
+        let cover = clamp((1.0 - d / r) / soft, 0.0, 1.0);
+        if (cover > thr) {
+            col += rgb3(o + 1u) * (bitcast<f32>(DYN[e + 2u]) * fade(b));
+            dith = 0.0;
+        }
+    }
+    return vec4<f32>(col, dith);
+}
+
+// One layer (record b, layer number i) applied at pixel (px, py) over c0 (rgb linear colour, w the
+// dither flag). Every kind but glass; shared by `compose` and by glass lenses, which look at the
+// layers behind the pane.
+fn apply_layer(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
+    let fx = f32(px) + 0.5;
+    let fy = f32(py) + 0.5;
+    let rx = f32(px);
+    let ry = f32(py);
+    var col = c0.rgb;
+    var dith = c0.w;
+    switch D[b] {
+        case 0u, 1u, 2u, 3u: { // sky, stars, disc + halo, silhouette
+            let c = bg_layer(b, px, py, vec4<f32>(col, dith), true);
+            col = c.rgb;
+            dith = c.w;
+        }
+        case 4u: { // water: vertical gradient, lit by the height normal when simulated
+            let y0 = fw(b + 1u);
+            let y1 = fw(b + 2u);
+            if (ry >= y0 && ry < y1) {
+                let t = clamp((fy - y0) / max(y1 - y0, 1e-6), 0.0, 1.0);
+                var wn = FLAT;
+                if (D[b + 9u] != 0u) { wn = water_normal(D[b + 9u], vec2<f32>(fx, fy)); }
+                col = finish_water(b, i, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
+                dith = lit_dither(b);
+            }
+            // Falling drops: 1x2 px specks of the drop colour, anywhere on the canvas.
+            for (var j = 0u; j < D[b + 11u]; j++) {
+                let dy = bitcast<i32>(DYN[D[b + 10u] + j * 2u + 1u]);
+                if (dy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[b + 10u] + j * 2u]) && (py == dy || py == dy + 1)) {
+                    col = rgb3(b + 12u);
+                    dith = 0.0;
+                }
+            }
+            // Splash particles: 1 px of the splash colour, emissive (computed per frame on the CPU).
+            let sr = D[b + 18u];
+            for (var j = 0u; sr != 0u && j < D[sr + 1u]; j++) {
+                let sy = bitcast<i32>(DYN[D[sr] + j * 2u + 1u]);
+                if (sy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[sr] + j * 2u]) && py == sy) {
+                    col = rgb3(sr + 2u);
+                    dith = 0.0;
+                }
+            }
+        }
+        case 5u: { // rect
+            if (rect_hit(b, rx, ry)) {
+                col = finish(b, rect_color(b, px, py), FLAT, px, py);
+                dith = lit_dither(b);
+            }
+        }
+        case 6u: { // sprite_instance with breath
+            let src = sprite_src(b, px, py);
+            if (src >= 0) {
+                let v = D[D[b + 5u] + u32(src)];
+                if (v != NONE) {
+                    col = finish(b, pal_lin(v), sprite_normal(b, src), px, py);
+                    dith = lit_dither(b);
+                }
+            }
+        }
+        case 7u: { // particles: the CPU rasterised them into a map of palette indices
+            let v = DYN[D[b + 1u] + u32(py) * D[0] + u32(px)];
+            if (v != NONE) {
+                col = finish(b, pal_lin(v), FLAT, px, py);
+                dith = 0.0;
+            }
+        }
+        case 8u: { // fire and smoke
+            let r = fire_pixel(b, px, py, col);
+            col = r.rgb;
+            if (r.w > 2.5) { dith = 2.0; } else if (r.w > 0.5) { dith = 0.0; }
+        }
+        case 9u: { // cloth
+            let r = cloth_pixel(b, px, py, col);
+            col = r.rgb;
+            if (r.w > 0.5) { dith = 0.0; }
+        }
+        case 10u: { // bokeh
+            let r = bokeh_apply(b, px, py, vec4<f32>(col, dith));
+            col = r.rgb;
+            dith = r.w;
+        }
+        default: {}
+    }
+    return vec4<f32>(col, dith);
+}
+
+// The layers before layer number `end` at pixel (px, py): what lies behind a glass pane. Glass
+// layers are skipped (a pane does not look through another).
+fn compose_range(end: u32, px: i32, py: i32) -> vec4<f32> {
+    var c = vec4<f32>(0.0);
+    for (var i = 0u; i < end; i++) {
+        let b = D[5] + i * LW;
+        if (D[b] != 11u) { c = apply_layer(b, i, px, py, c); }
+    }
+    return c;
+}
+
+// Glass layer (record b, layer number i): over what lies behind it (c0), the clear pane darkens and
+// tints it; a pixel of a bead or drop (the CPU map, see glass.rs) shows the same scene at the lens'
+// mirrored sample point, with a dark rim or a highlight pixel on top.
+fn glass_apply(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
+    if (!(f32(px) >= fw(b + 1u) && f32(px) < fw(b + 3u) && f32(py) >= fw(b + 2u) && f32(py) < fw(b + 4u))) { return c0; }
+    let v = DYN[D[b + 5u] + u32(py) * D[0] + u32(px)];
+    let kind = v >> 20u;
+    var src = c0;
+    if (kind != 0u) {
+        let sx = min(i32(v & 1023u), i32(D[0]) - 1);
+        let sy = min(i32((v >> 10u) & 1023u), i32(D[1]) - 1);
+        src = compose_range(i, sx, sy);
+    }
+    var col = src.rgb * (1.0 - fw(b + 7u));
+    col = mix(col, rgb3(b + 9u), fw(b + 6u));
+    var dith = src.w;
+    if (kind != 0u) { col = col * fw(b + 16u); }
+    if (kind == 2u) { col = col * fw(b + 8u); }
+    if (kind == 3u && D[b + 12u] == 1u) {
+        col = rgb3(b + 13u);
+        dith = 0.0;
+    }
+    return vec4<f32>(col, dith);
+}
+
 @compute @workgroup_size(8, 8)
 fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = D[0];
@@ -697,85 +852,16 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= w || gid.y >= h) { return; }
     let px = i32(gid.x);
     let py = i32(gid.y);
-    let fx = f32(px) + 0.5;
-    let fy = f32(py) + 0.5;
-    let rx = f32(px);
-    let ry = f32(py);
-    var col = vec3<f32>(0.0);
-    var dith = 0.0;
+    var c = vec4<f32>(0.0);
     for (var i = 0u; i < D[4]; i++) {
         let b = D[5] + i * LW;
-        switch D[b] {
-            case 0u, 1u, 2u, 3u: { // sky, stars, disc + halo, silhouette
-                let c = bg_layer(b, px, py, vec4<f32>(col, dith), true);
-                col = c.rgb;
-                dith = c.w;
-            }
-            case 4u: { // water: vertical gradient, lit by the height normal when simulated
-                let y0 = fw(b + 1u);
-                let y1 = fw(b + 2u);
-                if (ry >= y0 && ry < y1) {
-                    let t = clamp((fy - y0) / max(y1 - y0, 1e-6), 0.0, 1.0);
-                    var wn = FLAT;
-                    if (D[b + 9u] != 0u) { wn = water_normal(D[b + 9u], vec2<f32>(fx, fy)); }
-                    col = finish_water(b, i, mix(rgb3(b + 3u), rgb3(b + 6u), t), wn, px, py);
-                    dith = lit_dither(b);
-                }
-                // Falling drops: 1x2 px specks of the drop colour, anywhere on the canvas.
-                for (var j = 0u; j < D[b + 11u]; j++) {
-                    let dy = bitcast<i32>(DYN[D[b + 10u] + j * 2u + 1u]);
-                    if (dy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[b + 10u] + j * 2u]) && (py == dy || py == dy + 1)) {
-                        col = rgb3(b + 12u);
-                        dith = 0.0;
-                    }
-                }
-                // Splash particles: 1 px of the splash colour, emissive (computed per frame on the CPU).
-                let sr = D[b + 18u];
-                for (var j = 0u; sr != 0u && j < D[sr + 1u]; j++) {
-                    let sy = bitcast<i32>(DYN[D[sr] + j * 2u + 1u]);
-                    if (sy != bitcast<i32>(0x80000000u) && px == bitcast<i32>(DYN[D[sr] + j * 2u]) && py == sy) {
-                        col = rgb3(sr + 2u);
-                        dith = 0.0;
-                    }
-                }
-            }
-            case 5u: { // rect
-                if (rect_hit(b, rx, ry)) {
-                    col = finish(b, rect_color(b, px, py), FLAT, px, py);
-                    dith = lit_dither(b);
-                }
-            }
-            case 6u: { // sprite_instance with breath
-                let src = sprite_src(b, px, py);
-                if (src >= 0) {
-                    let v = D[D[b + 5u] + u32(src)];
-                    if (v != NONE) {
-                        col = finish(b, pal_lin(v), sprite_normal(b, src), px, py);
-                        dith = lit_dither(b);
-                    }
-                }
-            }
-            case 7u: { // particles: the CPU rasterised them into a map of palette indices
-                let v = DYN[D[b + 1u] + gid.y * w + gid.x];
-                if (v != NONE) {
-                    col = finish(b, pal_lin(v), FLAT, px, py);
-                    dith = 0.0;
-                }
-            }
-            case 8u: { // fire and smoke
-                let r = fire_pixel(b, px, py, col);
-                col = r.rgb;
-                if (r.w > 2.5) { dith = 2.0; } else if (r.w > 0.5) { dith = 0.0; }
-            }
-            case 9u: { // cloth
-                let r = cloth_pixel(b, px, py, col);
-                col = r.rgb;
-                if (r.w > 0.5) { dith = 0.0; }
-            }
-            default: {}
+        if (D[b] == 11u) {
+            c = glass_apply(b, i, px, py, c);
+        } else {
+            c = apply_layer(b, i, px, py, c);
         }
     }
-    HDR[gid.y * w + gid.x] = vec4<f32>(col, dith);
+    HDR[gid.y * w + gid.x] = c;
 }
 
 // Loop crossfade: the pre-quantize linear colour moves toward the prewarm frame one period back.
