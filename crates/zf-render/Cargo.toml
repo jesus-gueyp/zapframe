@@ -18,6 +18,11 @@ wgpu = { version = "31", default-features = false, features = ["std", "metal", "
 pollster = "1"
 bytemuck = "1"
 
+# FXC (the default DX12 compiler without this) fails on the glass compose shader
+# ("no storage type for block output"); the statically linked DXC compiles it.
+[target.'cfg(all(windows, not(target_arch = "aarch64")))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["static-dxc"] }
+
 [dev-dependencies]
 sha2 = "0.10"
 png = "0.18"
