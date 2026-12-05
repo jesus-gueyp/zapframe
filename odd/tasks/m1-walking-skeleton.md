@@ -75,14 +75,15 @@ Branch: m1/walking-skeleton (based on m0/foundation). Delivery: single-pr. Test 
 - `zf_doctor::find_hyperframes() -> Option<PathBuf>`, a new pub helper exposing the S5 lookup.
 
 ## Tasks
-- T1 S2 zf-render: delegated (writer trigger: parallel unit, surface `crates/zf-render`).
-- T2 S3 zf-export: delegated (parallel, `crates/zf-export`).
-- T3 S4 zf-hyperframes + scene overlays + font asset: delegated (parallel, `crates/zf-hyperframes`, `crates/zf-scene`, `assets/fonts`).
-- T4 S5 CLI wiring + fixture + `find_hyperframes` + report: inline, after T1–T3.
-- T5 S6 CI + seam check + review: inline.
+- T1 S2 zf-render: done, delegated (writer trigger: parallel unit, surface `crates/zf-render`).
+- T2 S3 zf-export: done, delegated (parallel, `crates/zf-export`).
+- T3 S4 zf-hyperframes + scene overlays + font asset: done, delegated (parallel, `crates/zf-hyperframes`, `crates/zf-scene`, `assets/fonts`).
+- T4 S5 CLI wiring + fixture + `find_hyperframes` + report: inline, done.
+- T5 S6 CI + seam check + review: inline, done (CI run 47450591363 green on 3 OS).
 
 ## Log
 - L1 2026-12-04 User: "procede" (install deps and start M1). Installed hyperframes 0.9.104 into `~/Library/Application Support/zapframe/node`. Installed earshot v1.0.0 from git into `…/zapframe/earshot/.venv` (Python 3.12), because the PyPI name `earshot` is an unrelated VAD package. Doctor hint fixed (6e029ca). Doctor is all green on this Mac.
 - L2 2026-12-04 T1-T3 done by writers. zf-render: 7 tests, 600 frames in 0.31 s on Apple M4/Metal. zf-export: 9 tests; added `-metadata:s:v:0 encoder=` and a `setparams` filter because ffmpeg 9.1 kept the encoder tag and dropped the colour tags. zf-hyperframes plus scene overlays: Pixelify Sans OFL font; the overlay renders 10 s in 15.7 s on an idle machine (260 s under build contention). T4 done inline: `find_hyperframes`, `render_cmd.rs` (render, verify and report), the m1-skeleton fixture. The raw-frame hash is BLAKE3 instead of SHA-256 for speed: 5 GB of frames per 10 s clip. Local result: master render 17.7 s total (overlay 14.0, render+encode 3.2, verify 0.5), verify 11/11 passed, `frames_blake3` f0977c03… and `overlay_sha256` 9c197d9e… identical across runs, draft profile ok. Only stream/format tags: handler VideoHandler, isom brands. 100 workspace tests pass.
 - L3 2026-12-04 The deep review found 3 major issues (the `ai` denylist false positives in binary tables, the wrong expected frames for draft/30 fps, no cleanup on failure) and 5 minor ones. One balanced writer fixed all of them; 107 tests pass. CI run 47442380038 failed in two places: on macOS, setup-ffmpeg is x64-only, so macOS now uses brew; on Linux, ffmpeg 7 re-applies the stream encoder tag, so verify found lavc/x264 outside mdat. Fix: `zf_export::scrub_remux`, a second stream-copy pass that drops all metadata, run in `Encoder::finish`. The Linux CI job keeps ffmpeg 7 to cover this.
 - L4 2026-12-04 CI run 47444583387: macOS and Windows green, including render, verify and determinism. Linux render failed with verify.frames 599/600 on ffmpeg 7.0.2 (johnvansickle static, from setup-ffmpeg); it does not reproduce on 7.1.6 or 9.1 locally. Decision: the ffmpeg/ffprobe floor is now 7.1 in doctor (with a test), and Linux CI uses the BtbN n8.1 build (BtbN no longer publishes 7.1).
+- L5 2026-12-04 M1 exit criteria met. CI run 47450591363 is green on ubuntu, macos and windows: a 10 s 1080x1920 60 fps export, verify 11/11, and frames_blake3 plus overlay_sha256 identical across two runs on every OS. Software adapters in CI: Linux llvmpipe/Vulkan, total 33 s (render+encode 21 s); Windows WARP/Dx12, total 497 s (render+encode 475 s), so WARP is about 20x slower than llvmpipe. Follow-ups: the Windows software path needs optimizing, or a warning in doctor; one local overlay run took 196 s against the usual 14 s, to investigate in M4.
