@@ -148,6 +148,12 @@ impl Renderer {
         // Software adapters (lavapipe) compile shaders with LLVM on the calling thread, and the
         // renderer's kernels are big: do the GPU setup on a thread with a roomy stack so test and
         // application threads with the default 2 MiB never overflow it.
+        // Opening devices and compiling pipelines concurrently crashed lavapipe (SIGSEGV inside
+        // libvulkan_lvp on CI), so GPU setup is serialised process-wide. Rendering stays parallel.
+        static GPU_SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _setup = GPU_SETUP
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::thread::scope(|s| {
             std::thread::Builder::new()
                 .name("zf-gpu-setup".into())
