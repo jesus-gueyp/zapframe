@@ -1,0 +1,106 @@
+//! Effect layers shared by the validator and the renderer: the particle presets and the limits of
+//! the fire and cloth simulations.
+
+use crate::model::{ParticleKind, Particles, Wind};
+
+/// Most particle slots one emitter may have (`rate * life_max`, rounded up).
+pub const MAX_PARTICLES: u32 = 2048;
+/// Smallest and largest fire grid side, in cells.
+pub const FIRE_GRID: (u32, u32) = (8, 128);
+/// Largest cloth side, in points.
+pub const CLOTH_MAX_SIDE: u32 = 16;
+/// Fire simulation steps per rendered frame; the step is `1 / (fps * FIRE_STEPS_PER_FRAME)` s.
+pub const FIRE_STEPS_PER_FRAME: u32 = 2;
+
+/// A particle emitter with every preset filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleParams {
+    pub rate: f64,
+    pub life: [f64; 2],
+    pub vx: [f64; 2],
+    pub vy: [f64; 2],
+    pub gravity: f64,
+    pub drag: f64,
+    pub wind: Wind,
+    pub size: u32,
+    pub emissive: bool,
+    pub trail: u32,
+    pub ground_y: Option<f64>,
+}
+
+impl ParticleParams {
+    /// Number of particle slots: enough that `rate` particles per second are alive at once.
+    pub fn slots(&self) -> u32 {
+        let n = (self.rate * self.life[1]).ceil();
+        if n.is_finite() && n >= 1.0 {
+            n.min(f64::from(u32::MAX)) as u32
+        } else {
+            1
+        }
+    }
+}
+
+impl Particles {
+    /// The preset of `kind` with every set field of the layer on top.
+    pub fn params(&self) -> ParticleParams {
+        let (rate, life, vx, vy, gravity, drag, size, emissive, trail) = match self.kind {
+            ParticleKind::Embers => (
+                40.0,
+                [1.5, 3.0],
+                [-6.0, 6.0],
+                [-34.0, -14.0],
+                -4.0,
+                0.4,
+                1,
+                true,
+                0,
+            ),
+            ParticleKind::Sparks => (
+                25.0,
+                [0.4, 1.0],
+                [-40.0, 40.0],
+                [-90.0, -30.0],
+                160.0,
+                0.3,
+                1,
+                true,
+                0,
+            ),
+            ParticleKind::Rain => (
+                220.0,
+                [0.5, 0.8],
+                [-24.0, -16.0],
+                [260.0, 320.0],
+                0.0,
+                0.0,
+                1,
+                false,
+                5,
+            ),
+            ParticleKind::Snow => (
+                60.0,
+                [4.0, 7.0],
+                [-6.0, 6.0],
+                [14.0, 30.0],
+                0.0,
+                0.3,
+                2,
+                false,
+                0,
+            ),
+        };
+        ParticleParams {
+            rate: self.rate_per_s.unwrap_or(rate),
+            life: self.life_s.unwrap_or(life),
+            vx: self.vx_px_s.unwrap_or(vx),
+            vy: self.vy_px_s.unwrap_or(vy),
+            gravity: self.gravity_px_s2.unwrap_or(gravity),
+            drag: self.drag_per_s.unwrap_or(drag),
+            wind: self.wind.clone().unwrap_or_default(),
+            size: self.size_px.unwrap_or(size),
+            emissive: self.emissive.unwrap_or(emissive),
+            trail: self.trail_px.unwrap_or(trail),
+            ground_y: self.ground_y,
+        }
+    }
+}

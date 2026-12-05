@@ -104,6 +104,12 @@ pub enum Layer {
     Rect(Rect),
     /// Placed instance of a sprite from `sprites`.
     SpriteInstance(SpriteInstance),
+    /// Emitter of embers, sparks, rain or snow: closed-form ballistic particles.
+    Particles(Particles),
+    /// Stable-fluids fire and smoke on a small grid over a rectangle of the canvas.
+    Fire(Fire),
+    /// Verlet cloth (a flag, a cape) pinned to the canvas and moved by gravity and wind.
+    Cloth(Cloth),
 }
 
 impl Layer {
@@ -117,6 +123,9 @@ impl Layer {
             Layer::Water(l) => &l.id,
             Layer::Rect(l) => &l.id,
             Layer::SpriteInstance(l) => &l.id,
+            Layer::Particles(l) => &l.id,
+            Layer::Fire(l) => &l.id,
+            Layer::Cloth(l) => &l.id,
         }
     }
 
@@ -130,6 +139,9 @@ impl Layer {
             Layer::Water(l) => l.depth,
             Layer::Rect(l) => l.depth,
             Layer::SpriteInstance(l) => l.depth,
+            Layer::Particles(l) => l.depth,
+            Layer::Fire(l) => l.depth,
+            Layer::Cloth(l) => l.depth,
         }
     }
 }
@@ -611,6 +623,12 @@ pub struct Point {
     /// with `casts_shadows`. Defaults to 0.15.
     #[serde(default = "default_shadow_strength")]
     pub shadow_strength: f64,
+    /// Id of a `fire` layer that drives this light. The light's intensity each frame becomes
+    /// `intensity * (1 + flicker) * heat`, where `heat` is the fire simulation's normalised heat in
+    /// its lower region, computed on the GPU the same frame (about 1 for a healthy fire, 0 for a
+    /// dead one). Optional.
+    #[serde(default)]
+    pub driven_by: Option<String>,
 }
 
 fn default_shadow_strength() -> f64 {
@@ -683,4 +701,336 @@ fn default_opacity() -> f64 {
 
 fn default_shadow() -> bool {
     true
+}
+
+/// Wind acting on particles and cloth: an acceleration along x with an optional sine gust.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Wind {
+    /// Steady acceleration along x in pixels per second squared; negative blows left. Defaults to 0.
+    #[serde(default)]
+    pub accel_px_s2: f64,
+    /// Gust amplitude as a fraction of `accel_px_s2`: the acceleration is
+    /// `accel * (1 + gust * sin(2 pi gust_hz t + phase))`. Defaults to 0.
+    #[serde(default)]
+    pub gust: f64,
+    /// Gust frequency in Hz, 0 or more. In a loop it snaps to the nearest multiple of
+    /// `1 / duration_s` (a `scene.loop.snapped` warning). Defaults to 0.
+    #[serde(default)]
+    pub gust_hz: f64,
+    /// Gust phase in radians. Defaults to 0.
+    #[serde(default)]
+    pub phase: f64,
+}
+
+/// What a particle emitter throws; each kind fills every optional field with a preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleKind {
+    /// Slow glowing specks that drift up and flicker out (rate 40, life 1.5 to 3 s, rising 14 to 34 px/s).
+    Embers,
+    /// Fast short-lived specks that arc and fall (rate 25, life 0.4 to 1 s, gravity 160).
+    Sparks,
+    /// Streaks falling fast and slanting left (rate 220, life 0.5 to 0.8 s, 260 to 320 px/s, 5 px trail).
+    Rain,
+    /// Flakes drifting down and swaying (rate 60, life 4 to 7 s, 14 to 30 px/s, 2 px).
+    Snow,
+}
+
+/// Where new particles appear. The `shape` field selects the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+pub enum Emitter {
+    /// Every particle starts at one point.
+    Point(PointEmitter),
+    /// Particles start at random points of a line segment.
+    Line(LineEmitter),
+    /// Particles start at random points of a rectangle.
+    Rect(RectEmitter),
+}
+
+/// `point` emitter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointEmitter {
+    /// x (internal pixels).
+    pub x: f64,
+    /// y (internal pixels).
+    pub y: f64,
+}
+
+/// `line` emitter from `(x0, y0)` to `(x1, y1)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LineEmitter {
+    /// Start x.
+    pub x0: f64,
+    /// Start y.
+    pub y0: f64,
+    /// End x.
+    pub x1: f64,
+    /// End y.
+    pub y1: f64,
+}
+
+/// `rect` emitter covering `x0..x1`, `y0..y1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RectEmitter {
+    /// Left edge.
+    pub x0: f64,
+    /// Top edge.
+    pub y0: f64,
+    /// Right edge.
+    pub x1: f64,
+    /// Bottom edge.
+    pub y1: f64,
+}
+
+/// `particles` layer. Particle `i` of the emitter lives on a fixed cycle, so its state is a closed
+/// form of time: no GPU state, exact random access to any frame and, in a loop, a period that fits
+/// `duration_s`. Only `kind`, `emitter` and `ramp` are required; every other field overrides the
+/// preset of `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Particles {
+    /// Unique layer id.
+    pub id: String,
+    /// Preset: `embers`, `sparks`, `rain` or `snow`.
+    pub kind: ParticleKind,
+    /// Where particles are born.
+    pub emitter: Emitter,
+    /// Palette colours over a particle's life, from birth to death (1 to 8 colours). The colour at
+    /// life fraction `q` is `ramp[floor(q * len)]`.
+    pub ramp: Vec<Color>,
+    /// Particles born per second. Overrides the preset. `rate * life_max` must stay at or below
+    /// 2048 (`scene.particles.count`).
+    #[serde(default)]
+    pub rate_per_s: Option<f64>,
+    /// `[min, max]` lifetime in seconds. Overrides the preset.
+    #[serde(default)]
+    pub life_s: Option<[f64; 2]>,
+    /// `[min, max]` initial x velocity in pixels per second. Overrides the preset.
+    #[serde(default)]
+    pub vx_px_s: Option<[f64; 2]>,
+    /// `[min, max]` initial y velocity in pixels per second (negative is up). Overrides the preset.
+    #[serde(default)]
+    pub vy_px_s: Option<[f64; 2]>,
+    /// Gravity in pixels per second squared (negative rises). Overrides the preset.
+    #[serde(default)]
+    pub gravity_px_s2: Option<f64>,
+    /// Linear drag per second on the initial velocity and gravity, 0 or more. Overrides the preset.
+    #[serde(default)]
+    pub drag_per_s: Option<f64>,
+    /// Wind: an acceleration along x that drag does not damp. Overrides the preset (none).
+    #[serde(default)]
+    pub wind: Option<Wind>,
+    /// Particle size in pixels, 1 or 2. Overrides the preset.
+    #[serde(default)]
+    pub size_px: Option<u32>,
+    /// Whether particles ignore the lights (true) or are lit like a flat surface (false).
+    /// Overrides the preset: true for embers and sparks, false for rain and snow.
+    #[serde(default)]
+    pub emissive: Option<bool>,
+    /// Length of the streak behind each particle, in pixels along its velocity. Overrides the
+    /// preset (5 for rain, 0 otherwise).
+    #[serde(default)]
+    pub trail_px: Option<u32>,
+    /// A particle that falls to this y dies there. Optional.
+    #[serde(default)]
+    pub ground_y: Option<f64>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far). After lighting, the layer's colour
+    /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`.
+    #[serde(default)]
+    pub depth: f64,
+}
+
+/// Where a fire's fuel burns: a strip at the base of its region.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FuelSource {
+    /// Centre x of the fuel strip (internal pixels, inside the fire's region).
+    pub x: f64,
+    /// Half width of the strip in pixels.
+    pub half_width_px: f64,
+    /// Fuel temperature, 0 (dead fire) to 2. About 1 burns like a campfire.
+    pub strength: f64,
+    /// Deterministic noise on the fuel and its sideways wobble, 0 (steady) to 1. Defaults to 0.5.
+    #[serde(default = "default_jitter")]
+    pub jitter: f64,
+}
+
+fn default_jitter() -> f64 {
+    0.5
+}
+
+/// Smoke of a fire: it forms where the flame cools and rises, lit by the scene lights.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Smoke {
+    /// Palette colours by smoke density, thin to dense (1 to 6 colours).
+    pub colors: Vec<Color>,
+    /// Highest opacity over the background, 0 to 1. Defaults to 0.75.
+    #[serde(default = "default_smoke_opacity")]
+    pub opacity: f64,
+    /// Smoke made per unit of heat lost, 0 or more. Defaults to 0.35.
+    #[serde(default = "default_smoke_amount")]
+    pub amount: f64,
+}
+
+fn default_smoke_opacity() -> f64 {
+    0.75
+}
+
+fn default_smoke_amount() -> f64 {
+    0.35
+}
+
+/// `fire` layer: a stable-fluids (Stam) simulation of velocity, temperature and smoke density on a
+/// `grid` of cells over the rectangle `x0..x1`, `y0..y1`. Each frame runs 2 steps: fuel and noise
+/// at the base, buoyancy, vorticity confinement and drag, semi-Lagrangian advection, 2 Jacobi
+/// diffusion iterations, a 16-iteration Jacobi pressure projection (open on top and on the sides,
+/// closed below), then temperature and smoke advection with cooling. Temperature maps to `ramp`,
+/// smoke density to `smoke`. Make the region taller than the flame so the smoke has room to rise.
+/// A clip that does not loop starts with the fire already burning: the simulation runs 6 s
+/// before frame 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+    /// Unique layer id. A point light can name it in `driven_by`.
+    pub id: String,
+    /// Left edge of the region (internal pixels).
+    pub x0: f64,
+    /// Top edge of the region.
+    pub y0: f64,
+    /// Right edge of the region.
+    pub x1: f64,
+    /// Bottom edge of the region; the fuel burns just above it.
+    pub y1: f64,
+    /// Simulation cells `[width, height]`, each 8 to 128. Defaults to `[64, 96]`.
+    #[serde(default = "default_fire_grid")]
+    pub grid: [u32; 2],
+    /// Fuel strip at the base.
+    pub source: FuelSource,
+    /// Palette colours by temperature, cool to hot (2 to 8 colours); a cell shows
+    /// `ramp[floor(t * len)]` once its temperature is above 0.08.
+    pub ramp: Vec<Color>,
+    /// Smoke, if any.
+    #[serde(default)]
+    pub smoke: Option<Smoke>,
+    /// Upward acceleration per unit of temperature in cells per second squared. Defaults to 60.
+    #[serde(default = "default_buoyancy")]
+    pub buoyancy: f64,
+    /// Vorticity confinement strength, 0 or more. Defaults to 2.
+    #[serde(default = "default_vorticity")]
+    pub vorticity: f64,
+    /// Temperature lost per second, as a fraction, 0 or more. Defaults to 2.2.
+    #[serde(default = "default_cooling")]
+    pub cooling_per_s: f64,
+    /// Air drag: the fraction of velocity lost per second, 0 or more. It bounds the plume's speed so
+    /// the flame reaches its steady shape within a second or two. Defaults to 1.5.
+    #[serde(default = "default_fire_drag")]
+    pub drag_per_s: f64,
+    /// Velocity diffusion in cells squared per second, 0 or more. Defaults to 0.4.
+    #[serde(default = "default_viscosity")]
+    pub viscosity: f64,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far).
+    #[serde(default)]
+    pub depth: f64,
+}
+
+fn default_fire_grid() -> [u32; 2] {
+    [64, 96]
+}
+
+fn default_buoyancy() -> f64 {
+    60.0
+}
+
+fn default_vorticity() -> f64 {
+    2.0
+}
+
+fn default_cooling() -> f64 {
+    2.2
+}
+
+fn default_fire_drag() -> f64 {
+    1.5
+}
+
+fn default_viscosity() -> f64 {
+    0.4
+}
+
+/// Which points of a cloth are nailed to the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClothPin {
+    /// The whole top row: a banner or curtain.
+    TopRow,
+    /// The whole left column: a flag on a pole.
+    LeftColumn,
+    /// Top-left and top-right points: a cape on the shoulders, a sagging cloth.
+    TopCorners,
+    /// Only the top-left point.
+    TopLeft,
+    /// Only the top-right point.
+    TopRight,
+}
+
+/// `cloth` layer: a grid of Verlet points joined by structural and shear distance constraints,
+/// laid flat at rest from `(x, y)` to the right and down. It moves in 3D (z toward the viewer): wind
+/// pushes along x and ripples along z, the quad normals come from the points' 3D positions and
+/// the picture is the x-y projection, lit by the scene lights on whichever side faces the viewer.
+/// Each of the sim's substeps per frame integrates, then relaxes the constraints 4 times (Jacobi).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cloth {
+    /// Unique layer id.
+    pub id: String,
+    /// x of the top-left point at rest (internal pixels).
+    pub x: f64,
+    /// y of the top-left point at rest.
+    pub y: f64,
+    /// Points across, 2 to 16.
+    pub cols: u32,
+    /// Points down, 2 to 16.
+    pub rows: u32,
+    /// Distance between neighbouring points at rest, in pixels.
+    pub spacing_px: f64,
+    /// Which points are pinned.
+    pub pin: ClothPin,
+    /// Palette colours, one band per row group from top to bottom (1 to 8 colours).
+    pub colors: Vec<Color>,
+    /// Gravity in pixels per second squared. Defaults to 260.
+    #[serde(default = "default_cloth_gravity")]
+    pub gravity_px_s2: f64,
+    /// Velocity damping per second, 0 or more. Defaults to 0.8.
+    #[serde(default = "default_cloth_damping")]
+    pub damping_per_s: f64,
+    /// Constraint stiffness, above 0 up to 1. Defaults to 0.45.
+    #[serde(default = "default_cloth_stiffness")]
+    pub stiffness: f64,
+    /// Wind along x (z ripples follow it). Optional.
+    #[serde(default)]
+    pub wind: Option<Wind>,
+    /// Whether lights affect the cloth. Defaults to true when the scene has any light.
+    #[serde(default)]
+    pub lit: Option<bool>,
+    /// Atmospheric depth, 0 (near, the default) to 1 (far).
+    #[serde(default)]
+    pub depth: f64,
+}
+
+fn default_cloth_gravity() -> f64 {
+    260.0
+}
+
+fn default_cloth_damping() -> f64 {
+    0.8
+}
+
+fn default_cloth_stiffness() -> f64 {
+    0.45
 }

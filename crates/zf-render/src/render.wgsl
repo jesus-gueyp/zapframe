@@ -5,20 +5,23 @@
 // D   : static scene data (u32 words, floats bit-cast). Layout is written by scene_data.rs.
 // DYN : per-frame data (crossfade slot and weight, breath shifts, star levels, light intensities,
 //       falling drops), written by the CPU every frame.
-// OCC : one word per internal pixel, 1 where a layer that occludes light covers the pixel.
-// SIM : the lake's height field, two levels (A then B) of gw * gh cells. Every frame boundary has
-//       H(t) in A and H(t - dt) in B.
+// PIX : two blocks of one u32 per internal pixel: the palette index (IDX, words 0..w*h) and, after
+//       it, 1 where a layer that occludes light covers the pixel (OCC).
+// SIM : the shared simulation state, f32 words, written only by the sim kernels. The lake's height
+//       field comes first (two levels A then B of gw * gh cells; every frame boundary has H(t) in A
+//       and H(t - dt) in B), then the step clock, then every fire and cloth; their offsets are in D
+//       (see fx.rs). Water, fire and cloth all live here so the scene needs 8 storage buffers.
 // PRE : linear colour of the last frames of the loop prewarm, the crossfade target.
+// The fire, cloth and particle code is in fx.wgsl, appended to this file.
 
 @group(0) @binding(0) var<storage, read> D: array<u32>;
 @group(0) @binding(1) var<storage, read> DYN: array<u32>;
 @group(0) @binding(2) var<storage, read_write> PLAB: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> HDR: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> IDX: array<u32>;
+@group(0) @binding(4) var<storage, read_write> PIX: array<u32>;
 @group(0) @binding(5) var<storage, read_write> OUT: array<u32>;
-@group(0) @binding(6) var<storage, read_write> OCC: array<u32>;
-@group(0) @binding(7) var<storage, read_write> SIM: array<f32>;
-@group(0) @binding(8) var<storage, read> PRE: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> SIM: array<f32>;
+@group(0) @binding(7) var<storage, read> PRE: array<vec4<f32>>;
 
 const NONE: u32 = 0xFFFFFFFFu;
 // Words per layer record (LAYER_WORDS in scene_data.rs); words 20..22 are depth, lit, occludes.
@@ -135,7 +138,7 @@ fn lights_on() -> bool { return D[7] != 0u && D[D[7]] > 0u; }
 
 fn occ_at(q: vec2<i32>) -> bool {
     if (q.x < 0 || q.y < 0 || q.x >= i32(D[0]) || q.y >= i32(D[1])) { return false; }
-    return OCC[u32(q.y) * D[0] + u32(q.x)] != 0u;
+    return PIX[D[0] * D[1] + u32(q.y) * D[0] + u32(q.x)] != 0u;
 }
 
 // March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow.
@@ -150,6 +153,14 @@ fn shadowed(p: vec2<f32>, ipx: vec2<i32>, dir: vec2<f32>, dist: f32) -> bool {
     return false;
 }
 
+// Intensity of the point light record at o this frame: the CPU's `intensity * (1 + flicker)`, times
+// the heat of the fire that drives it (word 11 is the SIM index of that heat plus 1, 0 when none).
+fn light_level(o: u32) -> f32 {
+    var l = bitcast<f32>(DYN[D[o + 10u]]);
+    if (D[o + 11u] != 0u) { l = l * SIM[D[o + 11u] - 1u]; }
+    return l;
+}
+
 // Light of the point light record at o reaching pixel p with surface normal n.
 fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
     let r = fw(o + 7u);
@@ -159,7 +170,7 @@ fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
     var k = 1.0 - dist / r;
     k = k * k;
     let ndl = max(0.0, dot(n, normalize(vec3<f32>(dv, LIGHT_H))));
-    var l = rgb3(o + 4u) * (bitcast<f32>(DYN[D[o + 10u]]) * k * ndl);
+    var l = rgb3(o + 4u) * (light_level(o) * k * ndl);
     if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
     return l;
 }
@@ -206,7 +217,7 @@ fn rim_term(b: u32, px: i32, py: i32, p: vec2<f32>) -> vec3<f32> {
         if (dist >= r || dist <= 0.0) { continue; }
         var f = 1.0 - dist / r;
         f = f * f;
-        rim += rgb3(b + 12u) * (bitcast<f32>(DYN[D[o + 10u]]) * max(0.0, dot(en, dv / dist)) * f);
+        rim += rgb3(b + 12u) * (light_level(o) * max(0.0, dot(en, dv / dist)) * f);
     }
     return rim;
 }
@@ -358,7 +369,7 @@ fn water_glints(n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
             if (dist >= r) { continue; }
             var f = 1.0 - dist / r;
             f = f * f;
-            var l = rgb3(o + 4u) * (bitcast<f32>(DYN[D[o + 10u]]) * f * glint(n, vec3<f32>(dv, LIGHT_H)));
+            var l = rgb3(o + 4u) * (light_level(o) * f * glint(n, vec3<f32>(dv, LIGHT_H)));
             if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
             g += l;
         }
@@ -425,7 +436,7 @@ fn column_light(b: u32, p: vec2<f32>, n: vec3<f32>, f: f32) -> vec3<f32> {
             // A light hangs LIGHT_H px above the surface, so its column starts that far below it.
             top = fw(lo + 2u) + LIGHT_H;
             tint = rgb3(lo + 4u);
-            level = bitcast<f32>(DYN[D[lo + 10u]]);
+            level = light_level(lo);
         }
         if (p.y <= top) { continue; }
         let hw = fw(o + 2u);
@@ -497,7 +508,7 @@ fn occlude(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (D[b] == 5u && rect_hit(b, f32(px), f32(py))) { hit = 1u; }
         if (D[b] == 6u && sprite_solid(b, px, py)) { hit = 1u; }
     }
-    OCC[gid.y * w + gid.x] = hit;
+    PIX[w * D[1] + gid.y * w + gid.x] = hit;
 }
 
 // One backdrop layer (kinds 0..3: sky, stars, disc + halo, silhouette) applied at pixel (px, py)
@@ -621,6 +632,23 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                 }
             }
+            case 7u: { // particles: the CPU rasterised them into a map of palette indices
+                let v = DYN[D[b + 1u] + gid.y * w + gid.x];
+                if (v != NONE) {
+                    col = finish(b, pal_lin(v), FLAT, px, py);
+                    dith = 0.0;
+                }
+            }
+            case 8u: { // fire and smoke
+                let r = fire_pixel(b, px, py, col);
+                col = r.rgb;
+                if (r.w > 0.5) { dith = 0.0; }
+            }
+            case 9u: { // cloth
+                let r = cloth_pixel(b, px, py, col);
+                col = r.rgb;
+                if (r.w > 0.5) { dith = 0.0; }
+            }
             default: {}
         }
     }
@@ -647,9 +675,9 @@ fn quantize(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.y * w + gid.x;
     let c = HDR[i];
     if (c.w > 0.5) {
-        IDX[i] = nearest_dither(c.rgb, gid.x, gid.y);
+        PIX[i] = nearest_dither(c.rgb, gid.x, gid.y);
     } else {
-        IDX[i] = nearest(c.rgb);
+        PIX[i] = nearest(c.rgb);
     }
 }
 
@@ -658,6 +686,6 @@ fn upscale(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = D[2];
     let ow = D[0] * s;
     if (gid.x >= ow || gid.y >= D[1] * s) { return; }
-    let idx = IDX[(gid.y / s) * D[0] + gid.x / s];
+    let idx = PIX[(gid.y / s) * D[0] + gid.x / s];
     OUT[gid.y * ow + gid.x] = D[D[6] + idx * 4u + 3u];
 }

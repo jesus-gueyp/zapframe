@@ -2,12 +2,13 @@
 //! computes the per-frame values (breath shifts, star levels) that are cheaper and more exact in f64.
 //!
 //! Word layout of the static buffer `D` (see `render.wgsl`):
-//! - header (9 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
+//! - header (10 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
 //!   lights block offset (0 when the scene has neither lights nor atmosphere), wave simulation
-//!   block offset (0 without a lit water layer)
+//!   block offset (0 without a lit water layer), global sim block offset (0 without a fire or
+//!   cloth; see `fx.rs`)
 //! - palette: 4 words per colour: linear r, g, b (f32 bits) and the packed sRGB RGBA8 output word
 //! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
-//!   5 rect, 6 sprite); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
+//!   5 rect, 6 sprite, 7 particles, 8 fire, 9 cloth); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
 //!   the rest are kind specific; a water layer has the simulation block offset (0 when it is not
 //!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour,
 //!   then words 15..19: Fresnel far and near, the offset of its reflection columns block (0 when
@@ -18,21 +19,27 @@
 //! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
 //!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
 //!   (point: x, y; directional: unit direction), linear rgb (ambient and directional pre-multiplied
-//!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity
+//!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity, `SIM`
+//!   index plus 1 of the heat of the fire that drives the light (0 when none)
 //! - simulation block: grid scale, grid w, h, lake height, wave speed, dt, damping, border band
 //!   (cells), squash far and near, border damping, lake y0, normal strength, drop count, then
 //!   4 words per drop (x, y, radius, strength)
 //! - DYN (per frame): word 0 time, word 1 the crossfade slot (`u32::MAX` when none), word 2 its
-//!   weight, then the slots the layers and lights point at
+//!   weight, then the slots the layers and lights point at; a particle layer owns one word per
+//!   internal pixel (its rasterised map)
 //! - body: stop lists, star lists, silhouette heights and the sprite atlas the layers point into
 
-use std::collections::VecDeque;
+use crate::fx::{
+    CLOCK_WORDS, CLOTH_ARRAYS, FIRE_ARRAYS, ParticlesDyn, WARMUP_S, cloth_block, fire_block,
+};
+use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use zf_scene::{
-    Anchor, Color, Layer, Light, Normals, Scene, Water, sim_substeps, snap_hz, snap_period,
+    Anchor, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Scene, Water, sim_substeps,
+    snap_hz, snap_period,
 };
 
-const HEADER_WORDS: usize = 9;
+const HEADER_WORDS: usize = 10;
 const LAYER_WORDS: usize = 24;
 /// Layer word of the atmospheric depth, then the lit flag and the occluder flag.
 const W_DEPTH: usize = 20;
@@ -63,6 +70,7 @@ pub(crate) struct SceneData {
     stars: Vec<StarsDyn>,
     sprites: Vec<SpriteDyn>,
     lights: Vec<LightDyn>,
+    particles: Vec<ParticlesDyn>,
     falling: Vec<FallingDyn>,
     splashes: Vec<SplashDyn>,
     /// Whether any light casts shadows, so the occluder pass has to run.
@@ -72,8 +80,14 @@ pub(crate) struct SceneData {
     period_s: f64,
     /// Frames of the loop crossfade (0 when not looping).
     pub blend_frames: u32,
-    /// The wave simulation of the first water layer, when the scene has lights to show it.
+    /// Frames the simulations run before frame 0: one period in a loop, `WARMUP_S` for a clip with
+    /// a fire or cloth that does not loop, else none.
+    pub warmup_frames: u32,
+    /// The stateful simulations (the first water layer's waves when the scene has lights to show
+    /// them, fires and cloths), when the scene has any.
     pub sim: Option<SimPlan>,
+    /// Whether any fire diffuses its velocity (viscosity above 0).
+    pub diffuse: bool,
 }
 
 /// Where and when the drops of one water layer fall, for the 1x2 px specks drawn before impact.
@@ -95,17 +109,30 @@ struct SplashDyn {
     launch: Vec<Vec<(f64, f64)>>,
 }
 
-/// Schedule of the wave simulation. Simulation step `s` advances the lake from `s` to `s + 1`
-/// sub-steps after frame 0; frame `f` is shown after `f * substeps` steps.
+/// Schedule of the stateful simulations. Simulation step `s` advances them from `s` to `s + 1`
+/// sub-steps after frame 0; frame `f` is shown after `f * substeps` steps. Water steps every
+/// sub-step, cloth too, fire `FIRE_STEPS_PER_FRAME` times per frame.
 pub(crate) struct SimPlan {
+    /// Lattice of the lake (0 x 0 when the scene has no simulated water).
     pub gw: u32,
     pub gh: u32,
     /// Sub-steps per frame; even, so frame boundaries always sit on the same ping-pong half.
     pub substeps: u32,
+    /// Sub-steps between two fire steps.
+    pub fire_every: u32,
     /// Steps in one loop period, 0 when the scene does not loop.
     period_steps: i64,
     /// `(step, drop index)` sorted by step: the drop hits just before that step runs.
     impacts: Vec<(i64, u32)>,
+    /// Fires and cloths, and the largest grid of each (the dispatch size covering all of them).
+    pub fires: u32,
+    pub fire_grid: (u32, u32),
+    pub cloths: u32,
+    pub cloth_grid: (u32, u32),
+    /// Words of the shared `SIM` buffer.
+    pub words: usize,
+    /// `(SIM word index, words)` written after every reset: the cloths' rest poses.
+    pub inits: Vec<(usize, Vec<f32>)>,
 }
 
 impl SimPlan {
@@ -128,9 +155,14 @@ impl SimPlan {
         self.impacts.len()
     }
 
-    /// Bytes of the ping-pong height buffer: two levels of `gw * gh` f32 cells.
+    /// Bytes of the shared simulation buffer.
     pub fn bytes(&self) -> u64 {
-        u64::from(self.gw) * u64::from(self.gh) * 8
+        self.words as u64 * 4
+    }
+
+    /// Whether the fire or cloth kernels (and the step clock) run.
+    pub fn has_fx(&self) -> bool {
+        self.fires + self.cloths > 0
     }
 }
 
@@ -188,7 +220,7 @@ fn srgb_to_linear(c: u8) -> f32 {
     l as f32
 }
 
-fn push_f(v: &mut Vec<u32>, x: f64) {
+pub(crate) fn push_f(v: &mut Vec<u32>, x: f64) {
     v.push((x as f32).to_bits());
 }
 
@@ -225,12 +257,47 @@ impl SceneData {
         let mut dyn_len = DYN_FIXED;
         let mut falling = Vec::new();
         let mut splashes = Vec::new();
+        let mut particles = Vec::new();
         let mut sim: Option<SimPlan> = None;
         let mut sim_off = 0usize;
         let frames = (cv.duration_s * f64::from(cv.fps)).round() as u32;
         let mut rng = Mulberry32::new(scene.seed);
 
-        for layer in &scene.layers {
+        // The shared SIM buffer: the lake first (so its offset is 0), then the step clock, then
+        // every fire and cloth in layer order.
+        let water_first = if has_lights {
+            scene
+                .layers
+                .iter()
+                .position(|l| matches!(l, Layer::Water(_)))
+        } else {
+            None
+        };
+        let has_fx = scene
+            .layers
+            .iter()
+            .any(|l| matches!(l, Layer::Fire(_) | Layer::Cloth(_)));
+        let mut water_block: Option<Vec<u32>> = None;
+        if let Some(Layer::Water(w)) = water_first.map(|i| &scene.layers[i]) {
+            let (plan, block) = sim_plan(scene, w, frames);
+            sim = Some(plan);
+            water_block = Some(block);
+        } else if has_fx {
+            sim = Some(sim_base(scene, frames));
+        }
+        let mut sim_words = sim.as_ref().map_or(0, |s| 2 * (s.gw * s.gh) as usize);
+        let clock_idx = sim_words;
+        if has_fx {
+            sim_words += CLOCK_WORDS;
+        }
+        let steps_per_s = sim
+            .as_ref()
+            .map_or(1.0, |s| f64::from(cv.fps) * f64::from(s.substeps));
+        let mut fire_blocks: Vec<u32> = Vec::new();
+        let mut cloth_blocks: Vec<u32> = Vec::new();
+        let mut fire_heat: HashMap<&str, usize> = HashMap::new();
+
+        for (li, layer) in scene.layers.iter().enumerate() {
             let mut l: Vec<u32> = Vec::with_capacity(LAYER_WORDS);
             // Whether lights shade this layer and whether it blocks them.
             let mut lit = false;
@@ -316,14 +383,13 @@ impl SceneData {
                     push_rgb(&mut l, color(&w.color_far));
                     push_rgb(&mut l, color(&w.color_near));
                     // Only the first water layer is simulated, and only when lights show it.
-                    let layer_sim_off = if has_lights && sim.is_none() {
-                        let (plan, block) = sim_plan(scene, w, frames);
-                        sim = Some(plan);
-                        sim_off = body_base + body.len();
-                        body.extend(block);
-                        sim_off
-                    } else {
-                        0
+                    let layer_sim_off = match (Some(li) == water_first, water_block.take()) {
+                        (true, Some(block)) => {
+                            sim_off = body_base + body.len();
+                            body.extend(block);
+                            sim_off
+                        }
+                        _ => 0,
                     };
                     l.push(layer_sim_off as u32);
                     let falling_off = dyn_len;
@@ -500,6 +566,88 @@ impl SceneData {
                     lit = s.lit.unwrap_or(has_lights);
                     occludes = sprite.occludes_light;
                 }
+                Layer::Particles(p) => {
+                    let ramp = p.ramp.iter().map(|c| color_idx(c) as u32).collect();
+                    let seed = scene.seed ^ (li as u32 + 1).wrapping_mul(0x9E37_79B1);
+                    let dynl = ParticlesDyn::new(
+                        p,
+                        ramp,
+                        seed,
+                        (cv.internal_w, cv.internal_h),
+                        dyn_len,
+                        looped.then_some(period),
+                    );
+                    l.push(7);
+                    l.push(dyn_len as u32);
+                    dyn_len += dynl.words();
+                    lit = has_lights && !p.params().emissive;
+                    particles.push(dynl);
+                }
+                Layer::Fire(f) => {
+                    let plan = sim.as_mut().expect("a fire has a simulation plan");
+                    let [gw, gh] = f.grid;
+                    let base = sim_words;
+                    sim_words += FIRE_ARRAYS * (gw * gh) as usize;
+                    let heat_idx = sim_words;
+                    sim_words += 1;
+                    let seed = scene.seed ^ (li as u32 + 1).wrapping_mul(0x9E37_79B1);
+                    let block = body_base + body.len();
+                    body.extend(fire_block(f, base, heat_idx, cv.fps, seed));
+                    fire_blocks.push(block as u32);
+                    fire_heat.insert(f.id.as_str(), heat_idx);
+                    plan.fires += 1;
+                    plan.fire_grid = (plan.fire_grid.0.max(gw), plan.fire_grid.1.max(gh));
+                    l.push(8);
+                    for v in [f.x0, f.y0, f.x1, f.y1] {
+                        push_f(&mut l, v);
+                    }
+                    l.push(block as u32);
+                    l.push((body_base + body.len()) as u32);
+                    l.push(f.ramp.len() as u32);
+                    for c in &f.ramp {
+                        push_rgb(&mut body, color(c));
+                    }
+                    match &f.smoke {
+                        Some(sm) => {
+                            l.push((body_base + body.len()) as u32);
+                            l.push(sm.colors.len() as u32);
+                            push_f(&mut l, sm.opacity);
+                            for c in &sm.colors {
+                                push_rgb(&mut body, color(c));
+                            }
+                        }
+                        None => l.extend([0, 0, 0]),
+                    }
+                    // Only the smoke is lit; the flame is emissive.
+                    lit = has_lights && f.smoke.is_some();
+                }
+                Layer::Cloth(c) => {
+                    let plan = sim.as_mut().expect("a cloth has a simulation plan");
+                    let base = sim_words;
+                    sim_words += CLOTH_ARRAYS * 3 * (c.cols * c.rows) as usize;
+                    let init = cloth_block(c, base, 1.0 / steps_per_s, looped.then_some(period));
+                    let block = body_base + body.len();
+                    body.extend(init.block);
+                    cloth_blocks.push(block as u32);
+                    plan.inits.push((base, init.state));
+                    plan.cloths += 1;
+                    plan.cloth_grid =
+                        (plan.cloth_grid.0.max(c.cols), plan.cloth_grid.1.max(c.rows));
+                    l.push(9);
+                    l.push(block as u32);
+                    l.push((body_base + body.len()) as u32);
+                    l.push(c.colors.len() as u32);
+                    for col in &c.colors {
+                        push_rgb(&mut body, color(col));
+                    }
+                    // Screen box that holds every point the cloth can reach.
+                    let span = c.spacing_px * f64::from(c.cols - 1).hypot(f64::from(c.rows - 1));
+                    let reach = 2.2 * span + 2.0;
+                    for v in [c.x - reach, c.y - reach, c.x + reach, c.y + reach] {
+                        push_f(&mut l, v);
+                    }
+                    lit = c.lit.unwrap_or(has_lights);
+                }
             }
             // Common words, after the kind specific ones.
             l.resize(W_DEPTH, 0);
@@ -516,12 +664,39 @@ impl SceneData {
                 looped.then_some(period),
                 &mut dyn_len,
                 &mut lights_dyn,
+                &fire_heat,
             );
             body.extend(block);
             off
         } else {
             0
         };
+
+        let warmup_frames = if looped {
+            frames
+        } else if has_fx {
+            (WARMUP_S * f64::from(cv.fps)).round() as u32
+        } else {
+            0
+        };
+        // Global sim block: the clock and the block of every fire and cloth (see `fx.rs`).
+        let sims_off = match &sim {
+            Some(plan) if plan.has_fx() => {
+                let off = body_base + body.len();
+                let first_step = -i64::from(warmup_frames) * i64::from(plan.substeps);
+                body.extend([clock_idx as u32, first_step as i32 as u32]);
+                push_f(&mut body, 1.0 / steps_per_s);
+                body.extend([plan.fires, plan.cloths, 0, 0, 0]);
+                body.extend(&fire_blocks);
+                body.extend(&cloth_blocks);
+                off
+            }
+            _ => 0,
+        };
+        if let Some(plan) = sim.as_mut() {
+            plan.words = sim_words;
+            plan.fire_every = (plan.substeps / FIRE_STEPS_PER_FRAME).max(1);
+        }
 
         let mut words = Vec::with_capacity(body_base + body.len());
         words.extend([
@@ -534,6 +709,7 @@ impl SceneData {
             HEADER_WORDS as u32,
             lights_off as u32,
             sim_off as u32,
+            sims_off as u32,
         ]);
         for (i, c) in rgb.iter().enumerate() {
             push_rgb(&mut words, lin(i));
@@ -556,8 +732,10 @@ impl SceneData {
             sprites: sprites_dyn,
             falling,
             splashes,
+            particles,
             looped,
             period_s: period,
+            warmup_frames,
             blend_frames: if looped {
                 ((cv.loop_crossfade_s * f64::from(cv.fps)).round() as u32)
                     .clamp(1, (frames / 2).max(1))
@@ -565,6 +743,10 @@ impl SceneData {
                 0
             },
             sim,
+            diffuse: scene
+                .layers
+                .iter()
+                .any(|l| matches!(l, Layer::Fire(f) if f.viscosity > 0.0)),
             has_shadows: scene
                 .lights
                 .iter()
@@ -629,6 +811,9 @@ impl SceneData {
                 }
             }
         }
+        for p in &self.particles {
+            p.fill(t, &mut out[p.off..p.off + p.words()]);
+        }
         for s in &self.sprites {
             let shift = if s.period > 0.0 {
                 (s.amplitude * (0.5 - 0.5 * (TAU * t / s.period).cos())).round() as i32
@@ -656,19 +841,40 @@ impl SceneData {
     }
 }
 
+/// A schedule with no water: the sub-steps per frame and the loop period, nothing simulated yet.
+/// `fire_every` and `words` are filled in once every layer has been placed.
+fn sim_base(scene: &Scene, frames: u32) -> SimPlan {
+    let cv = &scene.canvas;
+    let substeps = sim_substeps(cv.fps);
+    SimPlan {
+        gw: 0,
+        gh: 0,
+        substeps,
+        fire_every: 1,
+        period_steps: if cv.looped {
+            i64::from(frames) * i64::from(substeps)
+        } else {
+            0
+        },
+        impacts: Vec::new(),
+        fires: 0,
+        fire_grid: (0, 0),
+        cloths: 0,
+        cloth_grid: (0, 0),
+        words: 0,
+        inits: Vec::new(),
+    }
+}
+
 /// The simulation schedule and its parameter block (see the module docs) for water layer `w`.
 fn sim_plan(scene: &Scene, w: &Water, frames: u32) -> (SimPlan, Vec<u32>) {
     let cv = &scene.canvas;
     let gs = w.sim.grid_scale;
     let gw = cv.internal_w * gs;
     let gh = ((w.y1 - w.y0) * f64::from(gs)).ceil() as u32;
-    let substeps = sim_substeps(cv.fps);
+    let base = sim_base(scene, frames);
+    let (substeps, period_steps) = (base.substeps, base.period_steps);
     let steps_per_s = f64::from(cv.fps) * f64::from(substeps);
-    let period_steps = if cv.looped {
-        i64::from(frames) * i64::from(substeps)
-    } else {
-        0
-    };
     let mut block = vec![gs, gw, gh];
     for v in [
         w.y1 - w.y0,
@@ -711,9 +917,8 @@ fn sim_plan(scene: &Scene, w: &Water, frames: u32) -> (SimPlan, Vec<u32>) {
         SimPlan {
             gw,
             gh,
-            substeps,
-            period_steps,
             impacts,
+            ..base
         },
         block,
     )
@@ -732,6 +937,7 @@ fn light_block(
     loop_s: Option<f64>,
     dyn_len: &mut usize,
     dyn_lights: &mut Vec<LightDyn>,
+    fire_heat: &HashMap<&str, usize>,
 ) -> Vec<u32> {
     let mut b = Vec::new();
     b.push(scene.lights.len() as u32);
@@ -784,6 +990,10 @@ fn light_block(
                         .collect(),
                 });
                 *dyn_len += 1;
+                // A light driven by a fire reads that fire's heat from SIM (index plus 1).
+                if let Some(heat) = p.driven_by.as_deref().and_then(|id| fire_heat.get(id)) {
+                    l.push(*heat as u32 + 1);
+                }
             }
         }
         l.resize(LIGHT_WORDS, 0);

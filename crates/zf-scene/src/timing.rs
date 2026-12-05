@@ -75,6 +75,28 @@ pub fn loop_snaps(scene: &Scene) -> Vec<Snap> {
                     );
                 }
             }
+            Layer::Particles(p) => {
+                if let Some(w) = &p.wind {
+                    push(
+                        format!("/layers/{i}/wind/gust_hz"),
+                        "wind gust frequency",
+                        "Hz",
+                        w.gust_hz,
+                        snap_hz(w.gust_hz, t),
+                    );
+                }
+            }
+            Layer::Cloth(c) => {
+                if let Some(w) = &c.wind {
+                    push(
+                        format!("/layers/{i}/wind/gust_hz"),
+                        "wind gust frequency",
+                        "Hz",
+                        w.gust_hz,
+                        snap_hz(w.gust_hz, t),
+                    );
+                }
+            }
             Layer::SpriteInstance(s) => {
                 if let Some(b) = &s.breath {
                     push(

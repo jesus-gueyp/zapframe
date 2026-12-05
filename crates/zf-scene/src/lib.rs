@@ -4,11 +4,13 @@
 //! JSON-pointer paths. `validate` then checks the rules JSON Schema cannot express and collects every
 //! error with an actionable hint.
 
+mod fx;
 mod model;
 mod parse;
 mod timing;
 mod validate;
 
+pub use fx::{CLOTH_MAX_SIDE, FIRE_GRID, FIRE_STEPS_PER_FRAME, MAX_PARTICLES, ParticleParams};
 pub use model::*;
 pub use parse::parse_str;
 pub use timing::{SIM_MAX_DT, Snap, loop_snaps, sim_substeps, snap_hz, snap_period};

@@ -14,18 +14,29 @@ canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
 - Every frame is a pure function of its number `n` and the scene. Rendering frame `n` twice, in any
   call order, gives identical bytes on the same machine (`render_frame(n)` replays the simulation
   from its start when it is behind).
-- RNG is mulberry32. Stars draw from `seed`, a silhouette from its own `seed`, and the splash of drop
-  `i` from `mulberry32(seed + i + 1)`.
-- Loop orders are fixed: layers back to front, lights and drops in scene order.
+- RNG is mulberry32. Stars draw from `seed`, a silhouette from its own `seed`, the splash of drop
+  `i` from `mulberry32(seed + i + 1)` and every particle spawn from its own mulberry32 stream (see
+  Particles). The fire's noise is a lattice hash of its cell and the step clock, never a stateful
+  generator.
+- Loop orders are fixed: layers back to front, lights and drops in scene order. No simulation uses
+  atomics or any order-dependent float accumulation: every kernel writes only its own cell or point,
+  and the one reduction (the fire's heat) is summed by a single thread in row-major order.
+- Stateful simulations (water, fire, cloth) advance only through the frame steps, never through the
+  frame being asked for, so `render_frame(n)` in any order equals `render_all`.
 
 ## Perfect loop (`canvas.loop: true`)
 
 - Analytic signals are periodic over the duration `T`: star twinkle and light flicker frequencies
-  snap to the nearest `k / T` and breath periods to `T / k`. Each snap is a `scene.loop.snapped`
-  warning; a scene that already sits on the grid has no warnings.
+  snap to the nearest `k / T`, breath periods to `T / k` and the gust frequency of every wind
+  (particles, cloth) to the nearest `k / T`. Each snap is a `scene.loop.snapped` warning; a scene
+  that already sits on the grid has no warnings.
 - Events repeat every `T`: a drop at `t_impact` also acts at `t_impact - T`, so frame 0 already carries
   the ripples and splash of an impact late in the previous period.
-- Stateful simulations prewarm over one period before frame 0.
+- Particles are periodic by construction (see Particles): the picture at `t + T` is the picture at
+  `t`, so their crossfade blends identical frames.
+- Stateful simulations (water, fire, cloth) prewarm over one period before frame 0. A clip that does
+  not loop still runs its fires and cloths for 6 s before frame 0, so it starts burning and settled
+  rather than from a cold, flat start.
 - The last `loop_crossfade_s` (default 0.5 s) blends, in linear light before quantization, toward the
   prewarm frames one period back, so frame `N - 1` flows into frame 0. `zf_render::loop_seam` measures
   the seam: the change from the last to the first frame divided by the change from the last-but-one to
@@ -37,11 +48,13 @@ Applies to `rect` layers with `lit: true`, lit sprites and the water of a scene 
 scene without lights renders every layer flat, byte for byte as before lights existed.
 
 - `lit = albedo * (ambient + sum directional * max(0, n.dir) + sum point)`.
+- A point light can be driven by a fire (see Fire-driven light).
 - Ambient and directional colours are pre-multiplied by their `strength`. Flat surfaces use
   `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge.
 - Point light: `color * I(t) * (1 - d/radius)^2 * n.L` for `d < radius`, where `L` points to the light
   raised `12` px in front of the canvas (so flat surfaces dim with distance but never go black next
-  to the light) and `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`.
+  to the light) and `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`, times the heat of the
+  fire that drives the light, if any.
 - Shadows: with `casts_shadows`, march 1 px steps from the pixel toward the light; an occluder pixel
   other than the pixel's own multiplies that light's term by `shadow_strength` (default 0.15).
   Occluders are rects with `occludes_light` and sprites with `occludes_light`.
@@ -135,13 +148,123 @@ water layer:
   `life_s` or when they fall back to their spawn height.
 - With a loop the same events repeat every `T`, including the part of a splash that crosses the seam.
 
+## Particles
+
+A `particles` layer is an emitter of 1 or 2 px specks (`kind` presets: embers, sparks, rain, snow;
+every field of the layer overrides its preset; see the schema for the preset values). A particle's
+state is a closed form of time, so there is no GPU state, any frame is exact and a loop repeats
+exactly.
+
+- Slots and cycle: the emitter has `N = ceil(rate * life_max)` slots (at most 2048). Slot `i` is
+  reborn every `C = N / rate` seconds at the phase `o_i = mulberry32(mix(seed, i, 0xFFFFFFFF)) * C`.
+  `seed` is `scene.seed ^ ((layer index + 1) * 0x9E3779B1)` and `mix` is the Murmur3 finaliser of
+  `seed`, `i` and the cycle number.
+- With a loop, `C` becomes `T / m` where `m = round(T / C)` clamped to `1..floor(T / life_max)`: every
+  slot is reborn a whole number of times per period and the spawn stream index is the cycle number
+  modulo `m`, so the state at `t + T` equals the state at `t`. The effective rate is then
+  `N / C`, close to the asked one.
+- At time `t`: `k = floor((t - o_i) / C)`, `age = t - o_i - k * C`. The spawn is drawn from
+  `mulberry32(mix(seed, i, k))` in this order: lifetime in `life_s`, two numbers for the position
+  (`line`: the first along the segment; `rect`: x then y; `point`: unused), then `vx`, `vy` in their
+  ranges. A particle with `age >= life` is not shown. Before frame 0 particles already exist (a clip
+  starts in steady state).
+- Motion, with `kd = drag`, `g = gravity`: `x = x0 + vx (1 - e^(-kd a)) / kd`,
+  `y = y0 + (vy - g/kd)(1 - e^(-kd a)) / kd + (g/kd) a` (`x0 + vx a`, `y0 + vy a + g a^2 / 2` without
+  drag), plus the wind, which drag does not damp: with `A(t) = accel * (1 + gust * sin(w t + phase))`
+  the displacement is the double integral of `A` from the particle's birth time (closed form), so a
+  gust moves particles that were born before it. A particle at or below `ground_y` is gone.
+- Drawing: the head is the pixel `floor(x), floor(y)` (2x2 from there for `size_px: 2`); a trail adds
+  the pixels `head - j * v / |v|` for `j = 1..trail_px` along the velocity at that age. The colour
+  is `ramp[floor(age / life * len)]`. Later slots overwrite earlier ones. The CPU rasterises all of
+  it into a per-frame map of palette indices; the compose pass draws it in layer order. Emissive
+  particles ignore the lights; the others take the flat-surface lighting of any lit layer.
+
+## Fire and smoke
+
+A `fire` layer is a Stam stable-fluids solver (velocity `u, v`, temperature `T`, smoke density `S`)
+on a `grid` of `gw x gh` cells stretched over the region `x0..x1`, `y0..y1`. Units are cells and
+seconds. One simulation step is `dt = 1 / (2 fps)`: two per frame, at sub-steps `0` and `substeps / 2`
+of the frame's `substeps` (4 at 60 fps). Per step, in this order:
+
+1. Fuel: in the bottom 3 rows, within `half_width` of the fuel centre, `T = max(T, f * m)` with
+   `m = 1 - (dx / half_width)^2` and `f = strength * ((1 - jitter) + 2 * jitter * noise)`; the noise is
+   value noise of `(0.3 x, 9 t)`. The fuel's air also wobbles sideways: `u` moves 25 % of the way (times
+   `m`) toward `jitter * 10 * (2 noise' - 1)`, another noise field.
+2. Curl `w = dv/dx - du/dy` (central differences), then forces: vorticity confinement
+   `eps * (N_y w, -N_x w)` with `N` the normalised gradient of `|w|`, buoyancy `-buoyancy * T` on `v`
+   (up is negative y), and drag: `(u, v) *= 1 - drag * dt`.
+3. Semi-Lagrangian advection of `(u, v)` (bilinear back-trace, clamped).
+4. If `viscosity > 0`, two Jacobi iterations of `(1 + 4a) x = b + a * sum(neighbours)` with
+   `a = viscosity * dt`.
+5. Projection: divergence, 16 Jacobi pressure iterations from zero pressure, subtract the gradient.
+   Pressure is 0 above the top row and beyond the left and right edges (air flows in at the sides and
+   out of the top) and mirrored below (the ground).
+6. Advection of `T` and `S`: `lost = T * min(cooling * dt, 1)`, `T -= lost`,
+   `S = S * (1 - dissipation * dt) + amount * lost` with smoke dissipation 1 per second and
+   `amount` from `smoke` (0.35 when the fire has no `smoke` block: the flame never depends on whether
+   smoke is drawn).
+
+Rendering at the pixel centre, sampling the grid bilinearly:
+
+- Smoke first: with `s = clamp(S, 0, 1)`, the colour `smoke.colors[min(floor(s * len), len - 1)]` is lit
+  like a flat surface and mixed over the layers below by `s * opacity`, faded over the outer 14 % of
+  the region's sides and top so it never ends at a hard edge. Its alpha mix is the only blending;
+  quantization to the palette follows.
+- Then the flame, emissive and opaque: where `T > 0.08` the pixel is
+  `ramp[floor(clamp(T, 0, 0.9999) * len)]`.
+
+### Fire-driven light
+
+A point light with `driven_by: "<fire id>"` has the intensity
+`intensity * (1 + flicker) * heat`. Once per frame, before compose, one GPU thread sums `T` over the
+lower 40 % of the fire's rows in row-major order and writes
+`heat = clamp(mean T / 0.18, 0, 3)` to the shared simulation buffer; the lighting reads it in the same
+frame (no readback). A default campfire sits near 1; strength 0 is 0, so the light goes dark. The heat
+is calibrated for the default buoyancy, cooling and drag.
+
+## Cloth
+
+A `cloth` layer is a grid of `cols x rows` Verlet points, `spacing_px` apart, laid flat at rest from
+`(x, y)` to the right and down, each point holding a position, its previous position and a scratch
+position in 3D (z toward the viewer). A tiny fixed z offset per point (`(((7 i + 13 j) mod 11) / 11 - 0.5) * 0.4`
+px) lets gravity fold the sheet out of its plane. Per sub-step (`dt = 1 / (fps * substeps)`):
+
+- Pinned points (`pin`: `top_row`, `left_column`, `top_corners`, `top_left`, `top_right`) are held at
+  their rest position.
+- Integrate: `p' = p + (p - prev) * (1 - damping * dt) + a dt^2` with
+  `a = (wind_x, gravity, wind_z)`, `wind_x = accel * (1 + gust * sin(w t + phase))` and
+  `wind_z = accel * (0.3 + 0.7 * sin(2 pi f_z t - 0.6 i + phase))`, a ripple travelling across the
+  columns at `f_z = 3 * gust_hz` (0.8 Hz without a gust, snapped to `k / T` in a loop).
+- 8 Jacobi relaxations (so the result is in the current buffer) of the structural (distance
+  `spacing`) and shear (`spacing * sqrt 2`) constraints: a point moves by
+  `stiffness / 2 * sum((rest - length) * unit)` over its constraints, each counting 0.5, or 1 when the
+  other end is pinned.
+
+Rendering is the x-y projection, quad by quad as two triangles under the pixel centre; where the
+sheet folds over itself the largest z wins. The normal is the interpolated smooth normal of the
+points (`cross(p[i+1] - p[i-1], p[j+1] - p[j-1])`), turned to face the viewer, and lights shade the
+band colour `colors[floor(row / (rows - 1) * len)]` by it (flat when the scene has no lights or `lit`
+is false).
+
+## Simulation buffer and cost
+
+Water, fire and cloth keep their state in one `SIM` storage buffer (`f32` words): the lake's two
+height levels first, then the step clock, then each fire (12 arrays of cells: `u v T S`, the same four
+as scratch, two pressures, divergence, curl, and one heat word) and each cloth (3 arrays of points).
+Offsets live in the scene's word buffer. The renderer binds 8 storage buffers per shader stage (the
+WebGPU default), so adapters with default limits, software ones included, run it. All simulation
+kernels of a frame run in one compute pass; a kernel takes the fire or cloth number from the
+workgroup's z index, so every fire and every cloth advance in the same dispatch. A 10 s, 60 fps clip with a 64x96 fire,
+300 embers and a 12x12 flag renders 600 frames in under a second on an Apple M4.
+
 ## Layers
 
 Back to front, as in v1: sky gradient (linear RGB gradient), stars (1 px, level
 `min_level + (1 - min_level) * (0.5 + 0.5 * sin(2 pi f t + phi))`, added onto the sky), disc with
 additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` wide, heights from the
 silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
-sprites. A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
+sprites; the effect layers (`particles`, `fire`, `cloth`) are drawn in layer order like any other.
+A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
 8 px above. Sprite breath shifts the rows in `rows` up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
 row above it.
