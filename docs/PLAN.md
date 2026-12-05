@@ -12,7 +12,7 @@ Status: plan, not started. Decisions are recorded in `docs/adr/`.
 | # | Topic | Decision | ADR |
 |---|---|---|---|
 | D1 | Orchestrator brain | The **host agent** orchestrates (grilling, task split, validation loops). zapframe is the engine: CLI + MCP server + skills/agents installed per runtime, in the style of `elvisgastelum/agent-config`. No LLM API keys inside zapframe. | 0001 |
-| D2 | Render engine | **Pending bake-off (M0.5).** Candidate A: Rust + wgpu renders the pixel layer, HyperFrames composes. Candidate B: HyperFrames only (canvas/WebGL2 inside Chromium), Rust orchestrates and exports. Decided by the user from the comparison in §7.1. | 0002 |
+| D2 | Render engine | **Rust + wgpu** renders the pixel layer on the GPU; **HyperFrames** composes text, hook titles and drafts. Chosen by the user after the M0.5 bake-off (§7.1): same image, 11x faster render, flat cost as the simulation grows. | 0002 |
 | D3 | Audio sources | **User recordings, supplied as files** (zapframe does not record; voice FX applied), and **procedural music**. Ambience and SFX come from **earshot**. No TTS, no third-party music in v1. | 0003 |
 | D4 | Publishing | **Assisted, not automated.** zapframe opens each network's upload page in the T3 side-panel browser with the file and texts ready; the user signs in and clicks. No credentials, no tokens, no web automation (TikTok, YouTube and Meta terms forbid automated access; Meta allows programmatic access only through its APIs). The browser profile is ephemeral and deleted afterwards. | 0004 |
 | D5 | Copy | Descriptions and hashtags are **bilingual, es and en**, per network. | — |
@@ -21,7 +21,7 @@ Status: plan, not started. Decisions are recorded in `docs/adr/`.
 | D8 | Metadata | Output files carry **no AI-related metadata**. Encoder tags and SEI are stripped too, and a verifier proves it. | 0006 |
 | D9 | Hardware floor | Integrated GPUs and Intel Macs are supported (slower renders are acceptable). | — |
 | D10 | Art styles | Pixel art only in v1. Other styles (ASCII first) come after M8; no plug-in boundary is built before then. | — |
-| D11 | Repo visibility | The GitHub repo starts **private**, with the plan and ADRs included. It becomes public (D7) only when the user says so. | — |
+| D11 | Repo visibility | The GitHub repo is **public** with the plan and ADRs included (user, 2026-12-04: "hazlo publico"). | — |
 
 ## 2. Architecture
 

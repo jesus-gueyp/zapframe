@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en" data-resolution="portrait">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <script src="src/vendor/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1080px; height: 1920px; overflow: hidden; background: #000; }
+      #root { position: relative; width: 1080px; height: 1920px; }
+      #cv { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; image-rendering: pixelated; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="lake-drop" data-start="0" data-duration="6" data-width="1080" data-height="1920" data-fps="60">
+      <canvas id="cv" class="clip" data-start="0" data-duration="6" data-track-index="0" width="1080" height="1920"></canvas>
+    </div>
+    <script src="src/scene-data.js"></script>
+    <script src="src/lake.js"></script>
+    <script>
+      // One paused GSAP timeline drives a proxy time; onUpdate redraws frame n = round(t*60) on every seek.
+      (function () {
+        const canvas = document.getElementById('cv');
+        const ctx = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' });
+        ctx.imageSmoothingEnabled = false;
+        const R = LakeDrop.create(window.LAKE_SCENE);
+        const img = ctx.createImageData(R.OW, R.OH);
+        const u32 = new Uint32Array(img.data.buffer);
+        const paint = function (t) {
+          R.blit(R.render(Math.round(t * 60)), u32);
+          ctx.putImageData(img, 0, 0);
+        };
+        const P = { t: 0 };
+        const tl = gsap.timeline({ paused: true });
+        tl.to(P, { t: 6, duration: 6, ease: 'none', onUpdate: function () { paint(P.t); } }, 0);
+        window.__timelines = window.__timelines || {};
+        window.__timelines['lake-drop'] = tl;
+        paint(0);
+      })();
+    </script>
+  </body>
+</html>
