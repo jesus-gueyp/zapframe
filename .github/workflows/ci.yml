@@ -58,7 +58,18 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
+        if: runner.os != 'Windows'
+        timeout-minutes: 40
         run: cargo test --workspace
+      # The Windows runner only has WARP (software Dx12), which takes hours on the 10 s
+      # simulation scenes. Windows runs every non-GPU test plus the light GPU suites; the heavy
+      # sim suites run on Linux (lavapipe) and macOS (Metal) until a Windows GPU runner exists.
+      - name: test (Windows, light GPU suites)
+        if: runner.os == 'Windows'
+        timeout-minutes: 40
+        run: |
+          cargo test --workspace --exclude zf-render
+          cargo test -p zf-render --lib --test render --test lighting
       - name: backtrace a crashing GPU test (Linux)
         if: failure() && runner.os == 'Linux'
         run: |
