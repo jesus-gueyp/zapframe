@@ -1,0 +1,20 @@
+[package]
+name = "zf-project"
+description = "Project store and phase state for zapframe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+zf-core.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
