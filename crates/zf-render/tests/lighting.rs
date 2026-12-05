@@ -123,6 +123,42 @@ fn point_light_brightens_near_pixels_and_is_zero_at_the_radius() {
 }
 
 #[test]
+fn a_taller_light_reaches_flat_surfaces_further_away() {
+    // A flat surface is lit by n.L = h / sqrt(d^2 + h^2): at 90 px the default height of 12 gives
+    // 0.13, a light 60 px up gives 0.55. Near the light both are close to 1.
+    let lights = |extra: &str| {
+        format!(
+            "{AMBIENT}, {}",
+            point("p", 100.0, 200.0, "#ffffff", 150.0, 5.0, extra)
+        )
+    };
+    let (Some(mut low), Some(mut high)) = (
+        renderer(&scene(FLOOR, &lights(""), "", "")),
+        renderer(&scene(FLOOR, &lights(r#", "height_px": 60"#), "", "")),
+    ) else {
+        return;
+    };
+    let (fl, fh) = (frame(&mut low, 0), frame(&mut high, 0));
+    let far = (sum(px(&fl, 190, 200)), sum(px(&fh, 190, 200)));
+    assert!(
+        far.1 > far.0,
+        "90 px away: height 60 gives {} vs {}",
+        far.1,
+        far.0
+    );
+    // The default is 12: leaving the field out and writing it are the same picture.
+    let (Some(mut twelve),) = (renderer(&scene(
+        FLOOR,
+        &lights(r#", "height_px": 12"#),
+        "",
+        "",
+    )),) else {
+        return;
+    };
+    assert!(frame(&mut twelve, 0) == fl, "height_px 12 is the default");
+}
+
+#[test]
 fn two_coloured_lights_sum() {
     let lights = format!(
         "{}, {}",

@@ -26,9 +26,9 @@
 const NONE: u32 = 0xFFFFFFFFu;
 // Words per layer record (LAYER_WORDS in scene_data.rs); words 20..22 are depth, lit, occludes.
 const LW: u32 = 24u;
-// Height of point lights in front of the canvas, in pixels: a flat surface (n = 0,0,1) is lit by
-// n.L = H / sqrt(d^2 + H^2), so it dims with distance but never goes black next to the light.
-const LIGHT_H: f32 = 12.0;
+// A point light hangs `height_px` (word 3 of its record, 12 by default) in front of the canvas: a
+// flat surface (n = 0,0,1) is lit by n.L = H / sqrt(d^2 + H^2), so it dims with distance but never
+// goes black next to the light.
 const FLAT = vec3<f32>(0.0, 0.0, 1.0);
 
 fn fw(i: u32) -> f32 { return bitcast<f32>(D[i]); }
@@ -169,7 +169,7 @@ fn point_term(o: u32, p: vec2<f32>, ipx: vec2<i32>, n: vec3<f32>) -> vec3<f32> {
     if (dist >= r) { return vec3<f32>(0.0); }
     var k = 1.0 - dist / r;
     k = k * k;
-    let ndl = max(0.0, dot(n, normalize(vec3<f32>(dv, LIGHT_H))));
+    let ndl = max(0.0, dot(n, normalize(vec3<f32>(dv, fw(o + 3u)))));
     var l = rgb3(o + 4u) * (light_level(o) * k * ndl);
     if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
     return l;
@@ -369,7 +369,7 @@ fn water_glints(n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>) -> vec3<f32> {
             if (dist >= r) { continue; }
             var f = 1.0 - dist / r;
             f = f * f;
-            var l = rgb3(o + 4u) * (light_level(o) * f * glint(n, vec3<f32>(dv, LIGHT_H)));
+            var l = rgb3(o + 4u) * (light_level(o) * f * glint(n, vec3<f32>(dv, fw(o + 3u))));
             if (D[o + 9u] == 1u && dist > 0.0 && shadowed(p, ipx, dv / dist, dist)) { l = l * fw(o + 8u); }
             g += l;
         }
@@ -433,8 +433,8 @@ fn column_light(b: u32, p: vec2<f32>, n: vec3<f32>, f: f32) -> vec3<f32> {
         } else {
             let lo = D[7] + 8u + D[o + 1u] * 12u;
             sx = fw(lo + 1u);
-            // A light hangs LIGHT_H px above the surface, so its column starts that far below it.
-            top = fw(lo + 2u) + LIGHT_H;
+            // A light hangs its height above the surface, so its column starts that far below it.
+            top = fw(lo + 2u) + fw(lo + 3u);
             tint = rgb3(lo + 4u);
             level = light_level(lo);
         }

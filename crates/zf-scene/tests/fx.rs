@@ -261,6 +261,21 @@ fn fire_fields_are_checked() {
         );
     }
     expect(
+        &at("/layers/1/smoke/start_px", json!(-3)),
+        "scene.fire.smoke",
+        "/layers/1/smoke",
+    );
+    for (f, v) in [("flame_min", json!(1.5)), ("lick", json!(-1))] {
+        expect(
+            &at(&format!("/layers/1/{f}"), v),
+            "scene.fire.param",
+            &format!("/layers/1/{f}"),
+        );
+    }
+    // The defaults keep the flame as it was before these two fields existed.
+    assert!(errors(&at("/layers/1/flame_min", json!(0.2))).is_empty());
+    assert!(errors(&at("/layers/1/lick", json!(0.8))).is_empty());
+    expect(
         &at("/layers/1/smoke/colors/0", json!(77)),
         "scene.color.index_out_of_range",
         "/layers/1/smoke/colors/0",
@@ -414,6 +429,7 @@ fn the_schema_names_the_new_layers_and_their_fields() {
         "source",
         "half_width_px",
         "smoke",
+        "start_px",
         "buoyancy",
         "vorticity",
         "pin",

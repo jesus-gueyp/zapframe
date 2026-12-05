@@ -51,9 +51,14 @@ fn scene_json(duration_s: f64, looped: bool, layers: &str, lights: &str) -> Stri
 
 const FIRE: &str = r##"{ "type": "fire", "id": "fire", "x0": 100, "y0": 200, "x1": 170, "y1": 330,
       "source": { "x": 135, "half_width_px": 8, "strength": STRENGTH },
-      "ramp": [32, 33, 34], "smoke": SMOKE }"##;
+      "ramp": [32, 33, 34], "smoke": SMOKE EXTRA }"##;
 
 fn fire_layer(strength: f64, smoke: bool) -> String {
+    fire_layer_with(strength, smoke, "")
+}
+
+/// A fire layer with extra fields, e.g. `, "flame_min": 0.5`.
+fn fire_layer_with(strength: f64, smoke: bool, extra: &str) -> String {
     let smoke = if smoke {
         r#"{ "colors": [35], "opacity": 0.9 }"#
     } else {
@@ -61,6 +66,7 @@ fn fire_layer(strength: f64, smoke: bool) -> String {
     };
     FIRE.replace("STRENGTH", &strength.to_string())
         .replace("SMOKE", smoke)
+        .replace("EXTRA", extra)
 }
 
 fn parse(json: &str) -> Scene {
@@ -367,6 +373,127 @@ fn smoke_forms_above_the_flame_and_a_dead_fire_shows_nothing() {
     // Strength 0: no fuel, so no flame and no smoke anywhere; the frame is the bare backdrop.
     assert!(find(&fc, &FLAME, WHOLE).is_empty());
     assert!(fc == frame(&mut renderer(&scene_json(6.0, false, "", "")).unwrap(), 300));
+}
+
+#[test]
+fn smoke_start_keeps_the_base_of_the_fire_clear() {
+    // The fire's region ends at y 330. With `start_px` 30 no smoke shows in its lowest 30 rows
+    // (the frame there equals the smokeless one: the flame never depends on the smoke), while
+    // without it the smoke hangs around the flame's foot.
+    let smoky = |start: &str| {
+        let layer = FIRE
+            .replace("STRENGTH", "1")
+            .replace(
+                "SMOKE",
+                &format!(r#"{{ "colors": [35], "opacity": 0.9 {start} }}"#),
+            )
+            .replace("EXTRA", "");
+        scene_json(6.0, false, &layer, "")
+    };
+    let bare = scene_json(6.0, false, &fire_layer(1.0, false), "");
+    let Some(mut free) = renderer(&smoky("")) else {
+        return;
+    };
+    let mut gated = renderer(&smoky(r#", "start_px": 30"#)).unwrap();
+    let mut none = renderer(&bare).unwrap();
+    let (ff, fg, fn_) = (
+        frame(&mut free, 300),
+        frame(&mut gated, 300),
+        frame(&mut none, 300),
+    );
+    let foot = |a: &[u8], b: &[u8]| {
+        (300..330)
+            .flat_map(|y| (100..170).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(a, x, y) != px(b, x, y))
+            .count()
+    };
+    assert!(
+        foot(&ff, &fn_) > 20,
+        "smoke hangs around the foot of the fire without `start_px`"
+    );
+    assert_eq!(foot(&fg, &fn_), 0, "no smoke in the lowest 30 rows");
+    let above = (0..290)
+        .flat_map(|y| (100..170).map(move |x| (x, y)))
+        .filter(|&(x, y)| px(&fg, x, y) != px(&fn_, x, y))
+        .count();
+    assert!(above > 20, "the plume still shows above ({above} pixels)");
+}
+
+/// A flat white point light next to the fire, the same ambient light, and no other light.
+const AMBIENT: &str = r#"{ "type": "ambient", "id": "a", "color": 31, "strength": 0.4 }"#;
+const POINT: &str = r#"{ "type": "point", "id": "p", "x": 135, "y": 290, "color": 31, "radius": 150, "intensity": 3 }"#;
+
+#[test]
+fn a_point_light_paints_no_disc_on_the_sky_or_the_smoke() {
+    // The sky is emissive and the smoke takes ambient and directional light only (like water), so
+    // the fire's own light must not change one pixel of a frame that has smoke over a sky.
+    let lit = scene_json(
+        6.0,
+        false,
+        &fire_layer(1.0, true),
+        &format!("{AMBIENT}, {POINT}"),
+    );
+    let bare = scene_json(6.0, false, &fire_layer(1.0, true), AMBIENT);
+    let Some(mut a) = renderer(&lit) else { return };
+    let mut b = renderer(&bare).unwrap();
+    for n in [200, 300] {
+        let (fa, fb) = (frame(&mut a, n), frame(&mut b, n));
+        let changed = (0..480)
+            .flat_map(|y| (0..270).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&fa, x, y) != px(&fb, x, y))
+            .count();
+        assert_eq!(
+            changed, 0,
+            "frame {n}: {changed} pixels differ with the point light"
+        );
+    }
+}
+
+#[test]
+fn flame_min_cuts_the_cool_fringe_and_lick_tears_the_silhouette() {
+    let count = |extra: &str| {
+        let json = scene_json(6.0, false, &fire_layer_with(1.0, false, extra), "");
+        let mut r = renderer(&json)?;
+        let f = frame(&mut r, 300);
+        Some(find(&f, &FLAME, WHOLE).len())
+    };
+    let (Some(base), Some(cut), Some(licked)) = (
+        count(""),
+        count(r#", "flame_min": 0.4"#),
+        count(r#", "lick": 1.0"#),
+    ) else {
+        return;
+    };
+    assert!(
+        cut < base * 3 / 4,
+        "flame_min 0.4 keeps {cut} of {base} pixels"
+    );
+    assert_ne!(licked, base, "lick must change the silhouette");
+    // Licks make the outline ragged: more separate runs of flame per row than the smooth fire.
+    let runs = |extra: &str| {
+        let json = scene_json(6.0, false, &fire_layer_with(1.0, false, extra), "");
+        let mut r = renderer(&json).unwrap();
+        let mut total = 0;
+        for n in [200, 230, 260, 290] {
+            let f = frame(&mut r, n);
+            for y in 0..330 {
+                let mut prev = false;
+                for x in 100..170 {
+                    let on = FLAME.contains(&px(&f, x, y));
+                    if on && !prev {
+                        total += 1;
+                    }
+                    prev = on;
+                }
+            }
+        }
+        total
+    };
+    let (smooth, ragged) = (runs(""), runs(r#", "lick": 1.0"#));
+    assert!(
+        ragged > smooth + smooth / 5,
+        "runs: smooth {smooth}, licked {ragged}"
+    );
 }
 
 /// A white lit floor under the fire with one white point light, optionally driven by the fire.

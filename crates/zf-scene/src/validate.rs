@@ -633,6 +633,14 @@ impl Validator<'_> {
                             );
                         }
                     }
+                    if !(l.height_px > 0.0 && l.height_px.is_finite()) {
+                        self.err(
+                            "scene.light.height",
+                            at("height_px"),
+                            format!("height_px {} is not above 0", l.height_px),
+                            "Set `height_px` to a positive number of pixels; the default is 12.",
+                        );
+                    }
                     if !(0.0..=1.0).contains(&l.shadow_strength) {
                         self.err(
                             "scene.light.shadow_strength",
@@ -1017,15 +1025,18 @@ impl Validator<'_> {
                 1,
                 6,
             );
-            if !(0.0..=1.0).contains(&sm.opacity) || !(sm.amount >= 0.0 && sm.amount.is_finite()) {
+            if !(0.0..=1.0).contains(&sm.opacity)
+                || !(sm.amount >= 0.0 && sm.amount.is_finite())
+                || !(sm.start_px >= 0.0 && sm.start_px.is_finite())
+            {
                 self.err(
                     "scene.fire.smoke",
                     format!("{p}/smoke"),
                     format!(
-                        "smoke opacity {} or amount {} is out of range",
-                        sm.opacity, sm.amount
+                        "smoke opacity {}, amount {} or start_px {} is out of range",
+                        sm.opacity, sm.amount, sm.start_px
                     ),
-                    "Set smoke `opacity` between 0 and 1 and `amount` to 0 or more.",
+                    "Set smoke `opacity` between 0 and 1 and `amount` and `start_px` to 0 or more.",
                 );
             }
         }
@@ -1042,6 +1053,16 @@ impl Validator<'_> {
                     format!("{p}/{name}"),
                     format!("{name} {v} is negative"),
                     format!("Set `{name}` to 0 or more."),
+                );
+            }
+        }
+        for (name, v, hi) in [("flame_min", l.flame_min, 1.0), ("lick", l.lick, 2.0)] {
+            if !(0.0..=hi).contains(&v) {
+                self.err(
+                    "scene.fire.param",
+                    format!("{p}/{name}"),
+                    format!("{name} {v} is outside 0..{hi}"),
+                    format!("Set `{name}` between 0 and {hi}."),
                 );
             }
         }

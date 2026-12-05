@@ -18,7 +18,7 @@
 //! - splash record: DYN slot of the particles (x, y per particle), particle count, linear rgb
 //! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
 //!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
-//!   (point: x, y; directional: unit direction), linear rgb (ambient and directional pre-multiplied
+//!   (point: x, y and its height in front of the canvas; directional: unit direction), linear rgb (ambient and directional pre-multiplied
 //!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity, `SIM`
 //!   index plus 1 of the heat of the fire that drives the light (0 when none)
 //! - simulation block: grid scale, grid w, h, lake height, wave speed, dt, damping, border band
@@ -974,7 +974,7 @@ fn light_block(
                 l.push(2);
                 push_f(&mut l, p.x);
                 push_f(&mut l, p.y);
-                l.push(0);
+                push_f(&mut l, p.height_px);
                 push_rgb(&mut l, color(&p.color));
                 push_f(&mut l, p.radius);
                 push_f(&mut l, p.shadow_strength);

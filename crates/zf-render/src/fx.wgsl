@@ -293,11 +293,10 @@ fn fl_heat(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // ---------------------------------------------------------------- fire rendering
 
-// Temperature below which a cell shows no flame.
-const FLAME_MIN: f32 = 0.08;
-
-// Fire layer at pixel (px, py) over colour c0: smoke (lit, alpha over the background) then the
-// flame (emissive, the ramp colour of the temperature, no blending). The grid is sampled
+// Fire layer at pixel (px, py) over colour c0: smoke (alpha over the background; it takes ambient
+// and directional light only, like water, so the fire's own light never paints a disc on the sky
+// behind it) then the flame (emissive: the ramp colour of the temperature, no blending; it shows
+// above the fire's `flame_min` temperature, and `lick` tears its outline with scrolling noise). The grid is sampled
 // bilinearly at the pixel centre; the palette pass quantises the result. w is 1 where the layer
 // painted.
 fn fire_pixel(b: u32, px: i32, py: i32, c0: vec3<f32>) -> vec4<f32> {
@@ -321,17 +320,34 @@ fn fire_pixel(b: u32, px: i32, py: i32, c0: vec3<f32>) -> vec4<f32> {
         let u = (fx - x0) / (x1 - x0);
         let v = (fy - y0) / (y1 - y0);
         let edge = clamp(min(min(u, 1.0 - u), v) / 0.14, 0.0, 1.0);
-        let a = s * fw(b + 10u) * edge;
+        var a = s * fw(b + 10u) * edge;
+        // No smoke in the first `start_px` above the fuel base, fading in over half that again.
+        let start = fw(fb + 23u);
+        if (start > 0.0) { a = a * clamp((y1 - fy - start) / max(start * 0.5, 1.0), 0.0, 1.0); }
         if (a > 0.01) {
             let idx = min(u32(s * f32(sn)), sn - 1u);
-            let lit = finish(b, rgb3(D[b + 8u] + idx * 3u), FLAT, px, py);
-            col = mix(col, lit, a);
+            var lit = rgb3(D[b + 8u] + idx * 3u);
+            if (D[b + 21u] == 1u && lights_on()) {
+                lit = shade_sel(lit, FLAT, vec2<f32>(fx, fy), vec2<i32>(px, py), false);
+            }
+            col = mix(col, atmo(lit, b), a);
             painted = 1.0;
         }
     }
     let rn = D[b + 7u];
-    if (t > FLAME_MIN && rn > 0u) {
-        let idx = min(u32(clamp(t, 0.0, 0.9999) * f32(rn)), rn - 1u);
+    // Licking tongues: scrolling noise (it moves up with the flame) moves the temperature this
+    // pixel reads, by up to lick / 2, fading out where there is no heat and weaker in the hot core.
+    var te = t;
+    let lk = fw(fb + 22u);
+    if (lk > 0.0) {
+        let tt = sim_time();
+        let n = 0.6 * vnoise(vec2<f32>(fx * 0.28, fy * 0.14 + tt * 9.0), D[fb + 16u])
+              + 0.4 * vnoise(vec2<f32>(fx * 0.6 + 7.0, fy * 0.3 + tt * 16.0), D[fb + 16u] + 1u);
+        te = t + lk * (n - 0.5) * clamp(t / 0.25, 0.0, 1.0) * (1.0 - 0.6 * clamp(t, 0.0, 1.0));
+    }
+    let fmin = fw(fb + 21u);
+    if (te > fmin && rn > 0u) {
+        let idx = min(u32(clamp(te, 0.0, 0.9999) * f32(rn)), rn - 1u);
         col = atmo(rgb3(D[b + 6u] + idx * 3u), b);
         painted = 1.0;
     }

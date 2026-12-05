@@ -10,7 +10,8 @@
 //! step dt, 4 buoyancy, 5 vorticity, 6 cooling per s, 7 smoke dissipation per s, 8 viscosity * dt,
 //! 9 fuel centre (cells), 10 fuel half width (cells), 11 fuel strength, 12 jitter, 13 smoke amount,
 //! 14 `SIM` index of the heat word, 15 rows of the heat region, 16 noise seed, 17 smoke on,
-//! 18 fuel rows, 19 reference temperature of the heat, 20 drag per s. The fire owns 12 arrays of `w * h` f32: U V T S, the same four again as scratch
+//! 18 fuel rows, 19 reference temperature of the heat, 20 drag per s, 21 flame minimum
+//! temperature, 22 lick, 23 smoke start (px above the fuel base). The fire owns 12 arrays of `w * h` f32: U V T S, the same four again as scratch
 //! (U2 V2 T2 S2), pressure P0 P1, divergence and curl.
 //!
 //! Cloth block: 0 cols, 1 rows, 2 `SIM` index of the first array, 3 dt, 4 spacing, 5 gravity,
@@ -270,6 +271,9 @@ pub(crate) fn fire_block(l: &Fire, base: usize, heat_idx: usize, fps: u32, seed:
     ]);
     push_f(&mut b, HEAT_REF);
     push_f(&mut b, l.drag_per_s);
+    push_f(&mut b, l.flame_min);
+    push_f(&mut b, l.lick);
+    push_f(&mut b, l.smoke.as_ref().map_or(0.0, |s| s.start_px));
     b
 }
 

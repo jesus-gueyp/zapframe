@@ -623,12 +623,21 @@ pub struct Point {
     /// with `casts_shadows`. Defaults to 0.15.
     #[serde(default = "default_shadow_strength")]
     pub shadow_strength: f64,
+    /// Height of the light in front of the canvas, in pixels. A flat surface at distance `d` is lit
+    /// by `n.L = height / sqrt(d^2 + height^2)`, so a taller light reaches flat surfaces (and a
+    /// sprite's flat faces) much further away. Defaults to 12.
+    #[serde(default = "default_light_height")]
+    pub height_px: f64,
     /// Id of a `fire` layer that drives this light. The light's intensity each frame becomes
     /// `intensity * (1 + flicker) * heat`, where `heat` is the fire simulation's normalised heat in
     /// its lower region, computed on the GPU the same frame (about 1 for a healthy fire, 0 for a
     /// dead one). Optional.
     #[serde(default)]
     pub driven_by: Option<String>,
+}
+
+fn default_light_height() -> f64 {
+    12.0
 }
 
 fn default_shadow_strength() -> f64 {
@@ -876,6 +885,12 @@ pub struct Smoke {
     /// Smoke made per unit of heat lost, 0 or more. Defaults to 0.35.
     #[serde(default = "default_smoke_amount")]
     pub amount: f64,
+    /// Pixels above the bottom of the fire's region (its fuel base) below which no smoke shows;
+    /// the smoke fades in over the next half of that distance. A plume that starts above the
+    /// flame reads as smoke, one that hugs the flame's foot muddies it. 0, the default, shows
+    /// smoke everywhere it forms.
+    #[serde(default)]
+    pub start_px: f64,
 }
 
 fn default_smoke_opacity() -> f64 {
@@ -934,9 +949,23 @@ pub struct Fire {
     /// Velocity diffusion in cells squared per second, 0 or more. Defaults to 0.4.
     #[serde(default = "default_viscosity")]
     pub viscosity: f64,
+    /// Temperature below which a cell shows no flame, 0 to 1. The `ramp` still spreads over
+    /// temperatures 0 to 1, so raising this drops the coolest ramp colours: the flame ends at a
+    /// hotter, sharper edge instead of fading into a long dark fringe. Defaults to 0.08.
+    #[serde(default = "default_flame_min")]
+    pub flame_min: f64,
+    /// Licking tongues, 0 to 2: how far a scrolling noise tears the flame's outline (it moves the
+    /// temperature each pixel reads by up to `lick / 2`, fading to nothing where there is no heat
+    /// and weaker in the hot core, so the tips break into tongues while the core stays solid). 0, the default, draws the smooth field.
+    #[serde(default)]
+    pub lick: f64,
     /// Atmospheric depth, 0 (near, the default) to 1 (far).
     #[serde(default)]
     pub depth: f64,
+}
+
+fn default_flame_min() -> f64 {
+    0.08
 }
 
 fn default_fire_grid() -> [u32; 2] {

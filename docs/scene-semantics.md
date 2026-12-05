@@ -52,8 +52,9 @@ scene without lights renders every layer flat, byte for byte as before lights ex
 - Ambient and directional colours are pre-multiplied by their `strength`. Flat surfaces use
   `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge.
 - Point light: `color * I(t) * (1 - d/radius)^2 * n.L` for `d < radius`, where `L` points to the light
-  raised `12` px in front of the canvas (so flat surfaces dim with distance but never go black next
-  to the light) and `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`, times the heat of the
+  raised `height_px` (default `12`) in front of the canvas (so flat surfaces dim with distance but never
+  go black next to the light; a taller light, say 70 for a campfire, lights flat faces and a sprite's flat
+  front much further away, since `n.L = h / sqrt(d^2 + h^2)` for a flat surface at distance `d`) and `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`, times the heat of the
   fire that drives the light, if any.
 - Shadows: with `casts_shadows`, march 1 px steps from the pixel toward the light; an occluder pixel
   other than the pixel's own multiplies that light's term by `shadow_strength` (default 0.15).
@@ -62,6 +63,10 @@ scene without lights renders every layer flat, byte for byte as before lights ex
   normal faces, by `rim.color * strength * max(0, en.dir) * falloff`.
 - Atmosphere: after lighting a layer mixes toward `atmosphere.color` by `strength * depth`; additive
   layers (stars, halo) fade by `1 - strength * depth` instead.
+- Smoke is the second exception: it takes ambient and directional light only (see Fire and smoke), so the
+  fire's own light never paints a lit disc of smoke over the sky behind it. The rule for backdrops is the
+  same: sky, stars, discs and silhouettes are emissive and never take point light, and baked sprites of a far
+  scene (a castle, a distant forest) set `lit: false`.
 - Water is the exception: it takes diffuse light from ambient and directional lights only. Point
   lights reach it as glints and light columns (see below). v1 lit the lake with the lantern too, which
   painted a hard-edged disc of light on the water behind the dock; v2 drops that.
@@ -124,7 +129,7 @@ lights up, which makes ripples readable on a dark lake.
 ### Light columns
 
 Each `reflection.columns` entry names a `disc` layer or `point` light. Below the source (a disc: from
-`y0`; a point light: from its y plus the 12 px it hangs above the surface) the column adds the source
+`y0`; a point light: from its y plus its `height_px`, 12 by default, above the surface) the column adds the source
 colour (times the light's flickering intensity) as per-row segments:
 
 - Every row has a world-stable hash (of the row and column index, never of the frame) that sets the
@@ -207,11 +212,22 @@ of the frame's `substeps` (4 at 60 fps). Per step, in this order:
 Rendering at the pixel centre, sampling the grid bilinearly:
 
 - Smoke first: with `s = clamp(S, 0, 1)`, the colour `smoke.colors[min(floor(s * len), len - 1)]` is lit
-  like a flat surface and mixed over the layers below by `s * opacity`, faded over the outer 14 % of
-  the region's sides and top so it never ends at a hard edge. Its alpha mix is the only blending;
-  quantization to the palette follows.
-- Then the flame, emissive and opaque: where `T > 0.08` the pixel is
-  `ramp[floor(clamp(T, 0, 0.9999) * len)]`.
+  by the ambient and directional lights only (a flat surface under them, never a point light) and mixed
+  over the layers below by `s * opacity`, faded over the outer 14 % of the region's sides and top so it
+  never ends at a hard edge. With `smoke.start_px > 0` the weight is also multiplied by
+  `clamp((y1 - y - start_px) / max(start_px / 2, 1), 0, 1)`: no smoke in the first `start_px` above the
+  fuel base (the region's bottom edge), fading in over half that again, so the plume starts above the
+  flame instead of muddying its foot. Its alpha mix is the only blending; quantization to the palette
+  follows.
+- Then the flame, emissive and opaque: with `Te` the temperature read at the pixel, where
+  `Te > flame_min` (default 0.08) the pixel is `ramp[floor(clamp(Te, 0, 0.9999) * len)]`. A ramp that runs
+  white-yellow core, orange, red tips spreads over temperatures 0 to 1, so raising `flame_min` drops the
+  coolest colours and ends the flame at a hot, sharp edge.
+- Licking tongues (`lick > 0`): `Te = T + lick * (n - 0.5) * clamp(T / 0.25, 0, 1) * (1 - 0.6 * clamp(T, 0, 1))`
+  with `n = 0.6 vnoise(0.28 x, 0.14 y + 9 t) + 0.4 vnoise(0.6 x + 7, 0.3 y + 16 t)` in pixel coordinates and
+  `t` the simulation clock, so the noise scrolls upwards with the flame. It tears the outline of the cool
+  tips into tongues, fades to nothing where there is no heat (no flame appears in empty air) and is weaker
+  in the hot core. `lick = 0` (the default) draws the smooth field.
 
 ### Fire-driven light
 
@@ -220,7 +236,15 @@ A point light with `driven_by: "<fire id>"` has the intensity
 lower 40 % of the fire's rows in row-major order and writes
 `heat = clamp(mean T / 0.18, 0, 3)` to the shared simulation buffer; the lighting reads it in the same
 frame (no readback). A default campfire sits near 1; strength 0 is 0, so the light goes dark. The heat
-is calibrated for the default buoyancy, cooling and drag.
+is calibrated for the default buoyancy, cooling and drag; a taller, faster-cooling fire has a lower mean,
+so scale the light's `intensity` for the look you want.
+
+### Campfire look
+
+The north-star campfire uses a 120 x 128 grid over a 120 x 196 px region (cells about 1 x 1.5 px): a fuel
+strip 26 px wide with `jitter` 1 and `strength` 1.3, `buoyancy` 75, `vorticity` 8, `cooling_per_s` 5.5,
+`flame_min` 0.2 and `lick` 1.4 give a flame with a wide base and licking tongues; a smoke block with
+`start_px` 64 lets a faint moon-lit plume form above the flame and drift away.
 
 ## Cloth
 
@@ -245,6 +269,17 @@ sheet folds over itself the largest z wins. The normal is the interpolated smoot
 points (`cross(p[i+1] - p[i-1], p[j+1] - p[j-1])`), turned to face the viewer, and lights shade the
 band colour `colors[floor(row / (rows - 1) * len)]` by it (flat when the scene has no lights or `lit`
 is false).
+
+## Palette design for lit sprites
+
+A lit sprite's colours are albedo: `lit = albedo * (ambient + directional + point)`, then the nearest
+palette colour. Choose the sprite albedos as neutral, mid-brightness palette entries (a steel grey, a dirt
+brown, a blue surcoat) rather than night colours, tint the ambient and moon lights cool (a blue palette
+colour) and the fire light warm (an orange one): the same albedo then lands on a cool dark entry in the
+moonlight and on a warm bright one by the fire, so every colour needed is a palette ramp (cool 8 to 10
+steps, warm 6 steps, a ramp per material only where it matters). Palette entries serve as albedo and as
+light result at once, which is how the campfire-knight scene fits 47 colours. Backdrops that no point light
+should reach (castle, far forest) are baked at their final colour with `lit: false`.
 
 ## Simulation buffer and cost
 
