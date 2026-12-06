@@ -28,6 +28,8 @@ pub struct Expanded {
     /// plain `grid`. The composite above is these placed and layered, plus the outline; a rig
     /// moves a part by its `id`.
     pub parts: Vec<ExpandedPart>,
+    /// Palette index of the automatic outline, when the sprite has one.
+    pub outline: Option<u32>,
 }
 
 /// One part of a composed sprite after `mirror`, placed in the final grid.
@@ -407,6 +409,7 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
         full_w = w;
         height = h;
     }
+    crate::rig::validate_bones(sprite, full_w, height, &mut push);
     for key in &sprite.details {
         if key.chars().count() != 1 || !sprite.legend.contains_key(key) {
             push(
@@ -533,10 +536,12 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
         (w, h, body, laid)
     };
 
+    let mut outline_index = None;
     let (pad, fw, fh, cells) = match &sprite.outline {
         None => (0, w, h, body),
         Some(o) => {
             let r = cx.colour(&o.color).expect("validated outline colour");
+            outline_index = Some(r.index);
             let og = group("outline".to_string());
             let (fw, fh) = (w + 2, h + 2);
             let mut cells = vec![None; fw * fh];
@@ -597,6 +602,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
             .collect(),
         is_detail: cells.iter().map(|c| c.is_some_and(|(.., d)| d)).collect(),
         parts,
+        outline: outline_index,
     })
 }
 

@@ -164,15 +164,23 @@ fn rect_color(b: u32, px: i32, py: i32) -> vec3<f32> {
     return c;
 }
 
+// Palette index of atlas cell `i`. A rigged sprite (word 15) keeps its atlas and normals in DYN,
+// rasterised by the CPU every frame.
+fn sprite_cell(b: u32, i: i32) -> u32 {
+    if (D[b + 15u] == 1u) { return DYN[D[b + 5u] + u32(i)]; }
+    return D[D[b + 5u] + u32(i)];
+}
+
 fn sprite_solid(b: u32, px: i32, py: i32) -> bool {
     let i = sprite_src(b, px, py);
-    return i >= 0 && D[D[b + 5u] + u32(i)] != NONE;
+    return i >= 0 && sprite_cell(b, i) != NONE;
 }
 
 fn sprite_normal(b: u32, idx: i32) -> vec3<f32> {
     let off = D[b + 10u];
     if (off == 0u) { return FLAT; }
-    let w = D[off + u32(idx)];
+    var w = D[off + u32(idx)];
+    if (D[b + 15u] == 1u) { w = DYN[off + u32(idx)]; }
     let nx = f32(bitcast<i32>(w << 16u) >> 16u) / 32767.0;
     let ny = f32(bitcast<i32>(w) >> 16u) / 32767.0;
     return vec3<f32>(nx, ny, sqrt(max(0.0, 1.0 - nx * nx - ny * ny)));
@@ -506,8 +514,8 @@ fn reflected_objects(wl: u32, p: vec2<f32>, n: vec3<f32>) -> vec4<f32> {
             r = vec4<f32>(finish(b, rect_color(b, sp.x, sp.y), FLAT, sp.x, sp.y), 1.0);
         } else if (D[b] == 6u) {
             let src = sprite_src(b, sp.x, sp.y);
-            if (src >= 0 && D[D[b + 5u] + u32(src)] != NONE) {
-                let v = D[D[b + 5u] + u32(src)];
+            if (src >= 0 && sprite_cell(b, src) != NONE) {
+                let v = sprite_cell(b, src);
                 r = vec4<f32>(finish(b, pal_lin(v), sprite_normal(b, src), sp.x, sp.y), 1.0);
             }
         }
@@ -786,7 +794,7 @@ fn apply_layer(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
             if (kind_on(6u)) {
                 let src = sprite_src(b, px, py);
                 if (src >= 0) {
-                    let v = D[D[b + 5u] + u32(src)];
+                    let v = sprite_cell(b, src);
                     if (v != NONE) {
                         col = finish(b, pal_lin(v), sprite_normal(b, src), px, py);
                         dith = lit_dither(b);

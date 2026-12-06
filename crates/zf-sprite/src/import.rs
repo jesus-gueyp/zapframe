@@ -765,6 +765,7 @@ pub fn import(
         materials,
         anchors: BTreeMap::new(),
         mirror: None,
+        bones: Vec::new(),
         outline: outline.map(|c| Outline {
             color: ColorRef::Index(c),
         }),

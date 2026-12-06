@@ -11,6 +11,7 @@ mod check;
 mod expand;
 mod import;
 mod model;
+mod rig;
 
 pub use check::{CheckReport, MAX_COLORS, MaterialUse, check};
 pub use expand::{Expanded, ExpandedPart, expand, validate};
@@ -18,7 +19,11 @@ pub use import::{
     BG_TOLERANCE, Background, COVERAGE_THRESHOLD, Image, ImportOptions, Imported, MAX_HEIGHT,
     OutlineChoice, import, oklab,
 };
-pub use model::{ColorRef, Material, Mirror, Outline, Part, Sprite};
+pub use model::{Bone, ColorRef, Material, Mirror, Outline, Part, Sprite};
+pub use rig::{
+    Axis, Bob, Canvas, Clip, Ease, FOLLOW_DAMPING_RANGE, FOLLOW_LAG_RANGE, Follow, Key, Motion,
+    NO_CELL, PartPose, Rig, Sway, Track, Twitch, WeightShift, validate_motions,
+};
 
 /// Largest width a mirrored sprite may expand to.
 pub const MAX_MIRRORED_WIDTH: usize = 512;

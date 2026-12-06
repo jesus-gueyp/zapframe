@@ -3,7 +3,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use zf_sprite::{ColorRef, Material, Mirror, Outline, Part, Sprite};
+pub use zf_sprite::{
+    Axis, Bob, Bone, ColorRef, Ease, Follow, Key, Material, Mirror, Motion, Outline, Part, Sprite,
+    Sway, Track, Twitch, WeightShift,
+};
 
 /// A complete scene: canvas, palette, layers drawn back to front, lights and sprites.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -520,9 +523,18 @@ pub struct SpriteInstance {
     /// Which grid point sits on (x, y). Defaults to `bottom_left`.
     #[serde(default = "default_anchor")]
     pub anchor: Anchor,
-    /// Optional breathing animation.
+    /// Optional breathing animation. It composes with the rig: the rows of the posed sprite move.
     #[serde(default)]
     pub breath: Option<Breath>,
+    /// Procedural motions on the sprite's `bones` (sway, bob, twitch, follow, weight_shift); the
+    /// ones on the same bone add up. The sprite needs `bones`. With `canvas.loop` the periods
+    /// snap to the clip like `breath.period_s`. See "Rig and motion" in the scene semantics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<Motion>,
+    /// Keyframe tracks on the sprite's `bones`, added to the motions. With `canvas.loop` a track
+    /// wraps from its last key to its first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Track>,
     /// Whether lights affect this sprite. Defaults to true when the scene has any light.
     #[serde(default)]
     pub lit: Option<bool>,

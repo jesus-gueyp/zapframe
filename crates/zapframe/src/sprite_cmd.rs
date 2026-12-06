@@ -362,6 +362,8 @@ fn lit_panels(
             y: f64::from(c.internal_h) / 2.0,
             anchor: Anchor::Center,
             breath: None,
+            motions: Vec::new(),
+            keyframes: Vec::new(),
             lit: None,
             normals: Normals::Dome,
             rim: None,
@@ -413,6 +415,8 @@ fn lit_panels(
         Layer::SpriteInstance(SpriteInstance {
             id: "preview".into(),
             breath: breath.cloned(),
+            motions: Vec::new(),
+            keyframes: Vec::new(),
             reflect_base_y: None,
             depth: 0.0,
             lit: Some(true),

@@ -29,7 +29,8 @@ canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
 - Analytic signals are periodic over the duration `T`: star twinkle and light flicker frequencies
   snap to the nearest `k / T`, breath periods to `T / k` and the gust frequency of every wind
   (particles, cloth) to the nearest `k / T`, and bokeh twinkle frequencies, bokeh drift periods and
-  glass cycles to `k / T` and `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
+  glass cycles to `k / T` and `T / k`, and rig motion periods (`sway`, `bob`, `weight_shift` `period_s`, `twitch`
+  `every_s`) to `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
   that already sits on the grid has no warnings.
 - Events repeat every `T`: a drop at `t_impact` also acts at `t_impact - T`, so frame 0 already carries
   the ripples and splash of an impact late in the previous period.
@@ -555,8 +556,8 @@ the body, a near leg over a far leg or an arm over the torso are each their own 
 - `outline` wraps the silhouette of the whole composite, anchors count composite cells, and `sprite check` and
   `sprite preview` see the composite, so draw overlaps freely: only the outside edge gets an outline. Overlap
   edges between parts are not outlined; give a part a dark edge of its own where a limb must separate from the body.
-- Parts stay named in the expanded result (cells, placement and `z` per part id), which the rig will move; they render
-  composited today. Use short stable ids: `body`, `head`, `tail`, `arm_l`, `leg_near`.
+- Parts stay named in the expanded result (cells, placement and `z` per part id), which the rig moves (see Rig and
+  motion); a sprite without `bones` renders them composited. Use short stable ids: `body`, `head`, `tail`, `arm_l`, `leg_near`.
 - `details`: a list of legend keys whose cells are intentional single pixels (a pupil, a highlight, a nose). The
   orphan lint of `sprite check` skips them; every other lone pixel is still reported. Each key must be a one-character
   legend key (`scene.sprite.detail_key`).
@@ -569,6 +570,127 @@ plus the older `legend_key`, `unknown_char`, `row_width` and `empty`. Parts and 
 `scene.sprite.grid_and_parts`, `scene.sprite.part_duplicate_id`, `scene.sprite.part_bounds` (negative `at`, or the
 composite larger than 512 cells), `scene.sprite.mirror_with_parts` and `scene.sprite.detail_key`; row and legend
 errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
+
+### Rig and motion (DSL v1.2)
+
+A character moves by a **bone rig** over its `parts`, plus procedural **motions** and optional **keyframes** on the
+`sprite_instance`. The rig is additive: a sprite without `bones` renders as before, and a rigged sprite with no
+`motions` or `keyframes` (or with every amplitude 0) renders exactly like the same sprite without `bones`.
+
+**Bones** (on the sprite). One bone per part that moves; parts without a bone are static, attached to the root:
+
+```json
+"bones": [
+  { "part": "body", "pivot": [22, 66] },
+  { "part": "head", "pivot": [31, 21], "parent": "body" },
+  { "part": "tail_a", "pivot": [2.5, 66.5], "parent": "body" },
+  { "part": "tail_b", "pivot": [14, 73], "parent": "tail_a" }
+]
+```
+
+- A bone is named by its part id. `pivot` is `[x, y]` in the composite's coordinates (the same as `at` and `anchors`,
+  before the outline's growth; may be fractional; `[0, 0]` is the top-left **corner** of the top-left cell). Put it on
+  the joint: the neck for a head, the root of a tail, the shoulder for an arm. The pivot must lie inside the composite.
+- `parent` is the part id of another bone. A child moves with its parent: the pose of a bone is a rotation about its
+  pivot plus a translation, composed down the chain (`world = parent world . local`, pivots being rest-pose
+  coordinates). Chain a tail root to tip (`tail_a` -> `tail_b` -> `tail_c`), a head to a body, an ear to a head.
+- To bend a limb or tail naturally, split it into 2 or 3 parts by cutting the grid between rows or columns (move the
+  cells, do not redraw them), one bone each, root to tip. Cut where the shape is narrow or the joint is.
+- Positive degrees turn **clockwise** on screen (y points down).
+
+Validation codes: `scene.sprite.rig_needs_parts` (`bones` on a sprite with a plain `grid`), `rig_unknown_part`,
+`rig_duplicate_bone` (a part with two bones), `rig_unknown_parent` (the parent has no bone), `rig_cycle` and
+`rig_pivot` (outside the composite).
+
+**Motions** (on the instance, a list; the motions on one bone add up). `bone` is always a part id that has a bone.
+
+| `type` | Fields | Effect |
+|---|---|---|
+| `sway` | `bone`, `amplitude_deg`, `period_s`, `phase` | rotation `amplitude_deg * sin(2 pi (t / period_s + phase))` |
+| `bob` | `bone`, `amplitude_px`, `period_s`, `phase`, `axis` (`y` default, or `x`) | translation `round(amplitude_px * sin(..))` on one axis |
+| `twitch` | `bone`, `amplitude_deg`, `every_s`, `duration_s`, `seed` | a half-sine flick of `amplitude_deg` lasting `duration_s`, at random times |
+| `follow` | `bone`, `lag_s`, `damping` (0.5), `gain` (1) | follow-through: the bone trails its parent's rotation like a spring |
+| `weight_shift` | `body`, `head`?, `amplitude_px`, `period_s`, `phase`, `counter_deg` (2) | the body bone slides sideways, the head bone leans the other way |
+
+`phase` is a fraction of a cycle (0.25 starts at the positive peak). Details:
+
+- `twitch`: the clip holds `round(duration / every_s)` flicks (at least one), one at a random time inside each equal
+  slot of the clip, drawn from `mulberry32` seeded by `seed` and the slot number. The schedule is a function of the
+  seed only, so it repeats exactly when the clip loops; use a different `seed` for each bone. `duration_s` is at most
+  `every_s`; 0.15 to 0.4 s reads as a twitch. A negative `amplitude_deg` flicks the other way (left ear outward is
+  negative, right ear outward positive).
+- `follow`: the bone needs a `parent` bone that moves (by `sway`, `twitch`, keyframes or another `follow`). A damped
+  spring with natural frequency `1 / lag_s` and damping ratio `damping` tracks the parent's local rotation `x`, and the
+  bone is rotated by `gain * (spring - x)`: its direction in the world follows the parent's with a delay of about
+  `2 * damping * lag_s` and, with `damping` under 0.7, overshoots a little. Chain it down a tail
+  (`tail_b` follows `tail_a`, `tail_c` follows `tail_b`) and the tip whips after the root. `lag_s` is 0.02 to 10
+  (0.1 snappy, 0.3 to 0.5 a heavy tail), `damping` 0.05 to 1.5 (0.3 to 0.6 springy, 1 critically damped); `gain` above
+  1 exaggerates. The spring is replayed at build time over enough loops to settle, so it is deterministic and loops.
+- `weight_shift`: put `body` on the root bone so everything above it moves along; the head leans by
+  `-counter_deg * sin(..)` (the opposite way). Slow periods (4 to 10 s) read as a shift of weight, fast ones as a
+  shuffle.
+- Translations are **whole pixels**: `bob`, `weight_shift` and keyframe `dx`/`dy` are rounded (so an amplitude below 0.5
+  never moves; 0.6 moves 1 px only near the peak of the sine). The sub-pixel part of a motion is rotation, which is
+  rasterised without blur (below); a silhouette therefore moves in clean 1 px steps, never smeared.
+- With `canvas.loop`, `period_s` and `every_s` snap to the clip (`T / k`) with the usual `scene.loop.snapped` warning,
+  so frame 0 follows the last frame. Without `canvas.loop` the periods are used as written.
+
+**Keyframes** (on the instance): per-bone tracks added to the motions.
+
+```json
+"keyframes": [
+  { "bone": "arm_r", "keys": [
+      { "t": 0, "deg": 0 },
+      { "t": 1.2, "deg": -40, "dx": 1, "ease": "ease_in_out" },
+      { "t": 2.4, "deg": 0 } ] }
+]
+```
+
+Each key is `{ t, deg, dx, dy, ease }` (all but `t` default to 0 / `linear`); `ease` shapes the segment that starts at the
+key (`linear` or `ease_in_out`, a smoothstep). Keys are sorted by `t`, strictly increasing, within the clip. With
+`canvas.loop` the track wraps from its last key back to its first (over the clip's end), so give the first key the pose
+you want at frame 0; without it the pose is held before the first and after the last key.
+
+Validation codes on the layer (`scene.layer.motion_*`): `motion_unknown_bone` (a motion or track names a part without
+a bone; the hint lists the bones or says the sprite has none), `motion_period` (a period, `every_s`, `duration_s` or
+`lag_s` out of range), `motion_follow_root` (`follow` on a bone without a parent), `motion_keyframes` (empty,
+unsorted, or a `t` outside the clip) and `motion_value` (non-finite number, `damping` out of range).
+
+**How it renders.** Each frame the posed sprite is rasterised on the CPU into palette indices and uploaded like the
+particle and glass maps, so lights, `normals` (`flat`, `bevel`, `dome`), `rim`, `lit_dither`, occlusion and
+reflections all work on the posed silhouette. A part that does not rotate is copied cell by cell at a whole-pixel
+offset. When any part rotates the frame is built RotSprite style: each part is enlarged 8x with the edge-aware
+Scale2x filter applied three times, rotated and placed at 1/8 pixel precision with nearest neighbour, layered by `z`,
+and every 8x8 block is reduced to the colour that fills most of it (transparent when under half is opaque). Straight
+edges rotate without jagged noise, no new colours appear, and nothing is blurred. The outline is redrawn around the
+posed silhouette. `dome` normals keep the ellipsoid of the rest pose, so the shading does not swim. `breath` still
+works and composes with the rig: it shifts the rows of the posed sprite, the same rows as without a rig (counted in
+the composite, see above). The sprite's canvas grows to hold every pose, and the sprite stays anchored by its rest
+pose; the renderer works out the bounds from the motion, so nothing is clipped.
+
+**Recommended amplitudes** (for a sprite 60 to 80 px tall; smaller figures take smaller values, and move less than
+you think: 1 px is a large motion at this size):
+
+| Character | Motion | Starting values |
+|---|---|---|
+| Cat (sitting) | tail root `sway` | 5 to 8 deg, period 4 to 6 s; `follow` on each further segment, `lag_s` 0.3, `damping` 0.45, `gain` 1.5 |
+| | ear `twitch` | 12 to 18 deg (left negative, right positive), `every_s` 5 to 10, `duration_s` 0.3, different seeds |
+| | head `sway` + `bob` | 1 to 2 deg over 8 to 12 s; `bob` 0.6 so it dips 1 px now and then |
+| | `weight_shift` | 1 px, 8 to 12 s, `counter_deg` 1.5 |
+| | `breath` | rows 0 to the last body row, 1 px, 4 to 5 s |
+| Human (standing) | torso `sway` | 1 to 2 deg, 4 to 6 s; head `sway` opposite, 1 deg |
+| | arms `sway` | 2 to 4 deg idle, phase offset between the two arms; forearm `follow`, `lag_s` 0.15 |
+| | `weight_shift` | 1 px, 5 to 8 s, `counter_deg` 2 |
+| | `breath` | 1 px, 3 to 4 s |
+| Bird (perched) | head `bob` | 1 px, 2 to 3 s; `twitch` of the head 10 to 20 deg every 3 to 6 s |
+| | tail `sway` | 3 to 6 deg, 3 to 5 s, `follow` on the tip |
+| | wing `twitch` | 8 to 15 deg every 8 to 15 s |
+| | `breath` | 1 px, 1.5 to 2.5 s (faster than a mammal) |
+
+Authoring workflow: draw the parts at rest first (the rest pose is what `sprite preview` shows), add `bones`, then add
+`motions` one at a time and look at `zapframe frame <scene> --at <s>` for several times (the extremes of each
+motion), checking that joints do not open (a pivot off the joint tears the part away from its parent) and that
+nothing reads as jitter. Combine two or three slow motions of different periods instead of one big one.
 
 ### Sizes
 
@@ -912,6 +1034,6 @@ additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` w
 silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
 sprites; the effect layers (`particles`, `fire`, `cloth`, `bokeh`, `glass`) are drawn in layer order like any other.
 A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
-8 px above. Sprite breath shifts the authored rows in `rows` (see the Sprite DSL) up by
+8 px above. A sprite with a moving rig is rasterised per frame (see Rig and motion); sprite breath shifts the authored rows in `rows` (see the Sprite DSL) up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
 row above it.

@@ -647,6 +647,24 @@ impl Validator<'_> {
                     "Set `depth` between 0 (near, no haze) and 1 (far, full haze).",
                 );
             }
+            if let Layer::SpriteInstance(si) = l
+                && (!si.motions.is_empty() || !si.keyframes.is_empty())
+                && let Some(sp) = self.scene.sprites.iter().find(|p| p.id == si.sprite)
+            {
+                for issue in zf_sprite::validate_motions(
+                    sp,
+                    &si.motions,
+                    &si.keyframes,
+                    self.scene.canvas.duration_s,
+                ) {
+                    self.err(
+                        &issue.code,
+                        format!("/layers/{i}{}", issue.path),
+                        issue.message,
+                        issue.hint,
+                    );
+                }
+            }
             if let Layer::SpriteInstance(SpriteInstance { rim: Some(r), .. }) = l
                 && !(0.0..=1.0).contains(&r.strength)
             {

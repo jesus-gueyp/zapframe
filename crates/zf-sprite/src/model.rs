@@ -69,6 +69,25 @@ pub struct Part {
     pub mirror: Option<Mirror>,
 }
 
+/// A bone of the rig: it moves one part of a sprite built from `parts`. The pose of a bone is a
+/// rotation about its `pivot` and a whole-pixel translation, composed down the `parent` chain, so a
+/// child follows its parent. Parts without a bone are static (attached to the root).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bone {
+    /// Id of the part this bone moves. At most one bone per part; the bone is named by it.
+    pub part: String,
+    /// Rotation centre `[x, y]` in the composite's coordinates (the coordinates of `at` and
+    /// `anchors`, before the outline's growth; `[0, 0]` is the top-left corner of the top-left
+    /// cell, so `[3, 2]` is the corner shared by cells 2 and 3 of row 1 and 2). May be fractional.
+    /// Must lie inside the composite. Put it on the joint: the neck for a head, the root of a tail.
+    pub pivot: [f64; 2],
+    /// Part id of the parent bone (that part must have a bone too). Absent: the bone hangs off the
+    /// root. A child moves with its parent: a head on a body, a tail tip on the tail's middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
 /// A pixel-art sprite defined by a character grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +124,11 @@ pub struct Sprite {
     /// Mirror the authored left half to the full width. See [`Mirror`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// Bone rig over `parts`: one bone per part that moves. The motion itself is set on the
+    /// `sprite_instance` (`motions`, `keyframes`). A sprite with bones and no motion renders exactly
+    /// like one without bones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bones: Vec<Bone>,
     /// Add a 1 px outline in the transparent cells 4-adjacent to opaque cells. The sprite grows by
     /// 1 px on every side, so the outline is never clipped and the sprite becomes 2 px wider and
     /// taller; anchors shift with it.

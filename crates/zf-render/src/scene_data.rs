@@ -43,7 +43,7 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use zf_scene::{
     Anchor, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Scene, Water, glass_cycle,
-    sim_substeps, snap_hz, snap_period,
+    sim_substeps, snap_hz, snap_period, snapped_motions,
 };
 
 const HEADER_WORDS: usize = 10;
@@ -78,6 +78,7 @@ pub(crate) struct SceneData {
     fps: f64,
     stars: Vec<StarsDyn>,
     sprites: Vec<SpriteDyn>,
+    rigs: Vec<RigDyn>,
     lights: Vec<LightDyn>,
     particles: Vec<ParticlesDyn>,
     bokehs: Vec<BokehDyn>,
@@ -194,6 +195,17 @@ struct StarsDyn {
     stars: Vec<(f64, f64)>,
 }
 
+/// A sprite instance with a moving rig: its posed raster (and normals) are rebuilt every frame.
+struct RigDyn {
+    rig: zf_sprite::Rig,
+    /// DYN offset of the cells, then (when `normals` is set) the packed normals.
+    off: usize,
+    normals: Option<Normals>,
+    /// Breath on the posed raster: first and last row of the block (composite rows), amplitude,
+    /// period.
+    breath: Option<(u32, u32, f64, f64)>,
+}
+
 struct SpriteDyn {
     off: usize,
     amplitude: f64,
@@ -263,6 +275,8 @@ impl SceneData {
         let mut layer_words: Vec<u32> = Vec::new();
         let mut stars_dyn = Vec::new();
         let mut sprites_dyn = Vec::new();
+        let mut rigs: Vec<RigDyn> = Vec::new();
+        let mut breath_rows: Option<(u32, u32, f64, f64)> = None;
         let mut lights_dyn = Vec::new();
         let looped = cv.looped;
         let period = cv.duration_s;
@@ -520,19 +534,57 @@ impl SceneData {
                     };
                     // Materials, mirror and outline resolve in zf-sprite; a sprite that fails to
                     // expand cannot reach here (the scene is validated) and draws nothing.
-                    let (sw, sh, pad, cells) = match zf_sprite::expand(sprite, &scene.palette) {
-                        Ok(e) => (
-                            e.width,
-                            e.height,
-                            e.pad,
-                            e.cells.iter().map(|c| c.unwrap_or(NO_CELL)).collect(),
-                        ),
-                        Err(_) => (0, 0, 0, Vec::new()),
+                    let expanded = zf_sprite::expand(sprite, &scene.palette).ok();
+                    let (cw, ch, pad) = expanded
+                        .as_ref()
+                        .map_or((0, 0, 0), |e| (e.width, e.height, e.pad));
+                    // A moving rig: the posed sprite is rasterised on the CPU every frame into DYN.
+                    let rig = expanded.as_ref().and_then(|e| {
+                        if sprite.bones.is_empty()
+                            || (s.motions.is_empty() && s.keyframes.is_empty())
+                        {
+                            return None;
+                        }
+                        let motions = snapped_motions(&s.motions, looped, period);
+                        let clip = zf_sprite::Clip {
+                            duration_s: period,
+                            fps: f64::from(cv.fps),
+                            looped,
+                        };
+                        let headroom = s
+                            .breath
+                            .as_ref()
+                            .map_or(0, |b| b.amplitude_px.max(0.0).ceil() as usize);
+                        zf_sprite::Rig::new(e, sprite, &motions, &s.keyframes, clip, headroom)
+                            .ok()
+                            .filter(zf_sprite::Rig::is_moving)
+                    });
+                    let canvas = rig.as_ref().map(zf_sprite::Rig::canvas);
+                    let (sw, sh) = canvas.map_or((cw, ch), |c| (c.width, c.height));
+                    let cells: Vec<u32> = if rig.is_some() {
+                        Vec::new()
+                    } else {
+                        expanded.as_ref().map_or_else(Vec::new, |e| {
+                            e.cells.iter().map(|c| c.unwrap_or(NO_CELL)).collect()
+                        })
                     };
-                    let atlas = body_base + body.len();
-                    body.extend(&cells);
-                    // Bevelled normals are packed right after the atlas; 0 means flat.
+                    let atlas = if rig.is_some() {
+                        dyn_len
+                    } else {
+                        let at = body_base + body.len();
+                        body.extend(&cells);
+                        at
+                    };
+                    // Bevelled normals are packed right after the atlas; 0 means flat. A rig
+                    // computes them every frame, after its cells in DYN.
                     let normals_off = match s.normals {
+                        _ if rig.is_some() => {
+                            if matches!(s.normals, Normals::Flat) || !has_lights {
+                                0
+                            } else {
+                                dyn_len + sw * sh
+                            }
+                        }
                         Normals::Bevel if has_lights => {
                             let off = body_base + body.len();
                             body.extend(bevel_normals(&cells, sw, sh));
@@ -547,49 +599,59 @@ impl SceneData {
                     };
                     let (ox, oy) = match s.anchor {
                         Anchor::TopLeft => (0.0, 0.0),
-                        Anchor::BottomLeft => (0.0, -(sh as f64)),
-                        Anchor::Center => (-(sw as f64) / 2.0, -(sh as f64) / 2.0),
+                        Anchor::BottomLeft => (0.0, -(ch as f64)),
+                        Anchor::Center => (-(cw as f64) / 2.0, -(ch as f64) / 2.0),
                     };
-                    let left = (s.x + ox).round() as i32;
-                    let top = (s.y + oy).round() as i32;
+                    // The rig's canvas is the composite plus margins; the composite stays put.
+                    let (cl, ct) = canvas.map_or((0, 0), |c| (c.left as i32, c.top as i32));
+                    let left = (s.x + ox).round() as i32 - cl;
+                    let top = (s.y + oy).round() as i32 - ct;
                     l.push(6);
                     l.push(left as u32);
                     l.push(top as u32);
                     l.push(sw as u32);
                     l.push(sh as u32);
                     l.push(atlas as u32);
-                    match &s.breath {
-                        Some(b) => {
+                    match (&s.breath, &rig) {
+                        (Some(b), _) => {
                             // `rows` count the authored grid; the outline shifts them by `pad`. A
                             // range that touches the authored top or bottom row takes the outline
                             // row beyond it, so the outline moves with its edge.
-                            let authored_h = sh.saturating_sub(2 * pad) as u32;
+                            let authored_h = ch.saturating_sub(2 * pad) as u32;
                             let first = if b.rows[0] == 0 {
                                 0
                             } else {
                                 b.rows[0] + pad as u32
                             };
                             let last = if b.rows[1] + 1 >= authored_h {
-                                (sh as u32).saturating_sub(1)
+                                (ch as u32).saturating_sub(1)
                             } else {
                                 b.rows[1] + pad as u32
                             };
-                            l.push(first);
-                            l.push(last.min((sh as u32).saturating_sub(1)));
-                            l.push(1);
-                            l.push(dyn_len as u32);
-                            sprites_dyn.push(SpriteDyn {
-                                off: dyn_len,
-                                amplitude: b.amplitude_px,
-                                period: if looped {
-                                    snap_period(b.period_s, period)
-                                } else {
-                                    b.period_s
-                                },
-                            });
-                            dyn_len += 1;
+                            let last = last.min((ch as u32).saturating_sub(1));
+                            let shift_period = if looped {
+                                snap_period(b.period_s, period)
+                            } else {
+                                b.period_s
+                            };
+                            if rig.is_some() {
+                                // The rig applies the breath to its posed raster itself.
+                                l.extend([0; 4]);
+                                breath_rows = Some((first, last, b.amplitude_px, shift_period));
+                            } else {
+                                l.push(first);
+                                l.push(last);
+                                l.push(1);
+                                l.push(dyn_len as u32);
+                                sprites_dyn.push(SpriteDyn {
+                                    off: dyn_len,
+                                    amplitude: b.amplitude_px,
+                                    period: shift_period,
+                                });
+                                dyn_len += 1;
+                            }
                         }
-                        None => l.extend([0; 4]),
+                        (None, _) => l.extend([0; 4]),
                     }
                     l.push(normals_off as u32);
                     match &s.rim {
@@ -598,6 +660,22 @@ impl SceneData {
                             push_rgb(&mut l, color(&r.color).map(|c| c * r.strength as f32));
                         }
                         _ => l.extend([0; 4]),
+                    }
+                    // Word 15: the atlas and the normals live in DYN (a moving rig).
+                    l.push(u32::from(rig.is_some()));
+                    if let Some(rig) = rig {
+                        let off = dyn_len;
+                        dyn_len += sw * sh * if normals_off == 0 { 1 } else { 2 };
+                        rigs.push(RigDyn {
+                            rig,
+                            off,
+                            normals: if normals_off == 0 {
+                                None
+                            } else {
+                                Some(s.normals)
+                            },
+                            breath: breath_rows.take(),
+                        });
                     }
                     lit = s.lit.unwrap_or(has_lights);
                     occludes = sprite.occludes_light;
@@ -840,6 +918,7 @@ impl SceneData {
             fps: f64::from(cv.fps),
             stars: stars_dyn,
             sprites: sprites_dyn,
+            rigs,
             falling,
             splashes,
             particles,
@@ -954,6 +1033,9 @@ impl SceneData {
                 0
             };
             out[s.off] = shift as u32;
+        }
+        for r in &self.rigs {
+            r.fill(t, out);
         }
         for light in &self.lights {
             let wobble: f64 = light
@@ -1148,6 +1230,11 @@ fn dome_normals(cells: &[u32], sw: usize, sh: usize) -> Vec<u32> {
             }
         }
     }
+    dome_normals_in(sw, sh, [x0, y0, x1, y1])
+}
+
+/// Dome normals for an ellipsoid fitted to the box `[x0, y0, x1, y1)` instead of the cells' own.
+fn dome_normals_in(sw: usize, sh: usize, [x0, y0, x1, y1]: [usize; 4]) -> Vec<u32> {
     let cx = (x0 + x1) as f64 / 2.0;
     let cy = (y0 + y1) as f64 / 2.0;
     let rx = ((x1.saturating_sub(x0)) as f64 / 2.0).max(1.0);
@@ -1216,6 +1303,62 @@ fn bevel_normals(cells: &[u32], sw: usize, sh: usize) -> Vec<u32> {
             let gy = (height(x, y + 1) - height(x, y - 1)) / 2.0;
             let len = (gx * gx + gy * gy + 1.0).sqrt();
             out.push(snorm(-gx / len) | snorm(-gy / len) << 16);
+        }
+    }
+    out
+}
+
+impl RigDyn {
+    /// Write the posed sprite at time `t` (cells, then normals) into the per-frame buffer.
+    fn fill(&self, t: f64, out: &mut [u32]) {
+        let cv = self.rig.canvas();
+        let (w, h) = (cv.width, cv.height);
+        let mut cells = self.rig.raster(t);
+        if let Some((first, last, amplitude, period)) = self.breath {
+            let k = if period > 0.0 {
+                (amplitude * (0.5 - 0.5 * (TAU * t / period).cos())).round() as i32
+            } else {
+                0
+            };
+            if k > 0 {
+                cells = breathe(&cells, w, h, cv.top as i32, first as i32, last as i32, k);
+            }
+        }
+        out[self.off..self.off + w * h].copy_from_slice(&cells);
+        match self.normals {
+            Some(Normals::Bevel) => {
+                out[self.off + w * h..self.off + 2 * w * h]
+                    .copy_from_slice(&bevel_normals(&cells, w, h));
+            }
+            Some(Normals::Dome) => {
+                // The ellipsoid of the rest pose, so the shading does not swim with the motion.
+                let rest = self.rig.rest_bounds().unwrap_or([0, 0, w, h]);
+                out[self.off + w * h..self.off + 2 * w * h]
+                    .copy_from_slice(&dome_normals_in(w, h, rest));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The shader's breath (`sprite_src`) on a raster: rows `first..=last` of the sprite (counted from
+/// the composite's top row, which is row `top` of the raster) shift up by `k`, the row under the
+/// lifted block repeats its last row.
+fn breathe(cells: &[u32], w: usize, h: usize, top: i32, first: i32, last: i32, k: i32) -> Vec<u32> {
+    let mut out = vec![NO_CELL; w * h];
+    for y in 0..h as i32 {
+        let p = y - top;
+        let src = if p >= first - k && p <= last - k {
+            p + k
+        } else if p > last - k && p <= last {
+            last
+        } else {
+            p
+        };
+        let sy = src + top;
+        if sy >= 0 && (sy as usize) < h {
+            let (d, s) = (y as usize * w, sy as usize * w);
+            out[d..d + w].copy_from_slice(&cells[s..s + w]);
         }
     }
     out
