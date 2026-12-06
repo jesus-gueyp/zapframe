@@ -911,6 +911,97 @@ loses the clean clusters. Below about 24 px expect to redraw most of the silhoue
 5. `sprite check` until only intended warnings remain, `sprite preview` for the lit panel and `frame` to see it in the
    scene.
 
+### Starting from a reference video
+
+A reference can also be a video (mp4, mov, webm, mkv, gif: anything ffmpeg decodes). It gives two things a still image
+cannot: **key poses** and the **real timing** of the motion, so the animation copies cadence instead of guessing it.
+`sprite reference` needs ffmpeg and ffprobe (`zapframe doctor`; `ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE` override the lookup).
+
+```sh
+zapframe sprite reference wave.mp4 --scene scene.json --out ref/ --fps 12 --height 60 --poses 6 --id girl
+```
+
+It writes into `--out`: `timing.json`, one sprite JSON per key pose (`girl_01.json`, `girl_02.json`, ...), `contact.png`
+and `motion.png`, and prints the segments and poses (with `--json`, the usual envelope with the same data). It is
+deterministic: the same video, scene palette and options give the same files.
+
+What it does, in order:
+
+1. **Sampling.** ffmpeg decodes `--start` to `--end` (seconds, default the whole video) at `--fps` (0.5 to 60, default 12;
+   at most 360 samples per run, so a 30 s clip fits at 12 fps) at a reduced size (longest side 480 px, rotation metadata
+   applied). Sample `i` is at time `start + i / fps`: times in every output are on the video's own clock.
+2. **Subject.** `--bg auto` (the default) flood-fills the background from the frame borders on every sample, as in
+   `sprite import`: it needs a plain background and works whatever the subject does. When the flood leaves more than
+   60% of the frame as subject on average (a textured background, GIF dithering, heavy compression noise), `auto` uses
+   the median plate below instead, reports `background: "median"` and warns `sprite.reference.bg_fallback`. `--bg #rrggbb` makes that colour
+   background everywhere; `--bg none` keeps every pixel. `--bg median` is for a textured background: it builds a plate
+   from the per-pixel median of up to 64 evenly spaced samples and calls the pixels that differ clearly from it the
+   subject. That needs a **static camera** and a subject that leaves each pixel for well over half of the sampled frames;
+   a subject that sits in place, or returns to where it started, ends up partly in the plate and leaves a ghost or a
+   hole in the poses. No subject at all is the error `sprite.reference.no_subject`.
+3. **Metrics per sample** (all in `timing.json` under `frames`): `bbox` `[x0, y0, x1, y1]` and `centroid` `[x, y]` in analysis
+   pixels (the analysis size is `analysis_size`), `area` (share of the frame), `energy` (masked frame difference to the
+   previous sample: the mean colour change over the subject of either frame, 0 = nothing changed, 1 = the whole footprint
+   changed) and `speed` (centroid travel in frame heights per second). Sample 0 has no energy: it describes the interval
+   from the previous sample.
+4. **Segments.** The timeline is split into alternating `hold` and `move` segments by hysteresis on the energy: a move
+   starts when it reaches `enter` (a quarter of the maximum, at least 0.04) and ends when it falls below `exit` (half of
+   `enter`); both are in `thresholds`. Moves shorter than 0.1 s are noise and become holds; a hold shorter than
+   0.15 s between two moves is not a hold and the moves merge. Segments tile the timeline: each has `t_start`, `t_end`,
+   `duration`, `first_sample` and `last_sample` (neighbours share the boundary sample). A move also has `motion`:
+   `peak_time` (the fastest part: the centre of the stretch within 5 % of the peak of `speed` when the subject travels
+   at least 5 % of the frame height, otherwise of `energy`), `accel_fraction` and `decel_fraction` (the share of the
+   move before and after the peak), `ease` (`linear`, `ease-in`: slow start and abrupt stop, `ease-out`: fast start
+   and slow stop, or `ease-in-out`), a `description`, `mean_energy`, `peak_energy`, `from`, `to` and `distance_px`.
+   Timing resolution is one sample: use a higher `--fps` for fast moves.
+5. **Key poses.** The midpoint of every hold, the end frames of a video that starts or ends mid-move (`edge`), and the
+   frame inside a move whose silhouette differs most from both ends of the move (`extreme`, for example the apex of a
+   swing; only when it differs clearly). With more candidates than `--poses` (default 6, at most 32), the most redundant
+   one goes first (silhouette distance after aligning bounding-box centres, so a pure translation counts as the same pose).
+   `poses` in `timing.json` lists each with its `t`, `sample`, `role`, `segment`, `sprite` and `file`.
+6. **Import.** Each pose is imported with the same pipeline as `sprite import` (`--outline`, `--materials`, `--colors`
+   and `--facing` mean the same), at one common scale: the tallest pose gets `--height` cells and the others keep the
+   same cells per source pixel, so a crouch is shorter than a stand. All poses share **one legend, one set of
+   materials and one outline colour**: every file lists the union of the colours the poses use, with the same characters,
+   so any pose can become a `variant` of the same part and `legend`/`materials` of the base sprite still apply. A
+   pose that does not use a colour or material of the set therefore carries it unused: `sprite check` may warn about an unused
+   material then; that is expected for a variant. `palette.colors` in `timing.json` is the shared set.
+
+`contact.png` shows the sampled frames in a grid with their timestamps; a stripe on top of each is blue for a hold and orange
+for a move, and key poses are framed in magenta and labelled `P1`, `P2`, ... in time order. `motion.png` plots the energy of
+every sample as a bar, with the segments shaded (blue hold, orange move), the `enter` / `exit` thresholds as dotted lines,
+the peak of each move in yellow, the key poses as magenta lines and a time axis in seconds. Look at both before using the
+numbers: a wrong subject mask shows up as poses that are not the character.
+
+**Turning `timing.json` into animation.** Frame counts come from times: `frames = duration * canvas.fps`.
+
+- A **move** becomes a bone track. A 0.2 s raise of an arm at 60 fps is about 12 frames: keys `{ "t": 1.5, "deg": 0 }`
+  and `{ "t": 1.7, "deg": -40, "ease": "ease_in_out" }` for a move whose `t_start` is 1.5 and `t_end` 1.7 (shift by the
+  time the action starts in the scene). Use `ease_in_out` when `ease` is `ease-in-out`; `linear` for `linear`; for
+  `ease-in` or `ease-out`, split the move into two keys at `peak_time` (a longer, gentler segment on the slow side, a short
+  fast one on the other) or accept the closest of the two. Read the angle or offset from the poses at either end of the move.
+- A **hold** is the time between two keys with the same value (or no key change): hold durations set the pauses.
+  A reference hold is a still pose: keep procedural motion (`breath`, `sway`) small there so it does not contradict it.
+- A frame-swap move (a blink, a mouth) becomes `variant_tracks` keys: a `{ "t": ..., "variant": ... }` at `t_start` and the
+  next at `t_end`, since switching is step-wise.
+- **Poses become part `variants`.** Import the poses of one limb or head the same way, copy the grid of each pose file into a
+  `variants` entry of the part (the legend is the same), and switch with `variant_tracks` at the time of each hold.
+  Poses are cropped to the subject's bounding box: place each variant with `at` so the pose lines up (`bbox` and
+  `centroid` in `timing.json` give the offsets, divided by the pixels per cell: `analysis height / pose height in cells`).
+- Reference timing is real motion: adapt it to the scene's clip length (`canvas.duration_s`) and keep `canvas.loop` in mind
+  (end the track where it began).
+
+**Shooting advice.** A static camera (tripod or locked-off); a plain, evenly lit background that differs from the subject in
+colour; the subject fully in frame; no cuts, zooms or auto-exposure drift; with `--bg median`, a few seconds where the
+subject is elsewhere or the action travels across the frame; a frame rate of 24 fps or more so fast moves are not
+smeared. Compression noise on a flat background is fine; a moving camera or a busy background is not.
+
+Errors (`--json` gives `errors[].code`, with a hint): `export.ffmpeg_missing` / `export.ffprobe_missing` (install ffmpeg or set
+`ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE`), `sprite.reference.unreadable` (missing file, no video stream or not decodable),
+`sprite.reference.range` (empty range, `--start` past the end, fewer than 2 samples, more than 360 samples),
+`sprite.reference.fps`, `sprite.reference.poses`, `sprite.reference.bg`, `sprite.reference.no_subject`,
+`sprite.reference.io`, plus the `sprite.import.*` codes of the shared pipeline. `sprite.reference.static` is a warning: no motion found.
+
 ### Workflow
 
 1. **Brief to numbers.** Height in px, pose, facing, the 3 to 5 features that make it recognisable (ears, tail,

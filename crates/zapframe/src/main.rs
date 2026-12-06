@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
 mod frame_cmd;
+mod reference_cmd;
 mod render_cmd;
 mod sprite_cmd;
 
@@ -71,7 +72,7 @@ enum Command {
         #[arg(long)]
         scale: Option<u32>,
     },
-    /// Author and QA sprites: contact-sheet preview and lint.
+    /// Author and QA sprites: contact-sheet preview, lint, and import from a reference image or video.
     Sprite {
         #[command(subcommand)]
         command: SpriteCommand,
@@ -147,6 +148,61 @@ enum SpriteCommand {
         /// Also write a PNG with the cropped reference next to the result, same height.
         #[arg(long)]
         preview: Option<PathBuf>,
+    },
+    /// Turn a reference video (mp4, mov, webm, mkv, gif: anything ffmpeg decodes) into key poses and
+    /// real motion timing. Samples the video at `--fps`, separates the subject (by default with a
+    /// background flood fill or a median plate), measures it per frame, splits
+    /// the timeline into `hold` and `move` segments (with peak-speed time and ease for moves),
+    /// picks key poses and imports them as DSL sprites that share one palette, legend and outline
+    /// so they can become `variants` of one part. Writes into `--out`: `timing.json`, one sprite
+    /// JSON per pose, `contact.png` (sampled frames with timestamps, key poses framed in magenta)
+    /// and `motion.png` (energy over time with segments shaded). Deterministic. Needs ffmpeg and
+    /// ffprobe; see "Starting from a reference video" in docs/scene-semantics.md.
+    Reference {
+        /// Reference video.
+        video: PathBuf,
+        /// Scene whose `palette` the colours are mapped to.
+        #[arg(long)]
+        scene: PathBuf,
+        /// Output directory (created).
+        #[arg(long)]
+        out: PathBuf,
+        /// Sampling rate in frames per second, 0.5 to 60; at most 360 samples per run.
+        #[arg(long, default_value_t = 12.0)]
+        fps: f64,
+        /// Start of the range to analyse, in seconds.
+        #[arg(long)]
+        start: Option<f64>,
+        /// End of the range to analyse, in seconds (default: the end of the video).
+        #[arg(long)]
+        end: Option<f64>,
+        /// Height in cells of the tallest key pose, 1 to 256 (the outline adds 2); the other poses
+        /// keep the same scale.
+        #[arg(long, default_value_t = 48)]
+        height: usize,
+        /// Background: `auto` (flood fill from the borders on every frame; plain background),
+        /// `median` (median plate over the sampled frames; textured background, static camera,
+        /// subject that leaves each pixel most of the time), `none` or `#rrggbb`.
+        #[arg(long, default_value = "auto")]
+        bg: String,
+        /// Most key poses to import, 1 to 32.
+        #[arg(long, default_value_t = 6)]
+        poses: usize,
+        /// Sprite id prefix (`<id>_01`, `<id>_02`, ...); default is the video file name.
+        #[arg(long)]
+        id: Option<String>,
+        /// Outline: `auto`, `none`, or `#rrggbb` / a palette index; the same for every pose.
+        #[arg(long, default_value = "auto")]
+        outline: String,
+        /// Group the used colours into materials by hue, shared by every pose.
+        #[arg(long)]
+        materials: bool,
+        /// Reduce each pose to at most this many colours before the palette mapping.
+        #[arg(long)]
+        colors: Option<usize>,
+        /// Direction the sprite faces. The reference is assumed to face right; `left` mirrors it.
+        #[arg(long, value_enum, default_value = "right")]
+        facing: FacingArg,
     },
     /// Lint sprites: orphan pixels (no 4-neighbour of the same material or colour), materials
     /// drawn with a single shade, unused materials, more than 16 colours. Findings are warnings;
@@ -372,6 +428,42 @@ fn main() -> ExitCode {
                     preview: preview.as_deref(),
                 }));
                 emit(cli.json, &env, sprite_cmd::import_human)
+            }
+            SpriteCommand::Reference {
+                video,
+                scene,
+                out,
+                fps,
+                start,
+                end,
+                height,
+                bg,
+                poses,
+                id,
+                outline,
+                materials,
+                colors,
+                facing,
+            } => {
+                let env = Envelope::from_outcome(reference_cmd::reference(
+                    reference_cmd::ReferenceArgs {
+                        video: &video,
+                        scene: &scene,
+                        out: &out,
+                        fps,
+                        start,
+                        end,
+                        height,
+                        bg: &bg,
+                        poses,
+                        id: id.as_deref(),
+                        outline: &outline,
+                        materials,
+                        colors,
+                        flip: facing == FacingArg::Left,
+                    },
+                ));
+                emit(cli.json, &env, reference_cmd::human)
             }
             SpriteCommand::Check { scene, sprite } => {
                 let env = Envelope::from_outcome(sprite_cmd::check(&scene, sprite.as_deref()));

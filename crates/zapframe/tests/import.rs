@@ -408,3 +408,34 @@ fn bad_input_is_reported_with_a_hint() {
     let (_, r) = import_args(dir.path(), &white, &["--height", "9"]);
     assert_eq!(r.v["errors"][0]["code"], "sprite.import.empty");
 }
+
+/// Golden hashes of `sprite import` output, taken before video references shared its pipeline:
+/// the file bytes for the disc reference must not change.
+#[test]
+fn import_output_is_unchanged_by_the_shared_palette_pipeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = save_png(dir.path(), &disc());
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["--height", "24"],
+            "cdfe88d7a3ca28ea8807e1c53027798bdf02462d16d2d2a13cd26f054ba2de1c",
+        ),
+        (
+            &["--height", "24", "--materials"],
+            "a10447932ed3a058abd49456e984e3e2f6282779168f469bf6978521a223b29a",
+        ),
+        (
+            &[
+                "--height", "16", "--colors", "3", "--facing", "left", "--bg", "none",
+            ],
+            "ebab35006a672958f0dc75804c4aa98700803db20aa2bb43b1df21d62e52214a",
+        ),
+    ];
+    for (args, want) in cases {
+        let (_, r) = import_args(dir.path(), &img, args);
+        assert_eq!(r.code, 0, "{}", r.v);
+        let bytes = std::fs::read(dir.path().join("sprite.json")).unwrap();
+        let got = blake3::hash(&bytes).to_hex().to_string();
+        assert_eq!(got, want, "{args:?}");
+    }
+}

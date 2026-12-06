@@ -548,11 +548,97 @@ fn group_name(group: &[u32], labs: &[[f64; 3]]) -> &'static str {
 
 // ----------------------------------------------------------------- main
 
+/// Colours and outline shared by a set of sprites, so they get the same legend and materials.
+struct Shared {
+    /// Palette indices of the legend, ascending.
+    colors: Vec<u32>,
+    outline: Option<u32>,
+}
+
+/// The outline colour `choice` asks for, given the palette indices the subject uses.
+fn resolve_outline(
+    choice: &OutlineChoice,
+    used: &[u32],
+    pal: &[[f64; 3]],
+) -> Result<Option<u32>, Vec<Issue>> {
+    Ok(match choice {
+        OutlineChoice::None => None,
+        OutlineChoice::Auto => Some(auto_outline(used, pal)),
+        OutlineChoice::Colour(s) => Some(match (parse_hex(s), s.parse::<u32>()) {
+            (Some(rgb), _) => nearest(pal, oklab(rgb)),
+            (None, Ok(i)) if (i as usize) < pal.len() => i,
+            _ => {
+                return Err(fail(
+                    "sprite.import.outline",
+                    "--outline",
+                    format!("`{s}` is not `auto`, `none`, `#rrggbb` or a palette index"),
+                    format!("Pass a `#rrggbb` colour or an index below {}.", pal.len()),
+                ));
+            }
+        }),
+    })
+}
+
+/// Which pixels of `img` are the subject under `bg`, and how that was decided (`alpha`, `flood`,
+/// `key` or `none`). The same separation [`import`] applies before it crops.
+pub fn subject_mask(img: &Image, bg: Background) -> (Vec<bool>, &'static str) {
+    if img.width == 0 || img.height == 0 || img.rgba.len() != img.width * img.height {
+        return (Vec::new(), "none");
+    }
+    foreground(img, bg)
+}
+
+/// Import several images as one set of sprites that share the legend, materials and outline:
+/// every sprite lists the union of the colours the set uses, in the same characters, so they can
+/// become part variants of one character. Each entry is `(id, image, subject height in cells)`;
+/// `opts.id` and `opts.height` are ignored. A single entry imports exactly like [`import`] except
+/// that its legend is the set's.
+pub fn import_set(
+    items: &[(String, &Image, usize)],
+    palette: &[String],
+    opts: &ImportOptions,
+) -> Result<Vec<Imported>, Vec<Issue>> {
+    let with = |id: &str, h: usize| ImportOptions {
+        id: id.to_string(),
+        height: h,
+        ..opts.clone()
+    };
+    let mut first = Vec::with_capacity(items.len());
+    for (id, img, h) in items {
+        first.push(import_with(img, palette, &with(id, *h), None)?);
+    }
+    let colors: Vec<u32> = first
+        .iter()
+        .flat_map(|r| r.colors.iter().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let pal: Vec<[f64; 3]> = palette
+        .iter()
+        .map(|p| oklab(parse_hex(p).expect("validated by the first pass")))
+        .collect();
+    let outline = resolve_outline(&opts.outline, &colors, &pal)?;
+    let shared = Shared { colors, outline };
+    items
+        .iter()
+        .map(|(id, img, h)| import_with(img, palette, &with(id, *h), Some(&shared)))
+        .collect()
+}
+
 /// Import `img` as a sprite whose colours are all entries of `palette` (`#rrggbb`).
 pub fn import(
     img: &Image,
     palette: &[String],
     opts: &ImportOptions,
+) -> Result<Imported, Vec<Issue>> {
+    import_with(img, palette, opts, None)
+}
+
+fn import_with(
+    img: &Image,
+    palette: &[String],
+    opts: &ImportOptions,
+    shared: Option<&Shared>,
 ) -> Result<Imported, Vec<Issue>> {
     if palette.is_empty() {
         return Err(fail(
@@ -678,21 +764,9 @@ pub fn import(
         ));
     }
 
-    let outline = match &opts.outline {
-        OutlineChoice::None => None,
-        OutlineChoice::Auto => Some(auto_outline(&used, &pal)),
-        OutlineChoice::Colour(s) => Some(match (parse_hex(s), s.parse::<u32>()) {
-            (Some(rgb), _) => nearest(&pal, oklab(rgb)),
-            (None, Ok(i)) if (i as usize) < pal.len() => i,
-            _ => {
-                return Err(fail(
-                    "sprite.import.outline",
-                    "--outline",
-                    format!("`{s}` is not `auto`, `none`, `#rrggbb` or a palette index"),
-                    format!("Pass a `#rrggbb` colour or an index below {}.", pal.len()),
-                ));
-            }
-        }),
+    let outline = match shared {
+        Some(s) => s.outline,
+        None => resolve_outline(&opts.outline, &used, &pal)?,
     };
 
     // Legend: characters in order, materials grouped by hue when asked.
@@ -714,9 +788,10 @@ pub fn import(
         key_of.insert(colour, ch);
         Ok(())
     };
+    let legend_colors: &[u32] = shared.map_or(&used, |s| &s.colors);
     if opts.materials {
         let mut named: BTreeMap<String, Vec<u32>> = BTreeMap::new();
-        for mut group in hue_groups(&used, &pal) {
+        for mut group in hue_groups(legend_colors, &pal) {
             group.sort_by(|a, b| {
                 pal[*a as usize][0]
                     .total_cmp(&pal[*b as usize][0])
@@ -743,7 +818,7 @@ pub fn import(
             );
         }
     } else {
-        for &c in &used {
+        for &c in legend_colors {
             take(ColorRef::Index(c), c)?;
         }
     }

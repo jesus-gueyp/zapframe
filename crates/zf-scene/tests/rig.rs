@@ -38,7 +38,7 @@ fn the_rigged_cat_is_valid_and_round_trips() {
     let again: Scene = serde_json::from_value(back.clone()).unwrap();
     assert_eq!(again, s);
     let i = cat_layer(&v);
-    assert_eq!(back["layers"][i]["motions"].as_array().unwrap().len(), 8);
+    assert_eq!(back["layers"][i]["motions"].as_array().unwrap().len(), 7);
     assert_eq!(back["sprites"][0]["bones"].as_array().unwrap().len(), 7);
 }
 

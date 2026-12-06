@@ -24,7 +24,7 @@ const BACKDROP: [u8; 3] = [0x2a, 0x2a, 0x30];
 /// Breath key frames, as fractions of the breath period.
 const BREATH_PHASES: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
 
-fn load_scene(path: &Path) -> Result<Scene, Vec<Issue>> {
+pub(crate) fn load_scene(path: &Path) -> Result<Scene, Vec<Issue>> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         vec![Issue::new(
             "scene.io",
@@ -67,7 +67,7 @@ fn rooted(index: usize, i: Issue) -> Issue {
     }
 }
 
-fn rgb(hex: &str) -> [u8; 3] {
+pub(crate) fn rgb(hex: &str) -> [u8; 3] {
     let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
@@ -535,7 +535,7 @@ fn lit_panels(
     Ok((lit, frames))
 }
 
-fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issue>> {
+pub(crate) fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issue>> {
     let io = |m: String| {
         vec![Issue::new(
             "sprite.io",
@@ -602,7 +602,7 @@ pub struct ImportArgs<'a> {
     pub preview: Option<&'a Path>,
 }
 
-fn io_issue(code: &str, path: &Path, m: String, hint: &str) -> Vec<Issue> {
+pub(crate) fn io_issue(code: &str, path: &Path, m: String, hint: &str) -> Vec<Issue> {
     vec![Issue::new(code, path.display().to_string(), m, hint)]
 }
 
@@ -631,7 +631,7 @@ fn read_image(path: &Path) -> Result<zf_sprite::Image, Vec<Issue>> {
     })
 }
 
-fn default_id(path: &Path) -> String {
+pub(crate) fn default_id(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let id: String = stem
         .chars()
@@ -704,23 +704,26 @@ fn import_preview(
     write_png(path, w, h, &flat)
 }
 
+/// `auto`, `none` or `#rrggbb`; anything else is an error with `code`.
+pub(crate) fn parse_background(s: &str, code: &str) -> Result<zf_sprite::Background, Vec<Issue>> {
+    match s {
+        "auto" => Ok(zf_sprite::Background::Auto),
+        "none" => Ok(zf_sprite::Background::None),
+        s if s.starts_with('#') && s.len() == 7 && u32::from_str_radix(&s[1..], 16).is_ok() => {
+            Ok(zf_sprite::Background::Key(rgb(s)))
+        }
+        s => Err(vec![Issue::new(
+            code,
+            "--bg",
+            format!("`{s}` is not `auto`, `none` or `#rrggbb`"),
+            "Pass --bg auto, --bg none or the background colour as #rrggbb.",
+        )]),
+    }
+}
+
 pub fn import(a: ImportArgs<'_>) -> Outcome<ImportData> {
     let scene = load_scene(a.scene)?;
-    let background = match a.bg {
-        "auto" => zf_sprite::Background::Auto,
-        "none" => zf_sprite::Background::None,
-        s if s.starts_with('#') && s.len() == 7 && u32::from_str_radix(&s[1..], 16).is_ok() => {
-            zf_sprite::Background::Key(rgb(s))
-        }
-        s => {
-            return Err(vec![Issue::new(
-                "sprite.import.bg",
-                "--bg",
-                format!("`{s}` is not `auto`, `none` or `#rrggbb`"),
-                "Pass --bg auto, --bg none or the background colour as #rrggbb.",
-            )]);
-        }
-    };
+    let background = parse_background(a.bg, "sprite.import.bg")?;
     let outline = match a.outline {
         "auto" => zf_sprite::OutlineChoice::Auto,
         "none" => zf_sprite::OutlineChoice::None,

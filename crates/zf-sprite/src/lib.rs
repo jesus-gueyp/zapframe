@@ -12,12 +12,13 @@ mod expand;
 mod import;
 mod model;
 mod rig;
+pub mod video;
 
 pub use check::{CheckReport, MAX_COLORS, MaterialUse, check};
 pub use expand::{Expanded, ExpandedPart, ExpandedVariant, expand, validate};
 pub use import::{
     BG_TOLERANCE, Background, COVERAGE_THRESHOLD, Image, ImportOptions, Imported, MAX_HEIGHT,
-    OutlineChoice, import, oklab,
+    OutlineChoice, import, import_set, oklab, subject_mask,
 };
 pub use model::{Bone, ColorRef, Material, Mirror, Outline, Part, Sprite, Variant};
 pub use rig::{
