@@ -104,6 +104,50 @@ enum SpriteCommand {
         #[arg(long)]
         scale: Option<usize>,
     },
+    /// Import a reference image (PNG or JPEG) as a DSL sprite: remove the background, crop to the
+    /// subject, pixelize to `--height` cells, map to the scene palette in OKLab (no dithering),
+    /// clean up specks and write one sprite object ready to paste into the scene's `sprites`.
+    /// Deterministic. The result is a starting point to correct by hand; see "Starting from a
+    /// reference image" in docs/scene-semantics.md.
+    Import {
+        /// Reference image, PNG or JPEG.
+        image: PathBuf,
+        /// Scene whose `palette` the colours are mapped to.
+        #[arg(long)]
+        scene: PathBuf,
+        /// Subject height in cells, 1 to 256 (the outline adds 2).
+        #[arg(long)]
+        height: usize,
+        /// Output JSON file with one sprite object.
+        #[arg(long)]
+        out: PathBuf,
+        /// Sprite id; default is the image file name, lower-cased with `_` for other characters.
+        #[arg(long)]
+        id: Option<String>,
+        /// Background: `auto` (alpha when the image has transparency, otherwise flood fill from
+        /// the borders over colours within OKLab distance 0.08 of the dominant border colour),
+        /// `none` (keep everything) or `#rrggbb` (that colour is background everywhere).
+        #[arg(long, default_value = "auto")]
+        bg: String,
+        /// Outline: `auto` (a palette colour darker than the subject's darkest, closest in hue),
+        /// `none`, or `#rrggbb` / a palette index.
+        #[arg(long, default_value = "auto")]
+        outline: String,
+        /// Group the used colours into materials by hue, ramps sorted dark to light, and write the
+        /// legend as `material.shade`; otherwise it holds palette indices.
+        #[arg(long)]
+        materials: bool,
+        /// Reduce the subject to at most this many colours (k-means in OKLab) before the palette
+        /// mapping, for cleaner colour clusters.
+        #[arg(long)]
+        colors: Option<usize>,
+        /// Direction the sprite faces. The reference is assumed to face right; `left` mirrors it.
+        #[arg(long, value_enum, default_value = "right")]
+        facing: FacingArg,
+        /// Also write a PNG with the cropped reference next to the result, same height.
+        #[arg(long)]
+        preview: Option<PathBuf>,
+    },
     /// Lint sprites: orphan pixels (no 4-neighbour of the same material or colour), materials
     /// drawn with a single shade, unused materials, more than 16 colours. Findings are warnings;
     /// an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
@@ -113,6 +157,12 @@ enum SpriteCommand {
         #[arg(long)]
         sprite: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum FacingArg {
+    Left,
+    Right,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -294,6 +344,34 @@ fn main() -> ExitCode {
                     scale,
                 }));
                 emit(cli.json, &env, sprite_cmd::preview_human)
+            }
+            SpriteCommand::Import {
+                image,
+                scene,
+                height,
+                out,
+                id,
+                bg,
+                outline,
+                materials,
+                colors,
+                facing,
+                preview,
+            } => {
+                let env = Envelope::from_outcome(sprite_cmd::import(sprite_cmd::ImportArgs {
+                    image: &image,
+                    scene: &scene,
+                    height,
+                    out: &out,
+                    id: id.as_deref(),
+                    bg: &bg,
+                    outline: &outline,
+                    materials,
+                    colors,
+                    flip: facing == FacingArg::Left,
+                    preview: preview.as_deref(),
+                }));
+                emit(cli.json, &env, sprite_cmd::import_human)
             }
             SpriteCommand::Check { scene, sprite } => {
                 let env = Envelope::from_outcome(sprite_cmd::check(&scene, sprite.as_deref()));

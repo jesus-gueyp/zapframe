@@ -633,6 +633,68 @@ not `sqrt` rounded.
   pixel or a notch); a hind paw is visible tucked under the haunch; the tail tapers toward its tip and carries 2 to 3
   stripe clusters; front legs are slightly angled, a little wider at the top and not perfect columns.
 
+### Starting from a reference image
+
+Text-only drawing gives poor anatomy, so a character can start from a reference image the user provides (with usage
+rights) and be corrected by hand. `sprite import` is the first step of that workflow, not a finished sprite.
+
+```sh
+zapframe sprite import cat.png --scene scene.json --height 60 --materials --colors 8 \
+  --outline auto --facing right --out cat.sprite.json --preview cat.cmp.png
+```
+
+It writes one sprite object (`id`, `legend`, `grid`, `materials` with `--materials`, `outline`) to paste into the scene's
+`sprites`, prints a short summary (size, colours, materials) and, with `--json`, the usual envelope. It is
+deterministic: the same image, scene palette and options give the same file.
+
+What it does, in order:
+
+1. **Background.** With alpha (any pixel below 255) the alpha channel is the subject (>= 50 %). Otherwise `--bg auto`
+   flood-fills from the image border over every pixel within OKLab distance 0.08 of the dominant border colour, so a
+   plain white, grey or flat-colour ground goes, while a ground-coloured area inside the subject that the border cannot
+   reach stays. `--bg #rrggbb` removes that colour everywhere (same 0.08 tolerance, holes included); `--bg none` keeps every
+   opaque pixel. A gradient or photographic background does not flood cleanly: cut it out first or use alpha.
+2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 256, the outline adds 2),
+   keeping the aspect. Each cell is the area average of the source pixels under it in linear light, subject pixels only;
+   the cell is opaque when at least half of its area is subject. No dithering anywhere.
+3. **Colours.** `--colors N` first reduces the subject to at most N colours (deterministic k-means in OKLab), which gives clean
+   clusters; every colour then maps to the nearest scene-palette colour in OKLab. The result can use fewer colours than N
+   (two clusters may land on one palette entry). `--facing left` mirrors the result; the reference is assumed to face right.
+4. **Cleanup** (conservative): a cell with no opaque 8-neighbour is removed; a transparent cell with 4 opaque neighbours
+   is filled; an opaque cell whose 4 neighbours are all opaque and none of its colour takes their majority colour.
+   Cells on the silhouette edge are never touched, so 1 px ears, whiskers and toes survive. It does remove a 1 px eye or
+   highlight surrounded by another colour: add those back by hand as `details`.
+5. **Outline.** `--outline auto` picks the palette colour that is darker than the subject's darkest colour and closest
+   to it in hue (the darkest used colour when nothing is darker); `none`, `#rrggbb` (nearest palette colour) or a
+   palette index also work.
+6. **Materials.** With `--materials` the used colours are grouped by hue (hue gaps over 25 degrees split; near-neutrals
+   form `grey`) into materials named after their hue (`brown`, `blue`, `grey`), each ramp sorted dark to light, and the legend holds
+   `"material.shade"`. Without it the legend holds palette indices. Legend characters are digits then letters in
+   a fixed order, `.` is transparent.
+
+`--preview <png>` writes the cropped reference next to the result at the same height, for comparing by eye.
+
+**Choosing a reference.** A clean side view (or the exact view the scene needs), plain background, the subject
+filling the frame and fully visible (no cropped paws or tail), even lighting, no motion blur. Stylised illustrations
+with flat colours import far better than photographs: for a photo, use `--colors 6` to `10`. Illustrations or photos with
+a cast shadow on the ground leave the shadow in the subject; crop or paint it out first.
+
+**Heights.** Use the ranges of Sizes: 60 to 90 px for a character in its environment, 120 to 160 for a close-up
+focal subject, 30 to 50 for secondary characters. Import at the final height, not larger: scaling by hand later
+loses the clean clusters. Below about 24 px expect to redraw most of the silhouette.
+
+**Correction workflow after import.**
+
+1. `sprite preview` and look at the silhouette panel: fix the shape first (ears, tail, legs, neck), editing the grid
+   rows; import almost never gets paws and thin limbs right.
+2. Simplify clusters: merge stray cells into their neighbours, remove noise, make bands 1 to 2 px wide.
+3. Re-shade with ramps: import keeps the lighting of the photo. Re-assign cells to the shades of each material so
+   highlights sit toward the scene lights and shadows away from them (see Lighting guide).
+4. Split into `parts` where forms overlap (tail over body, near leg over far leg), then add `details` (eyes, nose),
+   anchors, and `mirror` for symmetric forms.
+5. `sprite check` until only intended warnings remain, `sprite preview` for the lit panel and `frame` to see it in the
+   scene.
+
 ### Workflow
 
 1. **Brief to numbers.** Height in px, pose, facing, the 3 to 5 features that make it recognisable (ears, tail,

@@ -9,10 +9,15 @@
 
 mod check;
 mod expand;
+mod import;
 mod model;
 
 pub use check::{CheckReport, MAX_COLORS, MaterialUse, check};
 pub use expand::{Expanded, ExpandedPart, expand, validate};
+pub use import::{
+    BG_TOLERANCE, Background, COVERAGE_THRESHOLD, Image, ImportOptions, Imported, MAX_HEIGHT,
+    OutlineChoice, import, oklab,
+};
 pub use model::{ColorRef, Material, Mirror, Outline, Part, Sprite};
 
 /// Largest width a mirrored sprite may expand to.

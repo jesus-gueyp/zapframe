@@ -503,3 +503,276 @@ fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issu
         .and_then(|mut wr| wr.write_image_data(rgb))
         .map_err(|e| io(format!("cannot encode PNG: {e}")))
 }
+
+// --------------------------------------------------------------- import
+
+#[derive(Debug, Serialize)]
+pub struct ImportMaterial {
+    pub name: String,
+    /// Palette indices, darkest first.
+    pub ramp: Vec<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportData {
+    pub sprite: String,
+    pub file: PathBuf,
+    /// Final size in cells, outline included.
+    pub width: usize,
+    pub height: usize,
+    /// Palette indices the subject uses.
+    pub colors: Vec<u32>,
+    pub materials: Vec<ImportMaterial>,
+    /// Palette index of the outline, when there is one.
+    pub outline: Option<u32>,
+    /// How the background was removed: `alpha`, `flood`, `key` or `none`.
+    pub background: &'static str,
+    /// Cells changed or removed by the cleanup.
+    pub cleaned: usize,
+    pub flipped: bool,
+    /// Reference-and-result comparison PNG, when `--preview` was given.
+    pub preview: Option<PathBuf>,
+}
+
+pub struct ImportArgs<'a> {
+    pub image: &'a Path,
+    pub scene: &'a Path,
+    pub height: usize,
+    pub out: &'a Path,
+    pub id: Option<&'a str>,
+    pub bg: &'a str,
+    pub outline: &'a str,
+    pub materials: bool,
+    pub colors: Option<usize>,
+    pub flip: bool,
+    pub preview: Option<&'a Path>,
+}
+
+fn io_issue(code: &str, path: &Path, m: String, hint: &str) -> Vec<Issue> {
+    vec![Issue::new(code, path.display().to_string(), m, hint)]
+}
+
+fn read_image(path: &Path) -> Result<zf_sprite::Image, Vec<Issue>> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        io_issue(
+            "sprite.import.io",
+            path,
+            format!("cannot read {}: {e}", path.display()),
+            "Pass the path of an existing PNG or JPEG file.",
+        )
+    })?;
+    let img = image::load_from_memory(&bytes).map_err(|e| {
+        io_issue(
+            "sprite.import.image",
+            path,
+            format!("cannot decode {}: {e}", path.display()),
+            "Only PNG and JPEG are supported; re-export the reference as one of them.",
+        )
+    })?;
+    let rgba = img.to_rgba8();
+    Ok(zf_sprite::Image {
+        width: rgba.width() as usize,
+        height: rgba.height() as usize,
+        rgba: rgba.pixels().map(|p| p.0).collect(),
+    })
+}
+
+fn default_id(path: &Path) -> String {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let id: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if id.is_empty() { "sprite".into() } else { id }
+}
+
+/// Box-average resample of straight-alpha `src` to `w x h`, composited over `ground`.
+fn resample_over(src: &zf_sprite::Image, w: usize, h: usize, ground: [u8; 3]) -> Vec<[u8; 3]> {
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let (y0, y1) = (y * src.height / h, ((y + 1) * src.height).div_ceil(h));
+        for x in 0..w {
+            let (x0, x1) = (x * src.width / w, ((x + 1) * src.width).div_ceil(w));
+            let (mut acc, mut n) = ([0.0f64; 3], 0.0f64);
+            for sy in y0..y1.min(src.height).max(y0 + 1) {
+                for sx in x0..x1.min(src.width).max(x0 + 1) {
+                    let p = src.rgba[sy.min(src.height - 1) * src.width + sx.min(src.width - 1)];
+                    let a = f64::from(p[3]) / 255.0;
+                    for c in 0..3 {
+                        acc[c] += f64::from(p[c]) * a + f64::from(ground[c]) * (1.0 - a);
+                    }
+                    n += 1.0;
+                }
+            }
+            out.push([
+                (acc[0] / n).round() as u8,
+                (acc[1] / n).round() as u8,
+                (acc[2] / n).round() as u8,
+            ]);
+        }
+    }
+    out
+}
+
+fn import_preview(
+    path: &Path,
+    r: &zf_sprite::Imported,
+    palette: &[String],
+) -> Result<(), Vec<Issue>> {
+    let e = &r.expanded;
+    let scale = (TARGET_PX / e.height).clamp(1, MAX_SCALE);
+    let ph = e.height * scale;
+    let ref_w = ((r.crop.width * ph).div_ceil(r.crop.height)).max(1);
+    let pw = e.width * scale;
+    const GAP: usize = 8;
+    let (w, h) = (ref_w + GAP + pw, ph);
+    let mut px = vec![BACKDROP; w * h];
+    for (i, c) in resample_over(&r.crop, ref_w, ph, GROUND)
+        .into_iter()
+        .enumerate()
+    {
+        px[(i / ref_w) * w + i % ref_w] = c;
+    }
+    for y in 0..ph {
+        for x in 0..pw {
+            let c = e.cells[(y / scale) * e.width + x / scale]
+                .map_or(GROUND, |i| rgb(&palette[i as usize]));
+            px[y * w + ref_w + GAP + x] = c;
+        }
+    }
+    let flat: Vec<u8> = px.into_iter().flatten().collect();
+    write_png(path, w, h, &flat)
+}
+
+pub fn import(a: ImportArgs<'_>) -> Outcome<ImportData> {
+    let scene = load_scene(a.scene)?;
+    let background = match a.bg {
+        "auto" => zf_sprite::Background::Auto,
+        "none" => zf_sprite::Background::None,
+        s if s.starts_with('#') && s.len() == 7 && u32::from_str_radix(&s[1..], 16).is_ok() => {
+            zf_sprite::Background::Key(rgb(s))
+        }
+        s => {
+            return Err(vec![Issue::new(
+                "sprite.import.bg",
+                "--bg",
+                format!("`{s}` is not `auto`, `none` or `#rrggbb`"),
+                "Pass --bg auto, --bg none or the background colour as #rrggbb.",
+            )]);
+        }
+    };
+    let outline = match a.outline {
+        "auto" => zf_sprite::OutlineChoice::Auto,
+        "none" => zf_sprite::OutlineChoice::None,
+        s => zf_sprite::OutlineChoice::Colour(s.to_string()),
+    };
+    let img = read_image(a.image)?;
+    let id = a.id.map_or_else(|| default_id(a.image), str::to_string);
+    let r = zf_sprite::import(
+        &img,
+        &scene.palette,
+        &zf_sprite::ImportOptions {
+            id: id.clone(),
+            height: a.height,
+            background,
+            outline,
+            materials: a.materials,
+            colors: a.colors,
+            flip: a.flip,
+        },
+    )?;
+    let mut text = serde_json::to_string_pretty(&r.sprite).map_err(|e| {
+        io_issue(
+            "sprite.import.io",
+            a.out,
+            format!("cannot serialize the sprite: {e}"),
+            "This is a bug; report it.",
+        )
+    })?;
+    text.push('\n');
+    let io = |m: String| {
+        io_issue(
+            "sprite.import.io",
+            a.out,
+            m,
+            "Pass a writable `--out` path.",
+        )
+    };
+    if let Some(dir) = a.out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| io(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    std::fs::write(a.out, text)
+        .map_err(|e| io(format!("cannot write {}: {e}", a.out.display())))?;
+    if let Some(p) = a.preview {
+        import_preview(p, &r, &scene.palette)?;
+    }
+    let materials = r
+        .sprite
+        .materials
+        .iter()
+        .map(|(name, m)| ImportMaterial {
+            name: name.clone(),
+            ramp: m
+                .ramp
+                .iter()
+                .filter_map(|c| match c {
+                    zf_sprite::ColorRef::Index(i) => Some(*i),
+                    zf_sprite::ColorRef::Name(_) => None,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Reported {
+        data: ImportData {
+            sprite: id,
+            file: a.out.to_path_buf(),
+            width: r.expanded.width,
+            height: r.expanded.height,
+            colors: r.colors,
+            materials,
+            outline: r.outline,
+            background: r.background,
+            cleaned: r.cleaned,
+            flipped: a.flip,
+            preview: a.preview.map(Path::to_path_buf),
+        },
+        warnings: Vec::new(),
+    })
+}
+
+pub fn import_human(d: &ImportData) -> String {
+    let mats = if d.materials.is_empty() {
+        String::new()
+    } else {
+        let m: Vec<String> = d
+            .materials
+            .iter()
+            .map(|m| format!("{} {:?}", m.name, m.ramp))
+            .collect();
+        format!(", materials: {}", m.join(", "))
+    };
+    format!(
+        "{}: {}x{} cells, {} colours {:?}{}, outline {}, background {}, {} cells cleaned{} -> {}{}",
+        d.sprite,
+        d.width,
+        d.height,
+        d.colors.len(),
+        d.colors,
+        mats,
+        d.outline.map_or("none".to_string(), |c| c.to_string()),
+        d.background,
+        d.cleaned,
+        if d.flipped { ", flipped" } else { "" },
+        d.file.display(),
+        d.preview
+            .as_ref()
+            .map_or(String::new(), |p| format!(" (preview {})", p.display()))
+    )
+}
