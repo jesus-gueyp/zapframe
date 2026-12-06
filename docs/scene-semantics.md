@@ -1,0 +1,501 @@
+# Scene semantics v2
+
+This is the canonical description of what a zapframe scene renders. It started from the bake-off
+semantics (`bakeoff/scene/SEMANTICS.md`, v1) and describes what the renderer implements as of
+milestone M2. Where v2 changes v1, the change is called out. Anything not specified here is the
+renderer's artistic choice.
+
+Coordinates are internal pixels, origin top-left, y down. Time `t` is in seconds and frame `n` is at
+`t = n / fps`. Colours are sRGB hex; all lighting maths run in linear RGB. The output is the internal
+canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
+
+## Determinism
+
+- Every frame is a pure function of its number `n` and the scene. Rendering frame `n` twice, in any
+  call order, gives identical bytes on the same machine (`render_frame(n)` replays the simulation
+  from its start when it is behind).
+- RNG is mulberry32. Stars draw from `seed`, a silhouette from its own `seed`, the splash of drop
+  `i` from `mulberry32(seed + i + 1)` and every particle spawn from its own mulberry32 stream (see
+  Particles). The fire's noise is a lattice hash of its cell and the step clock, never a stateful
+  generator.
+- Loop orders are fixed: layers back to front, lights and drops in scene order. No simulation uses
+  atomics or any order-dependent float accumulation: every kernel writes only its own cell or point,
+  and the one reduction (the fire's heat) is summed by a single thread in row-major order.
+- Stateful simulations (water, fire, cloth) advance only through the frame steps, never through the
+  frame being asked for, so `render_frame(n)` in any order equals `render_all`.
+
+## Perfect loop (`canvas.loop: true`)
+
+- Analytic signals are periodic over the duration `T`: star twinkle and light flicker frequencies
+  snap to the nearest `k / T`, breath periods to `T / k` and the gust frequency of every wind
+  (particles, cloth) to the nearest `k / T`, and bokeh twinkle frequencies, bokeh drift periods and
+  glass cycles to `k / T` and `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
+  that already sits on the grid has no warnings.
+- Events repeat every `T`: a drop at `t_impact` also acts at `t_impact - T`, so frame 0 already carries
+  the ripples and splash of an impact late in the previous period.
+- Particles are periodic by construction (see Particles): the picture at `t + T` is the picture at
+  `t`, so their crossfade blends identical frames.
+- Bokeh and glass are closed forms of time with a period dividing `T` (see Bokeh and Glass): like
+  particles, the picture at `t + T` is the picture at `t`.
+- Stateful simulations (water, fire, cloth) prewarm over one period before frame 0. A clip that does
+  not loop still runs its fires and cloths for 6 s before frame 0, so it starts burning and settled
+  rather than from a cold, flat start.
+- The last `loop_crossfade_s` (default 0.5 s) blends, in linear light before quantization, toward the
+  prewarm frames one period back, so frame `N - 1` flows into frame 0. `zf_render::loop_seam` measures
+  the seam: the change from the last to the first frame divided by the change from the last-but-one to
+  the last. A seamless loop is about 1; the north-star scene is checked to stay at or below 1.5.
+
+## Lighting
+
+Applies to `rect` layers with `lit: true`, lit sprites and the water of a scene that has `lights`. A
+scene without lights renders every layer flat, byte for byte as before lights existed.
+
+- `lit = albedo * (ambient + sum directional * max(0, n.dir) + sum point)`.
+- A point light can be driven by a fire (see Fire-driven light).
+- Ambient and directional colours are pre-multiplied by their `strength`. Flat surfaces use
+  `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge, and
+  sprites with `normals: dome` round the whole silhouette: the normal of an opaque cell tilts away from
+  the centre of the sprite's opaque bounding box like an ellipsoid with that box's half width and half
+  height as semi-axes, `n.xy = 0.9 * (cell - centre) / half size` (clamped to length 0.9), so the side
+  facing a light reads lit and the far side dark, whatever the sprite's size. Use `dome` for compact
+  bodies (a knight, a rock, a shield) and `bevel` for thin or tall shapes (a sword, trees).
+- Point light: `color * I(t) * (1 - d/radius)^2 * n.L` for `d < radius`, where `L` points to the light
+  raised `height_px` (default `12`) in front of the canvas (so flat surfaces dim with distance but never
+  go black next to the light; a taller light, say 70 for a campfire, lights flat faces and a sprite's flat
+  front much further away, since `n.L = h / sqrt(d^2 + h^2)` for a flat surface at distance `d`) and `I(t) = intensity * (1 + sum amp * sin(2 pi hz t + phase))`, times the heat of the
+  fire that drives the light, if any.
+- Shadows: with `casts_shadows`, march 1 px steps from the pixel toward the light; an occluder pixel
+  other than the pixel's own multiplies that light's term by `shadow_strength` (default 0.15).
+  Occluders are rects with `occludes_light` and sprites with `occludes_light`. An occluder never
+  shadows its own layer (the march ignores pixels of the layer being lit): a knight is shaded by its
+  normals, so its fire-facing side is lit instead of being eclipsed by the rest of the knight; it still
+  casts shadows on every other layer (the ground behind it, a shield beside it). Where occluders
+  overlap, the last layer in order is the one that counts.
+- Rim light: an edge pixel of a sprite (an empty 4-neighbour) glows toward each point light its edge
+  normal faces, by `rim.color * strength * max(0, en.dir) * falloff`.
+- Atmosphere: after lighting a layer mixes toward `atmosphere.color` by `strength * depth`; additive
+  layers (stars, halo) fade by `1 - strength * depth` instead.
+- Smoke is the second exception: it takes ambient and directional light only (see Fire and smoke), so the
+  fire's own light never paints a lit disc of smoke over the sky behind it. The rule for backdrops is the
+  same: sky, stars, discs and silhouettes are emissive and never take point light, and baked sprites of a far
+  scene (a castle, a distant forest) set `lit: false`.
+- Water is the exception: it takes diffuse light from ambient and directional lights only. Point
+  lights reach it as glints and light columns (see below). v1 lit the lake with the lantern too, which
+  painted a hard-edged disc of light on the water behind the dock; v2 drops that.
+
+## Palette and output
+
+- Every pixel is quantized to the nearest palette colour by Euclidean distance in OKLab, so every
+  output pixel is an exact palette colour.
+- The sky gradient is dithered (Bayer 4x4 in screen space: between the nearest two colours `a`
+  and `c`, with `t` the projection between them, take `c` when `t + b * 0.5 > 0.5` and
+  `b = bayer4[y % 4][x % 4] / 16 - 0.5`). Dither positions are world-stable, so static areas never
+  flicker.
+- `lit_dither: true` on a lit `rect`, a lit `sprite_instance` or the `water` layer dithers the lit
+  result as well (default false, so a scene without it renders as before). `a` is the nearest palette
+  colour and `c` the colour that brackets the lit colour best with it: among the colours whose
+  projection `t` of the lit colour on the segment `a -> c` lies in `(0, 1]`, the one minimising the
+  squared distance from the lit colour to that projection plus `0.25 |c - a|^2` (OKLab). The pixel is `c`
+  when `t + b > 0.5`, with `b = (m / 64) + 1/128 - 0.5` and `m = 4 * bayer4[y % 4][x % 4] +
+  [0, 2, 3, 1][(y / 4 % 2) * 2 + x / 4 % 2]` (Bayer 8x8, 64 levels), screen-fixed so it is world-stable.
+  A light falloff or a reflected gradient then fades through the palette ramp as a dither pattern
+  instead of snapping into concentric bands, and every output pixel is still an exact palette colour.
+  Static regions under a steady light never change between frames; under a flickering light the pattern
+  moves with the light (about 13 % of the pixels of the campfire's pool per frame, against 8 % for hard
+  bands), because a pixel flips when its colour crosses its threshold.
+- Palette advice for water: pick sky, water and reflection colours from one ramp (same hue family,
+  steps of about 0.04 in OKLab lightness). With `lit_dither` the gradient of the reflected sky dithers
+  between ramp steps and shows no hard band (the lake's rows never change mean luma by more than a
+  fraction of a step); without it a reflection that mixes two ramps of different hue lands between them
+  and the nearest-colour step shows as a hard band.
+
+## Water
+
+The first `water` layer of a lit scene is simulated; further water layers render as a flat gradient.
+
+### Wave simulation
+
+- Height field `H` on a lattice of `grid_scale` cells per pixel, `270 * grid_scale` by
+  `(y1 - y0) * grid_scale`, stepped by explicit leapfrog with `dt <= 1/240` (an even number of
+  sub-steps per frame):
+
+  ```
+  H_tt = c^2 (H_xx + s(y)^2 H_yy) - 2 * damping * H_t
+  c = wave_speed_px_s,  s(y) = lerp(squash_far, squash_near, (y - y0) / (y1 - y0))
+  ```
+- Borders reflect, with a damped band of 8 cells along the edge. A scene whose speed is too fast for
+  the lattice fails validation (`scene.water.unstable`).
+- Drop impact: at `t_impact` a Gaussian depression `-strength * exp(-(dx^2 + (dy / s)^2) / radius^2)`
+  is added to both time levels, so the impact starts at rest.
+- Falling drop: before the impact a 1x2 px `drop_color` speck falls from `fall_from_y` to `y` in
+  `fall_time_s`, with constant acceleration from rest.
+- Normal: `n = normalize(-dH/dx * normal_strength, -dH/dy * normal_strength, 1)`, bilinear height at
+  the pixel centre.
+
+### Glints
+
+A Blinn-Phong specular of every directional and point light on the rippled surface, viewer straight
+on (half vector `normalize(L + (0, 0, 1))`, exponent 32), with the same falloff as the diffuse term.
+Flat water barely glints away from a light; a ripple that tilts the normal toward the half vector
+lights up, which makes ripples readable on a dark lake.
+
+### Reflection
+
+- Base colour `lerp(color_far, color_near, depth)` with `depth = (y - y0) / (y1 - y0)`, lit and glinted
+  as above.
+- Fresnel `F = lerp(fresnel_far, fresnel_near, depth)`.
+- The water mirrors every layer drawn before it that sits above the waterline and needs no lighting:
+  sky gradient, stars, disc with its halo, silhouette (the water draws what the canvas shows there,
+  not a separate sky). A water pixel at `(x, y)` reads the mirrored pixel
+  `(x + n.x * 14, 2 * y0 - y + n.y * 8)` (clamped to the canvas above the waterline) and mixes it in by
+  `F`. The ripple normal therefore shakes the moon's real reflection, stars and treeline, and flat
+  water mirrors them still. The reflection itself is not dithered; with `lit_dither` the mixed result is
+  (see Palette and output). A disc that a light column names as its source is not mirrored as a disc:
+  its body is left out of the reflection (its halo stays) and the column draws it (see Light columns).
+- Lit objects: a `rect` or `sprite_instance` with `reflect_base_y` (the y where the object meets the
+  water, for the lake's dock its post bottoms at 336) is mirrored by the first water layer about that
+  line, whatever its position in the layer order after the water. A water pixel at `(x, y)` shows the
+  object pixel at `(x + n.x * 14, 2 * base - y + n.y * 8)` when that pixel is above `base` and opaque,
+  lit like the object itself (lights, shadows and rim), darkened to 80 %, mixed in by
+  `min(2.2 F, 0.9)` (a near object reflects more of itself than the far sky). Later layers cover earlier
+  ones. Posts that end at the base continue into the water, the planks, lantern and character appear
+  upside down further down, and the ripple normal shakes them like the sky.
+- Reflection needs lights: in a scene without lights the lake is the flat gradient.
+
+### Light columns
+
+Each `reflection.columns` entry names a `disc` layer or `point` light. Below the source (a disc: from
+`y0`; a point light: from its y plus its `height_px`, 12 by default, above the surface) the column adds the source
+colour (times the light's flickering intensity) as per-row segments:
+
+- Every row has a world-stable hash (of the row and column index, never of the frame) that sets the
+  segment's sideways offset, its width and whether the row is lit at all, so the column breaks into
+  dashes of light instead of a pole.
+- The ripple normal moves a segment sideways by `n.x * distort_px` and shifts which hash a row sees by
+  `n.y * 5` rows, so the dashes shimmer where ripples pass.
+- With `nt` the distance below the source over the distance to `y1`: the half width is
+  `halfwidth_px * (1 - 0.7 nt)` (times 0.3 to 1.0 per row), the share of lit rows falls from about
+  0.7 to 0.3 and the brightness `F * 0.9 * (1 - 0.55 nt)`. Strongly tilted water lights more rows.
+- A disc source (the moon) also draws its own reflection here, as glitter, not as a second disc: in the
+  rows where the mirrored disc would be (`|y + n.y * 5 - (2 y0 - disc.y)| < r`), each row has its own
+  hash for a sliver centred at `x_disc + (h - 0.5) * 0.6 chord + n.x * distort_px`, half as wide as
+  `chord * (0.25 + 0.75 h')` where `chord = sqrt(r^2 - dy^2)`, lit with probability 0.7 (a little more in
+  tilted water) at brightness `min(1.6 F, 1)` of the disc colour. The mirrored moon is therefore a
+  denser, brighter patch of the same shimmering column, made of horizontal slivers that move with the
+  ripples, with no solid disc.
+
+### Splash
+
+Every impact emits `particles` 1 px specks in `splash.color`, emissive (not lit), drawn with the
+water layer:
+
+- Angles are evenly spaced over the upper half circle: `pi * (i + 1) / (particles + 1)`.
+- Speed is `lerp(speed_px_s, r_i)`, `r_i` from `mulberry32(seed + drop_index + 1)` drawn in particle
+  order.
+- Particles follow `y = y0 + vy * age + 0.5 * g * age^2`, `x = x0 + vx * age` and disappear after
+  `life_s` or when they fall back to their spawn height.
+- With a loop the same events repeat every `T`, including the part of a splash that crosses the seam.
+
+## Particles
+
+A `particles` layer is an emitter of 1 or 2 px specks (`kind` presets: embers, sparks, rain, snow;
+every field of the layer overrides its preset; see the schema for the preset values). A particle's
+state is a closed form of time, so there is no GPU state, any frame is exact and a loop repeats
+exactly.
+
+- Slots and cycle: the emitter has `N = ceil(rate * life_max)` slots (at most 2048). Slot `i` is
+  reborn every `C = N / rate` seconds at the phase `o_i = mulberry32(mix(seed, i, 0xFFFFFFFF)) * C`.
+  `seed` is `scene.seed ^ ((layer index + 1) * 0x9E3779B1)` and `mix` is the Murmur3 finaliser of
+  `seed`, `i` and the cycle number.
+- With a loop, `C` becomes `T / m` where `m = round(T / C)` clamped to `1..floor(T / life_max)`: every
+  slot is reborn a whole number of times per period and the spawn stream index is the cycle number
+  modulo `m`, so the state at `t + T` equals the state at `t`. The effective rate is then
+  `N / C`, close to the asked one.
+- At time `t`: `k = floor((t - o_i) / C)`, `age = t - o_i - k * C`. The spawn is drawn from
+  `mulberry32(mix(seed, i, k))` in this order: lifetime in `life_s`, two numbers for the position
+  (`line`: the first along the segment; `rect`: x then y; `point`: unused), then `vx`, `vy` in their
+  ranges. A particle with `age >= life` is not shown. Before frame 0 particles already exist (a clip
+  starts in steady state).
+- Motion, with `kd = drag`, `g = gravity`: `x = x0 + vx (1 - e^(-kd a)) / kd`,
+  `y = y0 + (vy - g/kd)(1 - e^(-kd a)) / kd + (g/kd) a` (`x0 + vx a`, `y0 + vy a + g a^2 / 2` without
+  drag), plus the wind, which drag does not damp: with `A(t) = accel * (1 + gust * sin(w t + phase))`
+  the displacement is the double integral of `A` from the particle's birth time (closed form), so a
+  gust moves particles that were born before it. A particle at or below `ground_y` is gone.
+- Drawing: the head is the pixel `floor(x), floor(y)` (2x2 from there for `size_px: 2`); a trail adds
+  the pixels `head - j * v / |v|` for `j = 1..trail_px` along the velocity at that age. The colour
+  is `ramp[floor(age / life * len)]`. Later slots overwrite earlier ones. The CPU rasterises all of
+  it into a per-frame map of palette indices; the compose pass draws it in layer order. Emissive
+  particles ignore the lights; the others take the flat-surface lighting of any lit layer.
+
+## Fire and smoke
+
+A `fire` layer is a Stam stable-fluids solver (velocity `u, v`, temperature `T`, smoke density `S`)
+on a `grid` of `gw x gh` cells stretched over the region `x0..x1`, `y0..y1`. Units are cells and
+seconds. One simulation step is `dt = 1 / (2 fps)`: two per frame, at sub-steps `0` and `substeps / 2`
+of the frame's `substeps` (4 at 60 fps). Per step, in this order:
+
+1. Fuel: in the bottom 3 rows, within `half_width` of the fuel centre, `T = max(T, f * m)` with
+   `m = 1 - (dx / half_width)^2` and `f = strength * ((1 - jitter) + 2 * jitter * noise)`; the noise is
+   value noise of `(0.3 x, 9 t)`. The fuel's air also wobbles sideways: `u` moves 25 % of the way (times
+   `m`) toward `jitter * 10 * (2 noise' - 1)`, another noise field.
+2. Curl `w = dv/dx - du/dy` (central differences), then forces: vorticity confinement
+   `eps * (N_y w, -N_x w)` with `N` the normalised gradient of `|w|`, buoyancy `-buoyancy * T` on `v`
+   (up is negative y), and drag: `(u, v) *= 1 - drag * dt`.
+3. Semi-Lagrangian advection of `(u, v)` (bilinear back-trace, clamped).
+4. If `viscosity > 0`, two Jacobi iterations of `(1 + 4a) x = b + a * sum(neighbours)` with
+   `a = viscosity * dt`.
+5. Projection: divergence, 16 Jacobi pressure iterations from zero pressure, subtract the gradient.
+   Pressure is 0 above the top row and beyond the left and right edges (air flows in at the sides and
+   out of the top) and mirrored below (the ground).
+6. Advection of `T` and `S`: `lost = T * min(cooling * dt, 1)`, `T -= lost`,
+   `S = S * (1 - dissipation * dt) + amount * lost` with smoke dissipation 1 per second and
+   `amount` from `smoke` (0.35 when the fire has no `smoke` block: the flame never depends on whether
+   smoke is drawn).
+
+Rendering at the pixel centre, sampling the grid bilinearly:
+
+- Smoke first: with `s = clamp(S, 0, 1)`, the colour `smoke.colors[min(floor(s * len), len - 1)]` is lit
+  by the ambient and directional lights only (a flat surface under them, never a point light) and mixed
+  over the layers below by `s * opacity`, faded over the outer 14 % of the region's sides and top so it
+  never ends at a hard edge. With `smoke.start_px > 0` the weight is also multiplied by
+  `clamp((y1 - y - start_px) / max(start_px / 2, 1), 0, 1)`: no smoke in the first `start_px` above the
+  fuel base (the region's bottom edge), fading in over half that again, so the plume starts above the
+  flame instead of muddying its foot. Its alpha mix is the only blending; quantization to the palette
+  follows.
+- Detailed smoke (`smoke.detail` above 1, opt-in): the density no longer lives on the fluid grid. It has its own
+  grid `detail` times finer each way (two extra arrays `SH`, `SH2` in the shared simulation buffer, no new
+  binding). After the fluid step's advection and before its commit, one kernel advects `SH` into `SH2` for
+  every fine cell (fields, all optional: `detail` 1 to 4, `turbulence_px_s` 0 to 400, `turbulence_scale_px` 2 or more,
+  `wind_px_s` -400 to 400, `dissipation_per_s` and `top_dissipation_per_s` 0 or more, `ragged`, `self_shadow` and
+  `warm_strength` 0 to 1, `warm_color`, `warm_px` above 0, `dither`; a bad `detail` is `scene.fire.smoke.detail`,
+  any other bad value `scene.fire.smoke.param`) at pixel position `p` (px from the region's top left), then `SH2` is committed:
+  1. Velocity: the fluid's new `(u, v)` sampled bilinearly (cells per s, scaled to px per s by the cell size),
+     plus the curl-noise turbulence `turbulence_px_s * scale * (dpsi/dy, -dpsi/dx) / (2 e) * smoothstep(0.1, 0.7, hf)`
+     with `hf` the height above the fuel base as a fraction of the region, `e` 0.6 px and the stream function
+     `psi = 0.65 vnoise((x, y + 35 t) / scale) + 0.35 vnoise((x + 17, y + 1.7 * 35 t) / (0.45 scale))`
+     (`scale` is `turbulence_scale_px`; the pattern scrolls up with the plume, so eddies ride along and the field
+     stays divergence free and deterministic: a function of position and the step clock), plus the wind
+     `wind_px_s * smoothstep(0, 1, hf)` along x: nothing at the fuel, full at the top of the region.
+  2. Semi-Lagrangian back-trace of `SH` (bilinear, clamped indices), then dissipation
+     `SH *= 1 - min((dissipation_per_s + top_dissipation_per_s * hf^2) * dt, 1)`: the plume thins as it
+     rises.
+  3. Source: `SH += amount * lost * puff`, with `lost` the heat the coarse temperature loses at the cell's
+     back-traced position (`T * min(cooling * dt, 1)`, the same as the fluid's own) and
+     `puff = mix(1, 2 * noise(p / 3.5, rising 45 px/s), ragged)`: a unit-mean noise that breaks the smoke into
+     puffs at birth.
+  Rendering reads `SH` bilinearly at the pixel centre, `s`, then: `ragged` erodes it,
+  `s += ragged * (0.5 - n) * 0.5 * clamp(3 s, 0, 1)` with `n` a plume-carried noise (holes and ragged edges
+  where the density is low, the dense core stays), the coverage is `s * opacity` times the same edge and
+  `start_px` factors as above (the start line is moved by up to a third by noise, so the plume's foot is not a
+  flat edge, and fades in over 90 % of `start_px` with a smoothstep), and the colour is the
+  interpolation of `smoke.colors` at `s * (len - 1)` (continuous, no bands). Shading, in linear light: ambient and
+  directional lighting of a flat surface as before, times `mix(1, exp(-0.45 tau), self_shadow)` where
+  `tau` is the sum of `SH` at 6 samples 2.5 px apart towards the first directional light (the density between
+  the pixel and the moon: the top of a plume is lighter than its underside), then a mix towards `warm_color`
+  of `warm_strength * k^2` with `k = clamp(1 - d / warm_px, 0, 1)` and `d` the distance in px to the fuel
+  centre at the base (the fire's glow on the smoke; none without `warm_color`); the layer's atmosphere then
+  applies. With `dither: true` the pixel's result is quantised with the Bayer-8 ramp dither of `lit_dither`
+  (between the palette colours bracketing the blended colour; world-stable, so it is both the coverage and the
+  shade that are dithered and the plume fades into the background without flat bands or a hard silhouette),
+  and only pixels with coverage above 0.03 are touched, so background without smoke never changes. Without
+  `dither` the pixel is quantised to the nearest palette colour. A fire without `detail` (or 1) renders
+  exactly as before, byte for byte; the other new fields do nothing without `detail`.
+- Then the flame, emissive and opaque: with `Te` the temperature read at the pixel, where
+  `Te > flame_min` (default 0.08) the pixel is `ramp[floor(clamp(Te, 0, 0.9999) * len)]`. A ramp that runs
+  white-yellow core, orange, red tips spreads over temperatures 0 to 1, so raising `flame_min` drops the
+  coolest colours and ends the flame at a hot, sharp edge.
+- Licking tongues (`lick > 0`): `Te = T + lick * (n - 0.5) * clamp(T / 0.25, 0, 1) * (1 - 0.6 * clamp(T, 0, 1))`
+  with `n = 0.6 vnoise(0.28 x, 0.14 y + 9 t) + 0.4 vnoise(0.6 x + 7, 0.3 y + 16 t)` in pixel coordinates and
+  `t` the simulation clock, so the noise scrolls upwards with the flame. It tears the outline of the cool
+  tips into tongues, fades to nothing where there is no heat (no flame appears in empty air) and is weaker
+  in the hot core. `lick = 0` (the default) draws the smooth field.
+
+### Fire-driven light
+
+A point light with `driven_by: "<fire id>"` has the intensity
+`intensity * (1 + flicker) * heat`. Once per frame, before compose, one GPU thread sums `T` over the
+lower 40 % of the fire's rows in row-major order and writes
+`heat = clamp(mean T / 0.18, 0, 3)` to the shared simulation buffer; the lighting reads it in the same
+frame (no readback). A default campfire sits near 1; strength 0 is 0, so the light goes dark. The heat
+is calibrated for the default buoyancy, cooling and drag; a taller, faster-cooling fire has a lower mean,
+so scale the light's `intensity` for the look you want.
+
+### Campfire look
+
+The north-star campfire uses a 120 x 128 grid over a 120 x 196 px region (cells about 1 x 1.5 px): a fuel
+strip 26 px wide with `jitter` 1 and `strength` 1.3, `buoyancy` 75, `vorticity` 8, `cooling_per_s` 5.5,
+`flame_min` 0.2 and `lick` 1.4 give a flame with a wide base and licking tongues; a smoke block with
+`start_px` 44 lets a plume form above the flame. Its smoke is detailed (`detail` 2, 240 x 256 density cells):
+`opacity` 0.6, `amount` 0.55, `turbulence_px_s` 60 at 9 px, `wind_px_s` 14, dissipation 1.2 per s plus 2.4 at the top,
+`ragged` 0.8, `self_shadow` 0.6, a warm tint (`warm_color` the light orange, 60 px, 0.35) and `dither`: a thin
+column that leaves the flame tips, widens and curls into wisps, drifts to the right and thins with height,
+lighter on the side the moon lights, with a faint warm cast near the flame and a dithered edge. The ground sprite has
+`lit_dither`, so the fire's light pool is a dithered gradient, and the knight, rock and shield use
+`normals: dome`. The cool lights are weak enough (ambient 0.5, moon from the upper right, so the
+fire-facing left of a body gets no moonlight) that the fire's orange wins on the side facing it, while the
+far side keeps the cool blue.
+
+## Cloth
+
+A `cloth` layer is a grid of `cols x rows` Verlet points, `spacing_px` apart, laid flat at rest from
+`(x, y)` to the right and down, each point holding a position, its previous position and a scratch
+position in 3D (z toward the viewer). A tiny fixed z offset per point (`(((7 i + 13 j) mod 11) / 11 - 0.5) * 0.4`
+px) lets gravity fold the sheet out of its plane. Per sub-step (`dt = 1 / (fps * substeps)`):
+
+- Pinned points (`pin`: `top_row`, `left_column`, `top_corners`, `top_left`, `top_right`) are held at
+  their rest position.
+- Integrate: `p' = p + (p - prev) * (1 - damping * dt) + a dt^2` with
+  `a = (wind_x, gravity, wind_z)`, `wind_x = accel * (1 + gust * sin(w t + phase))` and
+  `wind_z = accel * (0.3 + 0.7 * sin(2 pi f_z t - 0.6 i + phase))`, a ripple travelling across the
+  columns at `f_z = 3 * gust_hz` (0.8 Hz without a gust, snapped to `k / T` in a loop).
+- 8 Jacobi relaxations (so the result is in the current buffer) of the structural (distance
+  `spacing`) and shear (`spacing * sqrt 2`) constraints: a point moves by
+  `stiffness / 2 * sum((rest - length) * unit)` over its constraints, each counting 0.5, or 1 when the
+  other end is pinned.
+
+Rendering is the x-y projection, quad by quad as two triangles under the pixel centre; where the
+sheet folds over itself the largest z wins. The normal is the interpolated smooth normal of the
+points (`cross(p[i+1] - p[i-1], p[j+1] - p[j-1])`), turned to face the viewer, and lights shade the
+band colour `colors[floor(row / (rows - 1) * len)]` by it (flat when the scene has no lights or `lit`
+is false).
+
+## Bokeh
+
+A `bokeh` layer is a set of out-of-focus lights: `count` discs drawn once from the layer's own `seed`
+(mulberry32, in a fixed order per disc: x, y, radius, warm or cool pick, colour pick, brightness,
+twinkle frequency, twinkle phase, drift phase). A disc picks warm when `u < warm_ratio` (an empty list
+falls back to the other) and then one colour of its list. There is no blur filter. A pixel at distance
+`d` of a disc of radius `r` has coverage `clamp((1 - d / r) / softness, 0, 1)`, so a disc is solid
+inside `r * (1 - softness)` and fades to nothing at `r`; the pixel is lit when coverage exceeds the
+Bayer 8x8 threshold of its canvas coordinates. The threshold depends only on the pixel, so the dither
+never crawls while a disc is still. A lit pixel adds `colour * level` (linear light, times the haze
+fade of `depth`) to what is behind, so overlapping discs add up, and is then quantised flat to the
+palette (a lit disc pixel is never dithered by the sky). `level` is `brightness * (1 + amp * sin(2 pi
+hz t + phase))` with the optional twinkle; the optional drift moves the centre on a circle of radius
+`amp_px` with period `period_s`. In a loop `hz` snaps to `k / T` and the drift period to `T / k`.
+Up to 256 discs.
+
+## Glass
+
+A `glass` layer is a window pane (rect `x0..x1`, `y0..y1`) with water on it, drawn over every layer
+before it. Everything is a closed form of time with period `cycle` (`cycle_s`, default `T`, snapped to
+`T / k` in a loop): there is no GPU state, any frame is exact, and the loop is perfect without the
+prewarm doing any work. The CPU computes the beads and drops of frame `n` and rasterises them into a
+per-pixel map; the shader reads it. Rendering: pixels of the pane that are not water show the scene
+behind, darkened by `darken` and mixed toward `tint` by `tint_amount` in linear light.
+
+**Lens.** Every bead or drop is a tiny lens. A pixel at `q` of a lens centred at `c` shows what is
+behind the glass at `floor(c + (c - q) * refract)`: the composed layers before the glass at that
+point (sky, buildings, bokeh, rain, anything), so the view is inverted and `refract` times wider than
+the bead, shrunk into it. The result is multiplied by `gain` (water gathers light). On a lens with
+radius of at least 2 px the outermost ring (1 px) on the side facing away from the light (outward
+normal . light below -0.15) is multiplied by `rim` (the dark lower rim), and one pixel at
+`c + L * 0.55 r` (two for a drop 4 px wide or more), where `L` is the unit 2D direction toward the
+light, is the `highlight` colour. `light` names a point light (L points from the lens to it) or a
+directional light (L is its `dir` x and y); without it L points straight up.
+
+**Beads.** A grid of square cells `2 * radius_px[1]` wide covers the pane. Per cell, in a fixed order,
+mulberry32(`seed`) draws a presence number (a bead exists when below `density`), its centre (kept
+inside the cell), a radius `min + (max - min) * u^2` (skewed small), a birth time, a renew flag
+(`u < 0.35`) and a refill factor. A bead's radius is `r * grow(age / grow_s) * fade`, `grow` a
+smoothstep. A renewing bead starts a life at its birth time each cycle and shrinks away over the last
+1.5 s before the next (`fade`); the others are permanent.
+
+**Sliding drops.** Drop `i` of `count` starts its hang at `(i + 0.7 u) / count * cycle`. It is pinned
+at its start point, round, and grows to its radius `r0` (from `radius_px`) over `hang_s`, swallowing the
+beads it reaches. Its run is then simulated once, when the scene is built, with a fixed step of 1/240 s
+and stored as samples, so its state at any `t` is a lookup (closed form in `t`, periodic over `cycle`,
+independent of the order frames are drawn in):
+
+- Speed: it accelerates (time constant 0.3 s) toward a terminal speed proportional to its current
+  radius, so bigger drops run faster; the drop's average speed, stalls included, is drawn from
+  `speed_px_s` toward its larger end for larger drops, and the run is time-scaled so it crosses the
+  pane in exactly `distance / average`.
+- Stalls: with `stutter > 0` it brakes (0.05 s) at dry spots 18 to 68 px apart and rests there for
+  `stutter / (1 - stutter)` times the time a gap takes at speed, times 0.4 to 1.6; then it starts again
+  from rest.
+- Path: mostly straight down with a small sideways jog (`dx = slope * dy`, slope up to
+  `0.025 * wobble_px`) whose direction flips at most stalls (80 %).
+- Merging: when its head touches a live bead (centre within the head's radius plus half the bead's),
+  the bead is absorbed: the head's area grows by the bead's area (up to `1.5 r0` in radius), the
+  speed jumps by `2.5 * terminal * bead area / head area` and decays back, and the head is pulled
+  toward the bead by its share of the combined mass. A running head sheds `0.35 * radius` px² of area
+  per pixel of travel onto the trail (down to `0.8 r0`).
+- Shape: the head is stretched along its motion by `s = 1 + 0.6 * smoothstep(v / v_ref)`
+  (`v_ref` three quarters of its starting terminal speed): `rx = r / sqrt(s)`, `ry = r * sqrt(s)`, so
+  `ry / rx` goes from 1 at rest to 1.6 at speed with the area kept. Above its centre it is a teardrop:
+  it reaches `ry * (1 + 0.7 n)` up and narrows to `1 - 0.6 n` of its width toward that tip
+  (`n = smoothstep(v / v_ref)`, `neck` in `glass_shapes`), the narrow neck that joins the trail. The
+  lens, rim and highlight shading of beads applies to the head.
+
+The drop disappears below the pane; validation rejects a slowest speed that cannot leave within the
+cycle (`scene.glass.drops_slow`).
+
+**Absorbing and refilling.** A bead a drop absorbs vanishes at that instant and regrows after
+`refill_s * (0.3 + 0.7 u)` seconds over `grow_s`, so the drop leaves a trail free of beads that
+refills with fine beads. Drops are simulated in start order, each seeing the beads earlier drops
+absorbed. A bead's state at any `t` is closed form: the latest birth or regrowth start at or before `t`,
+taken modulo `cycle`.
+
+**Mist and trails.** With `mist`, the bare pane (not a lens) is lifted toward `mist.color` by
+`mist.amount` in linear light wherever `density * (1 - clear)` exceeds the pixel's Bayer-8 threshold
+(world stable). `clear` is 0 except on a trail: the rows a drop's centre crossed carry a strip centred on
+its path, `trail_width` times the head's half width when the head passed, that is fully clear when fresh
+and re-mists over `refill_s` (`clear = 1 - smoothstep(age / refill_s)`, the strip narrowing to half its
+width), so a trail is a crisp clear cut through the haze that fades back, tapering toward its old end.
+With `streak > 0` and a `highlight`, one pixel per trail row, `0.6` fresh half widths from the path
+toward the light, is the wet sheen: mixed toward the highlight colour by `streak` where
+`(1 - min(1, 2 age / refill_s))^2` exceeds the Bayer-8 threshold, so it dries into a dotted line over
+the first half of the re-misting. With `residue > 0` a drop leaves residual micro-droplets behind its
+head, on average `residue` per 100 px of run at irregular gaps (0.3 to 1.7 times the mean), plus one
+where it leaves each stall: 0.5 to 1.5 px lenses centred on a pixel, with a highlight pixel toward the
+light (or their centre pixel), drawn from their own seed so they never change the motion. They stay
+until the drop hangs again, shrinking away over the last 1.5 s of its cycle. Without `mist`, `streak` and
+`residue` a pane renders as before they existed.
+
+Limits: at most 8192 bead cells, 32 drops. `zf_render::glass_shapes(scene, id, t)` returns the beads,
+residual droplets (`residue`) and drops (`drop`, with `neck`) of frame time `t` for tools and tests.
+Validation: `scene.glass.mist` (mist `amount` or `density` outside 0..1) and `scene.glass.trail`
+(`trail_width` outside 0.2..1.5, `streak` outside 0..1, `residue` outside 0..30).
+
+## Rain behind glass
+
+The `rain` preset is drawn as a `particles` layer before the glass, so the glass lenses it like any
+other layer. For a window, override the preset: `emissive: true` (the streaks are lights seen
+outside), a dim ramp colour, `depth` for haze, `vx_px_s` for the wind slant, `life_s` long enough to
+cross the pane and a small `trail_px`. A far and a near layer with different speeds, trail lengths
+and ramps give depth. The `rain-window` north-star scene uses two.
+
+## Palette design for lit sprites
+
+A lit sprite's colours are albedo: `lit = albedo * (ambient + directional + point)`, then the nearest
+palette colour. Choose the sprite albedos as neutral, mid-brightness palette entries (a steel grey, a dirt
+brown, a blue surcoat) rather than night colours, tint the ambient and moon lights cool (a blue palette
+colour) and the fire light warm (an orange one): the same albedo then lands on a cool dark entry in the
+moonlight and on a warm bright one by the fire, so every colour needed is a palette ramp (cool 8 to 10
+steps, warm 6 steps, a ramp per material only where it matters). Palette entries serve as albedo and as
+light result at once, which is how the campfire-knight scene fits 47 colours. Backdrops that no point light
+should reach (castle, far forest) are baked at their final colour with `lit: false`.
+
+## Simulation buffer and cost
+
+Water, fire and cloth keep their state in one `SIM` storage buffer (`f32` words): the lake's two
+height levels first, then the step clock, then each fire (12 arrays of cells: `u v T S`, the same four
+as scratch, two pressures, divergence, curl, and one heat word) and each cloth (3 arrays of points).
+Offsets live in the scene's word buffer. The renderer binds 8 storage buffers per shader stage (the
+WebGPU default), so adapters with default limits, software ones included, run it. All simulation
+kernels of a frame run in one compute pass; a kernel takes the fire or cloth number from the
+workgroup's z index, so every fire and every cloth advance in the same dispatch. A 10 s, 60 fps clip with a 64x96 fire,
+300 embers and a 12x12 flag renders 600 frames in under a second on an Apple M4.
+
+## Layers
+
+Back to front, as in v1: sky gradient (linear RGB gradient), stars (1 px, level
+`min_level + (1 - min_level) * (0.5 + 0.5 * sin(2 pi f t + phi))`, added onto the sky), disc with
+additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` wide, heights from the
+silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
+sprites; the effect layers (`particles`, `fire`, `cloth`, `bokeh`, `glass`) are drawn in layer order like any other.
+A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
+8 px above. Sprite breath shifts the rows in `rows` up by
+`round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
+row above it.

@@ -4,7 +4,9 @@ Turn a human message into a short vertical pixel-art video for Reels, Shorts and
 Your AI agent (Claude Code, Codex, OpenCode, Pi) orchestrates; zapframe is the engine:
 rendering, simulation, audio, HyperFrames composition, export and the social package.
 
-Status: M1 walking skeleton (flat GPU render, 60 fps export, metadata scrub, verify, text overlay).
+Status: M2 render core (lights, shadows, palette dither, water, fire, smoke, cloth, rain on glass,
+perfect loops), proven by three north-star clips in `examples/scenes/north-star/` (`lake-drop`,
+`campfire-knight`, `rain-window`).
 See [docs/PLAN.md](docs/PLAN.md) and [docs/adr/](docs/adr/).
 
 ## Usage
@@ -19,5 +21,11 @@ cargo run -p zapframe -- verify out/m1-skeleton-master.mp4 --profile master
 ```
 
 Every command accepts `--json` and prints a `{ok, data, errors, warnings}` envelope.
+
+`render` writes `<name>-<profile>.report.json` next to the video. Besides the file checks it holds
+the render QA: `qa.flicker` (share of static cells whose palette colour changes, threshold 0.015)
+and, for a looping scene, `qa.loop_seam` (the wrap change over the median frame step, threshold 2.0),
+plus `timings.internal_fps` (render throughput without the encoder). A QA value over its threshold
+fails `render` and, through that report, `verify`.
 
 License: MIT.

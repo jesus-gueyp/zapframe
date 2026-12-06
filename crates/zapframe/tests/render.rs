@@ -70,6 +70,21 @@ fn render_draft_without_overlays_verifies_and_is_deterministic() {
     assert_eq!(a["data"]["output_frames"], 150);
     assert_eq!(a["data"]["verify"]["passed"], true);
     assert!(a["data"]["overlay_sha256"].is_null());
+    // Render QA: flicker measured over every frame pair, no seam for a clip that does not loop,
+    // and the QA check joins the file checks.
+    let qa = &a["data"]["qa"];
+    assert_eq!(qa["flicker"]["pairs"], 299, "{qa}");
+    assert_eq!(qa["flicker"]["passed"], true, "{qa}");
+    assert!(qa["loop_seam"].is_null(), "{qa}");
+    assert_eq!(qa["passed"], true);
+    let checks = a["data"]["verify"]["checks"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["id"] == "qa.flicker" && c["ok"] == true)
+    );
+    assert!(!checks.iter().any(|c| c["id"] == "qa.loop_seam"));
+    assert!(a["data"]["timings"]["internal_fps"].as_f64().unwrap() > 0.0);
     let (_, b) = render_draft(&scene_path, &dir.path().join("b"), &[]);
     assert_eq!(a["data"]["frames_blake3"], b["data"]["frames_blake3"]);
     // No scratch left behind: no work dir, no partial MP4.
@@ -163,4 +178,67 @@ fn verify_failure_still_writes_the_report_and_exits_1() {
             .iter()
             .any(|e| e["code"] == "verify.codec")
     );
+}
+
+/// A still grey wall under a point light that flickers by 0.5 % at 30 Hz, over a 64-grey ramp: the
+/// light moves the wall's colour by far less than a display step, yet its ramp dither crawls.
+fn crawling_wall(dir: &Path) -> PathBuf {
+    let palette: Vec<String> = (0..64)
+        .map(|i| format!("#{0:02x}{0:02x}{0:02x}", i * 4))
+        .collect();
+    let scene = serde_json::json!({
+        "version": 0, "name": "crawl", "seed": 1,
+        "canvas": { "internal_w": 270, "internal_h": 480, "scale": 4, "fps": 60, "duration_s": 5 },
+        "palette": palette,
+        "layers": [{ "type": "rect", "id": "wall", "x0": 0, "y0": 0, "x1": 270, "y1": 480,
+                     "color": "#808080", "lit": true }],
+        "lights": [
+            { "type": "ambient", "id": "amb", "color": "#fcfcfc", "strength": 0.3 },
+            { "type": "point", "id": "lamp", "x": 135, "y": 240, "color": "#fcfcfc",
+              "radius": 600, "intensity": 1.0, "height_px": 200,
+              "flicker": [{ "amp": 0.005, "hz": 30, "phase": std::f64::consts::FRAC_PI_2 }] }
+        ]
+    });
+    let path = dir.join("crawl.json");
+    std::fs::write(&path, scene.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn a_flickering_render_fails_qa_and_verify_reports_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let (code, v) = render_draft(&crawling_wall(dir.path()), &out, &[]);
+    if skip(&v) {
+        return;
+    }
+    assert_eq!(code, 1, "{v}");
+    let errors = v["errors"].as_array().unwrap();
+    assert!(errors.iter().any(|e| e["code"] == "qa.flicker"), "{v}");
+    // The report is still written, with the measurement.
+    let report: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(out.join("crawl-draft.report.json")).expect("report written"),
+    )
+    .unwrap();
+    assert_eq!(report["qa"]["flicker"]["passed"], false);
+    assert!(report["qa"]["flicker"]["value"].as_f64().unwrap() > 0.015);
+    // `verify` holds the file to the render's QA through the sibling report.
+    let mp4 = out.join("crawl-draft.mp4");
+    let (code, v) = run(
+        &[
+            "verify".as_ref(),
+            "--profile".as_ref(),
+            "draft".as_ref(),
+            mp4.as_os_str(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 1, "{v}");
+    let codes: Vec<&str> = v["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["qa.flicker"], "{v}");
 }

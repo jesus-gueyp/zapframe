@@ -1,0 +1,642 @@
+{
+ "version": 0,
+ "name": "rain-window",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10,
+  "loop": true
+ },
+ "seed": 2024,
+ "palette": [
+  "#04060f",
+  "#080d1c",
+  "#0e1830",
+  "#16264a",
+  "#243c66",
+  "#35466e",
+  "#4a4a74",
+  "#0c1426",
+  "#060a14",
+  "#ffd27a",
+  "#f5a63c",
+  "#5cc8d8",
+  "#8a3a12",
+  "#c4561c",
+  "#e8802c",
+  "#f8b048",
+  "#ffd98a",
+  "#14506a",
+  "#2a8aa8",
+  "#3a52b8",
+  "#7a52b8",
+  "#3a1a0a",
+  "#0c2a3a",
+  "#6b2d0f",
+  "#2c3a58",
+  "#4a5a7c",
+  "#0a1226",
+  "#0e0a0c",
+  "#1a1214",
+  "#1c100c",
+  "#331c12",
+  "#4e2e1c",
+  "#7a4a2a",
+  "#a8703c",
+  "#d09a58",
+  "#e8f4ff",
+  "#bcd4f0",
+  "#0a1224",
+  "#aab8d8",
+  "#ffb455",
+  "#2e3a5c"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "sky",
+   "y0": 0,
+   "y1": 330,
+   "dither": "bayer4",
+   "gradient": [
+    {
+     "y": 0,
+     "color": 0
+    },
+    {
+     "y": 120,
+     "color": 1
+    },
+    {
+     "y": 220,
+     "color": 3
+    },
+    {
+     "y": 300,
+     "color": 5
+    },
+    {
+     "y": 330,
+     "color": 6
+    }
+   ]
+  },
+  {
+   "type": "silhouette",
+   "id": "far-city",
+   "color": 7,
+   "base_y": 340,
+   "seed": 11,
+   "min_h": 70,
+   "max_h": 170,
+   "segment_w": 13,
+   "depth": 0.5
+  },
+  {
+   "type": "silhouette",
+   "id": "near-city",
+   "color": 8,
+   "base_y": 352,
+   "seed": 29,
+   "min_h": 90,
+   "max_h": 230,
+   "segment_w": 24,
+   "depth": 0.15
+  },
+  {
+   "type": "rect",
+   "id": "win-0",
+   "x0": 241,
+   "y0": 316,
+   "x1": 243,
+   "y1": 319,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-1",
+   "x0": 253,
+   "y0": 332,
+   "x1": 255,
+   "y1": 335,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-2",
+   "x0": 181,
+   "y0": 312,
+   "x1": 183,
+   "y1": 315,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-3",
+   "x0": 64,
+   "y0": 304,
+   "x1": 66,
+   "y1": 307,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-4",
+   "x0": 184,
+   "y0": 312,
+   "x1": 186,
+   "y1": 315,
+   "color": 11
+  },
+  {
+   "type": "rect",
+   "id": "win-5",
+   "x0": 211,
+   "y0": 304,
+   "x1": 213,
+   "y1": 307,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-6",
+   "x0": 7,
+   "y0": 344,
+   "x1": 9,
+   "y1": 347,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-7",
+   "x0": 160,
+   "y0": 316,
+   "x1": 162,
+   "y1": 319,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-8",
+   "x0": 151,
+   "y0": 308,
+   "x1": 153,
+   "y1": 311,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-9",
+   "x0": 55,
+   "y0": 336,
+   "x1": 57,
+   "y1": 339,
+   "color": 11
+  },
+  {
+   "type": "rect",
+   "id": "win-10",
+   "x0": 52,
+   "y0": 308,
+   "x1": 54,
+   "y1": 311,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-11",
+   "x0": 4,
+   "y0": 312,
+   "x1": 6,
+   "y1": 315,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-12",
+   "x0": 67,
+   "y0": 308,
+   "x1": 69,
+   "y1": 311,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-13",
+   "x0": 124,
+   "y0": 312,
+   "x1": 126,
+   "y1": 315,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-14",
+   "x0": 73,
+   "y0": 344,
+   "x1": 75,
+   "y1": 347,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-15",
+   "x0": 151,
+   "y0": 316,
+   "x1": 153,
+   "y1": 319,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-16",
+   "x0": 142,
+   "y0": 324,
+   "x1": 144,
+   "y1": 327,
+   "color": 10
+  },
+  {
+   "type": "rect",
+   "id": "win-17",
+   "x0": 58,
+   "y0": 316,
+   "x1": 60,
+   "y1": 319,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-18",
+   "x0": 130,
+   "y0": 316,
+   "x1": 132,
+   "y1": 319,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-19",
+   "x0": 232,
+   "y0": 340,
+   "x1": 234,
+   "y1": 343,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-20",
+   "x0": 28,
+   "y0": 316,
+   "x1": 30,
+   "y1": 319,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-21",
+   "x0": 121,
+   "y0": 328,
+   "x1": 123,
+   "y1": 331,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-22",
+   "x0": 73,
+   "y0": 328,
+   "x1": 75,
+   "y1": 331,
+   "color": 11
+  },
+  {
+   "type": "rect",
+   "id": "win-23",
+   "x0": 70,
+   "y0": 300,
+   "x1": 72,
+   "y1": 303,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-24",
+   "x0": 10,
+   "y0": 344,
+   "x1": 12,
+   "y1": 347,
+   "color": 9
+  },
+  {
+   "type": "rect",
+   "id": "win-25",
+   "x0": 157,
+   "y0": 300,
+   "x1": 159,
+   "y1": 303,
+   "color": 11
+  },
+  {
+   "type": "rect",
+   "id": "street",
+   "x0": 0,
+   "y0": 352,
+   "x1": 270,
+   "y1": 410,
+   "color": 37
+  },
+  {
+   "type": "bokeh",
+   "id": "city-bokeh",
+   "seed": 7,
+   "count": 90,
+   "x_range": [
+    0,
+    270
+   ],
+   "y_range": [
+    120,
+    410
+   ],
+   "radius_px": [
+    3,
+    11
+   ],
+   "warm": [
+    13,
+    14,
+    15,
+    16
+   ],
+   "cool": [
+    17,
+    18,
+    11,
+    19,
+    20
+   ],
+   "warm_ratio": 0.62,
+   "brightness": [
+    0.25,
+    0.9
+   ],
+   "softness": 0.6,
+   "twinkle": {
+    "amp": 0.18,
+    "hz_range": [
+     0.1,
+     0.4
+    ]
+   },
+   "drift": {
+    "amp_px": 2.5,
+    "period_s": 10
+   },
+   "depth": 0.2
+  },
+  {
+   "type": "particles",
+   "id": "rain-far",
+   "kind": "rain",
+   "emitter": {
+    "shape": "rect",
+    "x0": -20,
+    "y0": -12,
+    "x1": 290,
+    "y1": -6
+   },
+   "ramp": [
+    24
+   ],
+   "rate_per_s": 240,
+   "life_s": [
+    2.2,
+    2.6
+   ],
+   "vx_px_s": [
+    -34,
+    -26
+   ],
+   "vy_px_s": [
+    190,
+    230
+   ],
+   "size_px": 1,
+   "trail_px": 4,
+   "emissive": true,
+   "depth": 0.55
+  },
+  {
+   "type": "particles",
+   "id": "rain-near",
+   "kind": "rain",
+   "emitter": {
+    "shape": "rect",
+    "x0": -20,
+    "y0": -12,
+    "x1": 290,
+    "y1": -6
+   },
+   "ramp": [
+    25
+   ],
+   "rate_per_s": 90,
+   "life_s": [
+    1.6,
+    1.9
+   ],
+   "vx_px_s": [
+    -44,
+    -36
+   ],
+   "vy_px_s": [
+    280,
+    330
+   ],
+   "size_px": 1,
+   "trail_px": 6,
+   "emissive": true,
+   "depth": 0.1
+  },
+  {
+   "type": "glass",
+   "id": "pane",
+   "x0": 20,
+   "y0": 34,
+   "x1": 250,
+   "y1": 400,
+   "seed": 3,
+   "beads": {
+    "density": 0.6,
+    "radius_px": [
+     1.5,
+     5
+    ],
+    "grow_s": 3
+   },
+   "drops": {
+    "count": 8,
+    "radius_px": [
+     5,
+     7.5
+    ],
+    "speed_px_s": [
+     50,
+     90
+    ],
+    "stutter": 0.5,
+    "wobble_px": 2.5,
+    "hang_s": 1.2,
+    "trail_width": 0.85,
+    "streak": 0.45,
+    "residue": 8
+   },
+   "refill_s": 5,
+   "gain": 1.5,
+   "refract": 2.5,
+   "tint": 26,
+   "tint_amount": 0.18,
+   "darken": 0.12,
+   "rim": 0.55,
+   "highlight": 35,
+   "light": "street",
+   "mist": {
+    "color": 25,
+    "amount": 0.25,
+    "density": 1
+   }
+  },
+  {
+   "type": "rect",
+   "id": "wall-top",
+   "x0": 0,
+   "y0": 0,
+   "x1": 270,
+   "y1": 22,
+   "color": 27
+  },
+  {
+   "type": "rect",
+   "id": "wall-left",
+   "x0": 0,
+   "y0": 22,
+   "x1": 8,
+   "y1": 410,
+   "color": 27
+  },
+  {
+   "type": "rect",
+   "id": "wall-right",
+   "x0": 262,
+   "y0": 22,
+   "x1": 270,
+   "y1": 410,
+   "color": 27
+  },
+  {
+   "type": "rect",
+   "id": "wall-bottom",
+   "x0": 0,
+   "y0": 430,
+   "x1": 270,
+   "y1": 480,
+   "color": 28
+  },
+  {
+   "type": "rect",
+   "id": "frame-top",
+   "x0": 8,
+   "y0": 22,
+   "x1": 262,
+   "y1": 34,
+   "color": 30,
+   "edge_color": 31,
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "frame-left",
+   "x0": 8,
+   "y0": 34,
+   "x1": 20,
+   "y1": 400,
+   "color": 30,
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "frame-right",
+   "x0": 250,
+   "y0": 34,
+   "x1": 262,
+   "y1": 400,
+   "color": 30,
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "frame-bottom",
+   "x0": 8,
+   "y0": 400,
+   "x1": 262,
+   "y1": 410,
+   "color": 29,
+   "lit": true
+  },
+  {
+   "type": "rect",
+   "id": "sill",
+   "x0": 0,
+   "y0": 410,
+   "x1": 270,
+   "y1": 430,
+   "color": 32,
+   "edge_color": 34,
+   "lit": true,
+   "lit_dither": true
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "ambient",
+   "color": 38,
+   "strength": 0.55
+  },
+  {
+   "type": "directional",
+   "id": "street",
+   "dir": [
+    -0.4,
+    -0.8,
+    0.5
+   ],
+   "color": 36,
+   "strength": 0.25
+  },
+  {
+   "type": "point",
+   "id": "lamp",
+   "x": 135,
+   "y": 452,
+   "color": 39,
+   "radius": 170,
+   "intensity": 1.15,
+   "height_px": 40,
+   "flicker": [
+    {
+     "amp": 0.04,
+     "hz": 0.3,
+     "phase": 0.5
+    }
+   ]
+  }
+ ],
+ "atmosphere": {
+  "color": 40,
+  "strength": 0.5
+ }
+}

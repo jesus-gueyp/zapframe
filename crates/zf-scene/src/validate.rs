@@ -1,9 +1,18 @@
 //! Semantic validation: every rule JSON Schema cannot express. Collects all errors.
 
-use crate::SceneSummary;
 use crate::model::*;
+use crate::{
+    CLOTH_MAX_SIDE, FIRE_GRID, GLASS_DROP_ASPECT, GLASS_FADE_S, MAX_BOKEH, MAX_GLASS_CELLS,
+    MAX_GLASS_DROPS, MAX_PARTICLES, SceneSummary, glass_cycle, loop_snaps, sim_substeps,
+};
 use std::collections::HashSet;
 use zf_core::{Issue, Outcome, Reported};
+
+/// A number with at most 4 decimals and no trailing zeros, for messages.
+fn trim(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
 
 /// Escape a key for use in a JSON pointer.
 pub(crate) fn escape(key: &str) -> String {
@@ -68,6 +77,10 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.references();
     v.sprites();
     v.geometry();
+    v.lighting();
+    v.water();
+    v.effects();
+    v.looping();
     v.overlays();
     if !v.errors.is_empty() {
         return Err(v.errors);
@@ -345,8 +358,57 @@ impl Validator<'_> {
                         self.color(&format!("{p}/gaps/color"), &g.color);
                     }
                 }
-                Layer::SpriteInstance(_) => {}
+                Layer::SpriteInstance(l) => {
+                    if let Some(r) = &l.rim {
+                        self.color(&format!("{p}/rim/color"), &r.color);
+                    }
+                }
+                Layer::Particles(l) => {
+                    for (j, c) in l.ramp.iter().enumerate() {
+                        self.color(&format!("{p}/ramp/{j}"), c);
+                    }
+                }
+                Layer::Fire(l) => {
+                    for (j, c) in l.ramp.iter().enumerate() {
+                        self.color(&format!("{p}/ramp/{j}"), c);
+                    }
+                    if let Some(sm) = &l.smoke {
+                        for (j, c) in sm.colors.iter().enumerate() {
+                            self.color(&format!("{p}/smoke/colors/{j}"), c);
+                        }
+                        if let Some(c) = &sm.warm_color {
+                            self.color(&format!("{p}/smoke/warm_color"), c);
+                        }
+                    }
+                }
+                Layer::Cloth(l) => {
+                    for (j, c) in l.colors.iter().enumerate() {
+                        self.color(&format!("{p}/colors/{j}"), c);
+                    }
+                }
+                Layer::Bokeh(l) => {
+                    for (j, c) in l.warm.iter().enumerate() {
+                        self.color(&format!("{p}/warm/{j}"), c);
+                    }
+                    for (j, c) in l.cool.iter().enumerate() {
+                        self.color(&format!("{p}/cool/{j}"), c);
+                    }
+                }
+                Layer::Glass(l) => {
+                    if let Some(c) = &l.tint {
+                        self.color(&format!("{p}/tint"), c);
+                    }
+                    if let Some(c) = &l.highlight {
+                        self.color(&format!("{p}/highlight"), c);
+                    }
+                    if let Some(m) = &l.mist {
+                        self.color(&format!("{p}/mist/color"), &m.color);
+                    }
+                }
             }
+        }
+        if let Some(a) = &s.atmosphere {
+            self.color("/atmosphere/color", &a.color);
         }
         for (i, l) in s.lights.iter().enumerate() {
             let c = match l {
@@ -373,6 +435,31 @@ impl Validator<'_> {
                     .map(Light::id),
             )
             .collect();
+        let fires: Vec<&str> = s
+            .layers
+            .iter()
+            .filter(|l| matches!(l, Layer::Fire(_)))
+            .map(Layer::id)
+            .collect();
+        for (i, l) in s.lights.iter().enumerate() {
+            let Light::Point(p) = l else { continue };
+            let Some(id) = &p.driven_by else { continue };
+            if !fires.contains(&id.as_str()) {
+                self.err(
+                    "scene.light.driven_by",
+                    format!("/lights/{i}/driven_by"),
+                    format!("`{id}` is not a `fire` layer"),
+                    format!(
+                        "Set `driven_by` to the id of a `fire` layer ({}).",
+                        if fires.is_empty() {
+                            "none defined; add one to /layers".to_string()
+                        } else {
+                            fires.join(", ")
+                        }
+                    ),
+                );
+            }
+        }
         for (i, l) in s.layers.iter().enumerate() {
             match l {
                 Layer::SpriteInstance(si) if !sprite_ids.contains(&si.sprite.as_str()) => {
@@ -387,6 +474,20 @@ impl Validator<'_> {
                         format!("sprite `{}` does not exist", si.sprite),
                         format!("Set `sprite` to the id of an entry in /sprites ({known})."),
                     );
+                }
+                Layer::Glass(g) => {
+                    if let Some(id) = &g.light
+                        && !s.lights.iter().any(|l| {
+                            l.id() == id && matches!(l, Light::Point(_) | Light::Directional(_))
+                        })
+                    {
+                        self.err(
+                            "scene.glass.light",
+                            format!("/layers/{i}/light"),
+                            format!("`{id}` is not a `point` or `directional` light"),
+                            "Set `light` to the id of a `point` or `directional` light in /lights, or remove it.",
+                        );
+                    }
                 }
                 Layer::Water(w) => {
                     for (j, col) in w.reflection.columns.iter().enumerate() {
@@ -497,6 +598,14 @@ impl Validator<'_> {
                 Layer::Stars(l) => {
                     l.x_range[0] < 0.0 || l.x_range[1] > w || l.y_range[0] < 0.0 || l.y_range[1] > h
                 }
+                Layer::Fire(l) => l.x0 < 0.0 || l.y0 < 0.0 || l.x1 > w || l.y1 > h,
+                Layer::Cloth(l) => l.x < 0.0 || l.x > w || l.y < 0.0 || l.y > h,
+                Layer::Bokeh(l) => {
+                    l.x_range[0] < 0.0 || l.x_range[1] > w || l.y_range[0] < 0.0 || l.y_range[1] > h
+                }
+                Layer::Glass(l) => l.x0 < 0.0 || l.y0 < 0.0 || l.x1 > w || l.y1 > h,
+                // Particles are born off-canvas on purpose (rain), and die off it.
+                Layer::Particles(_) => false,
             };
             if bad {
                 out.push((p, "layer"));
@@ -521,6 +630,938 @@ impl Validator<'_> {
 }
 
 impl Validator<'_> {
+    /// Ranges of lights, rim lights, layer depth and atmosphere.
+    fn lighting(&mut self) {
+        let s = self.scene;
+        for (i, l) in s.lights.iter().enumerate() {
+            let at = |f: &str| format!("/lights/{i}/{f}");
+            match l {
+                Light::Ambient(l) => self.light_strength(&at("strength"), l.strength),
+                Light::Directional(l) => {
+                    self.light_strength(&at("strength"), l.strength);
+                    let len = l.dir.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    if !(len > 0.0 && len.is_finite()) {
+                        self.err(
+                            "scene.light.dir",
+                            at("dir"),
+                            format!("direction {:?} has no length", l.dir),
+                            "Set `dir` to a non-zero vector `[x, y, z]` pointing towards the light, e.g. `[-0.45, 0.35, 0.82]`.",
+                        );
+                    }
+                }
+                Light::Point(l) => {
+                    if !(0.0..).contains(&l.radius) || l.radius == 0.0 {
+                        self.err(
+                            "scene.light.radius",
+                            at("radius"),
+                            format!("radius {} is not above 0", l.radius),
+                            "Set `radius` to a positive number of pixels, e.g. 70.",
+                        );
+                    }
+                    if !(0.0..).contains(&l.intensity) {
+                        self.err(
+                            "scene.light.intensity",
+                            at("intensity"),
+                            format!("intensity {} is negative", l.intensity),
+                            "Set `intensity` to 0 or more.",
+                        );
+                    }
+                    for (j, f) in l.flicker.iter().enumerate() {
+                        if !(0.0..).contains(&f.hz) {
+                            self.err(
+                                "scene.light.flicker_hz",
+                                format!("/lights/{i}/flicker/{j}/hz"),
+                                format!("flicker frequency {} Hz is negative", f.hz),
+                                "Set `hz` to 0 or more.",
+                            );
+                        }
+                    }
+                    if !(l.height_px > 0.0 && l.height_px.is_finite()) {
+                        self.err(
+                            "scene.light.height",
+                            at("height_px"),
+                            format!("height_px {} is not above 0", l.height_px),
+                            "Set `height_px` to a positive number of pixels; the default is 12.",
+                        );
+                    }
+                    if !(0.0..=1.0).contains(&l.shadow_strength) {
+                        self.err(
+                            "scene.light.shadow_strength",
+                            at("shadow_strength"),
+                            format!("shadow_strength {} is outside 0..1", l.shadow_strength),
+                            "Set `shadow_strength` between 0 (black shadow) and 1 (no shadow); the default is 0.15.",
+                        );
+                    }
+                }
+            }
+        }
+        for (i, l) in s.layers.iter().enumerate() {
+            if !(0.0..=1.0).contains(&l.depth()) {
+                self.err(
+                    "scene.layer.depth",
+                    format!("/layers/{i}/depth"),
+                    format!("depth {} is outside 0..1", l.depth()),
+                    "Set `depth` between 0 (near, no haze) and 1 (far, full haze).",
+                );
+            }
+            if let Layer::SpriteInstance(SpriteInstance { rim: Some(r), .. }) = l
+                && !(0.0..=1.0).contains(&r.strength)
+            {
+                self.err(
+                    "scene.rim.strength",
+                    format!("/layers/{i}/rim/strength"),
+                    format!("rim strength {} is outside 0..1", r.strength),
+                    "Set the rim `strength` between 0 and 1.",
+                );
+            }
+        }
+        if let Some(a) = &s.atmosphere
+            && !(0.0..=1.0).contains(&a.strength)
+        {
+            self.err(
+                "scene.atmosphere.strength",
+                "/atmosphere/strength",
+                format!("atmosphere strength {} is outside 0..1", a.strength),
+                "Set `strength` between 0 and 1.",
+            );
+        }
+    }
+
+    /// Ranges of the wave simulation and of the drops.
+    fn water(&mut self) {
+        let s = self.scene;
+        let duration = s.canvas.duration_s;
+        let dt = 1.0 / (f64::from(s.canvas.fps.max(1)) * f64::from(sim_substeps(s.canvas.fps)));
+        let mut seen = false;
+        for (i, l) in s.layers.iter().enumerate() {
+            let Layer::Water(w) = l else { continue };
+            let at = |f: &str| format!("/layers/{i}/{f}");
+            if seen {
+                self.warn(
+                    "scene.water.extra_layer",
+                    format!("/layers/{i}"),
+                    "only the first water layer is simulated; this one renders as a flat gradient",
+                    "Use a single `water` layer per scene.",
+                );
+            }
+            seen = true;
+            if w.y1 <= w.y0 {
+                self.err(
+                    "scene.water.extent",
+                    at("y1"),
+                    format!("water spans y {}..{}, which is empty", w.y0, w.y1),
+                    "Set `y1` below `y0` (internal pixels grow downwards).",
+                );
+            }
+            let sim = &w.sim;
+            if !(1..=4).contains(&sim.grid_scale) {
+                self.err(
+                    "scene.water.grid_scale",
+                    at("sim/grid_scale"),
+                    format!("grid_scale {} is outside 1..4", sim.grid_scale),
+                    "Set `grid_scale` to 1, 2, 3 or 4 simulation cells per pixel; 2 is a good default.",
+                );
+            }
+            if !(sim.wave_speed_px_s > 0.0 && sim.wave_speed_px_s.is_finite()) {
+                self.err(
+                    "scene.water.wave_speed",
+                    at("sim/wave_speed_px_s"),
+                    format!("wave speed {} px/s is not above 0", sim.wave_speed_px_s),
+                    "Set `wave_speed_px_s` to a positive number, e.g. 40.",
+                );
+            }
+            if !(sim.damping_per_s >= 0.0 && sim.damping_per_s.is_finite()) {
+                self.err(
+                    "scene.water.damping",
+                    at("sim/damping_per_s"),
+                    format!("damping {} per second is negative", sim.damping_per_s),
+                    "Set `damping_per_s` to 0 or more, e.g. 0.6.",
+                );
+            }
+            for (name, v) in [
+                ("squash_far", sim.squash_far),
+                ("squash_near", sim.squash_near),
+            ] {
+                if !(v > 0.0 && v.is_finite()) {
+                    self.err(
+                        "scene.water.squash",
+                        at(&format!("sim/{name}")),
+                        format!("{name} {v} is not above 0"),
+                        "Set the squash to a positive number: 1 is a plain circle, below 1 flattens waves vertically.",
+                    );
+                }
+            }
+            if !(sim.normal_strength >= 0.0 && sim.normal_strength.is_finite()) {
+                self.err(
+                    "scene.water.normal_strength",
+                    at("sim/normal_strength"),
+                    format!("normal_strength {} is negative", sim.normal_strength),
+                    "Set `normal_strength` to 0 or more, e.g. 3.",
+                );
+            }
+            let squash = sim.squash_far.max(sim.squash_near);
+            let cfl = sim.wave_speed_px_s
+                * dt
+                * f64::from(sim.grid_scale)
+                * (1.0 + squash * squash).sqrt();
+            if sim.wave_speed_px_s > 0.0 && (1..=4).contains(&sim.grid_scale) && cfl >= 1.0 {
+                let max_speed = sim.wave_speed_px_s / cfl;
+                self.err(
+                    "scene.water.unstable",
+                    at("sim/wave_speed_px_s"),
+                    format!(
+                        "wave speed {} px/s is too fast for grid_scale {} at {} fps: the simulation would blow up",
+                        sim.wave_speed_px_s, sim.grid_scale, s.canvas.fps
+                    ),
+                    format!(
+                        "Lower `wave_speed_px_s` below {max_speed:.1}, or lower `grid_scale` or the squash values."
+                    ),
+                );
+            }
+            for (j, d) in w.drops.iter().enumerate() {
+                let drop_at = |f: &str| format!("/layers/{i}/drops/{j}/{f}");
+                if !(0.0..duration).contains(&d.t_impact) {
+                    self.err(
+                        "scene.water.drop_time",
+                        drop_at("t_impact"),
+                        format!("impact time {} s is outside 0..{duration}", d.t_impact),
+                        format!("Set `t_impact` from 0 up to, not including, the clip duration {duration} s."),
+                    );
+                }
+                if !(d.radius_px > 0.0 && d.radius_px.is_finite()) {
+                    self.err(
+                        "scene.water.drop_radius",
+                        drop_at("radius_px"),
+                        format!("ripple radius {} px is not above 0", d.radius_px),
+                        "Set `radius_px` to a positive number of pixels, e.g. 2.5.",
+                    );
+                }
+                if !(d.fall_time_s > 0.0 && d.fall_time_s.is_finite()) {
+                    self.err(
+                        "scene.water.drop_fall",
+                        drop_at("fall_time_s"),
+                        format!("fall time {} s is not above 0", d.fall_time_s),
+                        "Set `fall_time_s` to a positive number of seconds, e.g. 0.42.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Wind of a particle emitter or a cloth.
+    fn wind(&mut self, code: &str, path: &str, w: &Wind) {
+        for (name, v, min_zero) in [
+            ("accel_px_s2", w.accel_px_s2, false),
+            ("gust", w.gust, true),
+            ("gust_hz", w.gust_hz, true),
+            ("phase", w.phase, false),
+        ] {
+            if !v.is_finite() || (min_zero && v < 0.0) {
+                self.err(
+                    code,
+                    format!("{path}/{name}"),
+                    format!("wind {name} {v} is not allowed"),
+                    if min_zero {
+                        "Set `gust` and `gust_hz` to 0 or more."
+                    } else {
+                        "Set `accel_px_s2` and `phase` to finite numbers, e.g. 40 and 0."
+                    },
+                );
+            }
+        }
+    }
+
+    /// A colour list of `lo..=hi` entries.
+    fn color_count(&mut self, code: &str, path: &str, n: usize, lo: usize, hi: usize) {
+        if !(lo..=hi).contains(&n) {
+            self.err(
+                code,
+                path,
+                format!("{n} colours given, expected {lo} to {hi}"),
+                format!("List between {lo} and {hi} palette colours."),
+            );
+        }
+    }
+
+    /// Ranges of the particle, fire and cloth layers.
+    fn effects(&mut self) {
+        let s = self.scene;
+        for (i, l) in s.layers.iter().enumerate() {
+            let p = format!("/layers/{i}");
+            match l {
+                Layer::Particles(l) => self.particles(&p, l),
+                Layer::Fire(l) => self.fire(&p, l),
+                Layer::Cloth(l) => self.cloth(&p, l),
+                Layer::Bokeh(l) => self.bokeh(&p, l),
+                Layer::Glass(l) => self.glass(&p, l),
+                _ => {}
+            }
+        }
+    }
+
+    fn particles(&mut self, p: &str, l: &Particles) {
+        self.color_count(
+            "scene.particles.ramp",
+            &format!("{p}/ramp"),
+            l.ramp.len(),
+            1,
+            8,
+        );
+        let prm = l.params();
+        let range = |r: [f64; 2]| r[0].is_finite() && r[1].is_finite() && r[0] <= r[1];
+        let bad_emitter = match &l.emitter {
+            Emitter::Point(e) => !(e.x.is_finite() && e.y.is_finite()),
+            Emitter::Line(e) => ![e.x0, e.y0, e.x1, e.y1].iter().all(|v| v.is_finite()),
+            Emitter::Rect(e) => {
+                !(e.x0.is_finite() && e.y0.is_finite() && e.x0 < e.x1 && e.y0 < e.y1)
+            }
+        };
+        if bad_emitter {
+            self.err(
+                "scene.particles.emitter",
+                format!("{p}/emitter"),
+                "the emitter has a non-finite coordinate or an empty rectangle",
+                "Give finite coordinates; a `rect` needs `x0 < x1` and `y0 < y1` (y grows downwards).",
+            );
+        }
+        if !(prm.rate > 0.0 && prm.rate.is_finite()) {
+            self.err(
+                "scene.particles.rate",
+                format!("{p}/rate_per_s"),
+                format!("rate {} per second is not above 0", prm.rate),
+                "Set `rate_per_s` to a positive number, e.g. 40.",
+            );
+        }
+        if !(range(prm.life) && prm.life[0] > 0.0) {
+            self.err(
+                "scene.particles.life",
+                format!("{p}/life_s"),
+                format!(
+                    "lifetime {:?} s is not `[min, max]` with 0 < min <= max",
+                    prm.life
+                ),
+                "Set `life_s` to `[min, max]` seconds with 0 < min <= max, e.g. `[1.5, 3]`.",
+            );
+        }
+        for (name, r) in [("vx_px_s", prm.vx), ("vy_px_s", prm.vy)] {
+            if !range(r) {
+                self.err(
+                    "scene.particles.velocity",
+                    format!("{p}/{name}"),
+                    format!("velocity range {r:?} is not `[min, max]` with min <= max"),
+                    "Set the velocity to `[min, max]` pixels per second with min <= max.",
+                );
+            }
+        }
+        if !(prm.drag >= 0.0 && prm.drag.is_finite()) || !prm.gravity.is_finite() {
+            self.err(
+                "scene.particles.physics",
+                format!("{p}/drag_per_s"),
+                format!(
+                    "drag {} and gravity {} must be finite and drag 0 or more",
+                    prm.drag, prm.gravity
+                ),
+                "Set `drag_per_s` to 0 or more and `gravity_px_s2` to a finite number.",
+            );
+        }
+        if !(1..=2).contains(&prm.size) {
+            self.err(
+                "scene.particles.size",
+                format!("{p}/size_px"),
+                format!("size {} px is not 1 or 2", prm.size),
+                "Set `size_px` to 1 or 2.",
+            );
+        }
+        if prm.trail > 32 {
+            self.err(
+                "scene.particles.trail",
+                format!("{p}/trail_px"),
+                format!("trail {} px is longer than 32", prm.trail),
+                "Set `trail_px` between 0 and 32.",
+            );
+        }
+        if prm.ground_y.is_some_and(|g| !g.is_finite()) {
+            self.err(
+                "scene.particles.ground",
+                format!("{p}/ground_y"),
+                "ground_y is not a finite number",
+                "Set `ground_y` to the internal y where particles die.",
+            );
+        }
+        if let Some(w) = &l.wind {
+            self.wind("scene.particles.wind", &format!("{p}/wind"), w);
+        }
+        if range(prm.life) && prm.rate > 0.0 && prm.rate.is_finite() && prm.slots() > MAX_PARTICLES
+        {
+            self.err(
+                "scene.particles.count",
+                format!("{p}/rate_per_s"),
+                format!(
+                    "rate {} per second with lifetimes up to {} s needs {} particles, above {MAX_PARTICLES}",
+                    prm.rate,
+                    prm.life[1],
+                    prm.slots()
+                ),
+                format!("Lower `rate_per_s` or `life_s` so that `rate * max life` is at most {MAX_PARTICLES}."),
+            );
+        }
+    }
+
+    fn fire(&mut self, p: &str, l: &Fire) {
+        let (lo, hi) = FIRE_GRID;
+        if !l.grid.iter().all(|g| (lo..=hi).contains(g)) {
+            self.err(
+                "scene.fire.grid",
+                format!("{p}/grid"),
+                format!("grid {:?} has a side outside {lo}..{hi}", l.grid),
+                "Set `grid` to `[width, height]` cells, each 8 to 128, e.g. `[64, 96]`.",
+            );
+        }
+        if !(l.x0.is_finite() && l.y0.is_finite() && l.x0 < l.x1 && l.y0 < l.y1) {
+            self.err(
+                "scene.fire.region",
+                p,
+                format!("region x {}..{}, y {}..{} is empty", l.x0, l.x1, l.y0, l.y1),
+                "Set `x0 < x1` and `y0 < y1` (y grows downwards); the fuel burns just above `y1`.",
+            );
+        }
+        let src = &l.source;
+        if !(src.x >= l.x0 && src.x <= l.x1) {
+            self.err(
+                "scene.fire.source",
+                format!("{p}/source/x"),
+                format!(
+                    "fuel x {} is outside the region x {}..{}",
+                    src.x, l.x0, l.x1
+                ),
+                "Put the fuel strip's centre `x` inside the fire's region.",
+            );
+        }
+        if !(src.half_width_px > 0.0 && src.half_width_px.is_finite()) {
+            self.err(
+                "scene.fire.source",
+                format!("{p}/source/half_width_px"),
+                format!("fuel half width {} px is not above 0", src.half_width_px),
+                "Set `half_width_px` to a positive number of pixels, e.g. 6.",
+            );
+        }
+        if !(0.0..=2.0).contains(&src.strength) {
+            self.err(
+                "scene.fire.source",
+                format!("{p}/source/strength"),
+                format!("fuel strength {} is outside 0..2", src.strength),
+                "Set `strength` between 0 (dead fire) and 2; about 1 burns like a campfire.",
+            );
+        }
+        if !(0.0..=1.0).contains(&src.jitter) {
+            self.err(
+                "scene.fire.source",
+                format!("{p}/source/jitter"),
+                format!("jitter {} is outside 0..1", src.jitter),
+                "Set `jitter` between 0 (steady fuel) and 1.",
+            );
+        }
+        self.color_count("scene.fire.ramp", &format!("{p}/ramp"), l.ramp.len(), 2, 8);
+        if let Some(sm) = &l.smoke {
+            self.color_count(
+                "scene.fire.smoke",
+                &format!("{p}/smoke/colors"),
+                sm.colors.len(),
+                1,
+                6,
+            );
+            if !(0.0..=1.0).contains(&sm.opacity)
+                || !(sm.amount >= 0.0 && sm.amount.is_finite())
+                || !(sm.start_px >= 0.0 && sm.start_px.is_finite())
+            {
+                self.err(
+                    "scene.fire.smoke",
+                    format!("{p}/smoke"),
+                    format!(
+                        "smoke opacity {}, amount {} or start_px {} is out of range",
+                        sm.opacity, sm.amount, sm.start_px
+                    ),
+                    "Set smoke `opacity` between 0 and 1 and `amount` and `start_px` to 0 or more.",
+                );
+            }
+            if !(1..=4).contains(&sm.detail) {
+                self.err(
+                    "scene.fire.smoke.detail",
+                    format!("{p}/smoke/detail"),
+                    format!("smoke detail {} is outside 1..4", sm.detail),
+                    "Set smoke `detail` between 1 (density on the fluid grid) and 4.",
+                );
+            }
+            let ranged = [
+                ("turbulence_px_s", sm.turbulence_px_s, 0.0, 400.0),
+                ("turbulence_scale_px", sm.turbulence_scale_px, 2.0, 1000.0),
+                ("wind_px_s", sm.wind_px_s, -400.0, 400.0),
+                ("dissipation_per_s", sm.dissipation_per_s, 0.0, 1000.0),
+                (
+                    "top_dissipation_per_s",
+                    sm.top_dissipation_per_s,
+                    0.0,
+                    1000.0,
+                ),
+                ("ragged", sm.ragged, 0.0, 1.0),
+                ("self_shadow", sm.self_shadow, 0.0, 1.0),
+                ("warm_px", sm.warm_px, 1.0, 10000.0),
+                ("warm_strength", sm.warm_strength, 0.0, 1.0),
+            ];
+            for (name, v, lo, hi) in ranged {
+                if !(lo..=hi).contains(&v) {
+                    self.err(
+                        "scene.fire.smoke.param",
+                        format!("{p}/smoke/{name}"),
+                        format!("smoke {name} {v} is outside {lo}..{hi}"),
+                        format!("Set smoke `{name}` between {lo} and {hi}."),
+                    );
+                }
+            }
+        }
+        for (name, v) in [
+            ("buoyancy", l.buoyancy),
+            ("vorticity", l.vorticity),
+            ("cooling_per_s", l.cooling_per_s),
+            ("drag_per_s", l.drag_per_s),
+            ("viscosity", l.viscosity),
+        ] {
+            if !(v >= 0.0 && v.is_finite()) {
+                self.err(
+                    "scene.fire.param",
+                    format!("{p}/{name}"),
+                    format!("{name} {v} is negative"),
+                    format!("Set `{name}` to 0 or more."),
+                );
+            }
+        }
+        for (name, v, hi) in [("flame_min", l.flame_min, 1.0), ("lick", l.lick, 2.0)] {
+            if !(0.0..=hi).contains(&v) {
+                self.err(
+                    "scene.fire.param",
+                    format!("{p}/{name}"),
+                    format!("{name} {v} is outside 0..{hi}"),
+                    format!("Set `{name}` between 0 and {hi}."),
+                );
+            }
+        }
+    }
+
+    fn cloth(&mut self, p: &str, l: &Cloth) {
+        if !(2..=CLOTH_MAX_SIDE).contains(&l.cols) || !(2..=CLOTH_MAX_SIDE).contains(&l.rows) {
+            self.err(
+                "scene.cloth.size",
+                p,
+                format!(
+                    "{}x{} points is outside 2..{CLOTH_MAX_SIDE} per side",
+                    l.cols, l.rows
+                ),
+                format!("Set `cols` and `rows` between 2 and {CLOTH_MAX_SIDE}."),
+            );
+        }
+        if !(l.spacing_px > 0.0 && l.spacing_px.is_finite()) {
+            self.err(
+                "scene.cloth.spacing",
+                format!("{p}/spacing_px"),
+                format!("spacing {} px is not above 0", l.spacing_px),
+                "Set `spacing_px` to a positive number of pixels, e.g. 3.",
+            );
+        }
+        self.color_count(
+            "scene.cloth.colors",
+            &format!("{p}/colors"),
+            l.colors.len(),
+            1,
+            8,
+        );
+        if !(l.stiffness > 0.0 && l.stiffness <= 1.0) {
+            self.err(
+                "scene.cloth.stiffness",
+                format!("{p}/stiffness"),
+                format!("stiffness {} is outside (0, 1]", l.stiffness),
+                "Set `stiffness` above 0 and at most 1; the default is 0.45.",
+            );
+        }
+        if !(l.damping_per_s >= 0.0 && l.damping_per_s.is_finite()) || !l.gravity_px_s2.is_finite()
+        {
+            self.err(
+                "scene.cloth.physics",
+                format!("{p}/damping_per_s"),
+                format!(
+                    "damping {} and gravity {} must be finite and damping 0 or more",
+                    l.damping_per_s, l.gravity_px_s2
+                ),
+                "Set `damping_per_s` to 0 or more and `gravity_px_s2` to a finite number.",
+            );
+        }
+        if let Some(w) = &l.wind {
+            self.wind("scene.cloth.wind", &format!("{p}/wind"), w);
+        }
+    }
+
+    /// A `[min, max]` range: finite, ordered and at least `lo`, at most `hi`.
+    fn range_ok(r: [f64; 2], lo: f64, hi: f64) -> bool {
+        r.iter().all(|v| v.is_finite() && (lo..=hi).contains(v)) && r[0] <= r[1]
+    }
+
+    fn bokeh(&mut self, p: &str, l: &Bokeh) {
+        if !(1..=MAX_BOKEH).contains(&l.count) {
+            self.err(
+                "scene.bokeh.count",
+                format!("{p}/count"),
+                format!("{} discs is outside 1..{MAX_BOKEH}", l.count),
+                format!("Set `count` between 1 and {MAX_BOKEH}."),
+            );
+        }
+        for (name, r) in [("x_range", l.x_range), ("y_range", l.y_range)] {
+            if !Self::range_ok(r, f64::MIN, f64::MAX) {
+                self.err(
+                    "scene.bokeh.region",
+                    format!("{p}/{name}"),
+                    format!("{name} {r:?} is not `[min, max]` with min <= max"),
+                    "Give finite `[min, max]` ranges of internal pixels for the disc centres.",
+                );
+            }
+        }
+        if !Self::range_ok(l.radius_px, 1.0, 256.0) {
+            self.err(
+                "scene.bokeh.radius",
+                format!("{p}/radius_px"),
+                format!("radius {:?} is not `[min, max]` within 1..256", l.radius_px),
+                "Set `radius_px` to `[min, max]` pixels with 1 <= min <= max, e.g. `[4, 12]`.",
+            );
+        }
+        if l.warm.len() > 8 || l.cool.len() > 8 || l.warm.len() + l.cool.len() == 0 {
+            self.err(
+                "scene.bokeh.colors",
+                p,
+                format!(
+                    "{} warm and {} cool colours given, expected 0 to 8 of each and at least one",
+                    l.warm.len(),
+                    l.cool.len()
+                ),
+                "List 1 to 8 palette colours in `warm` and/or `cool`.",
+            );
+        }
+        if !(0.0..=1.0).contains(&l.warm_ratio) {
+            self.err(
+                "scene.bokeh.warm_ratio",
+                format!("{p}/warm_ratio"),
+                format!("warm_ratio {} is outside 0..1", l.warm_ratio),
+                "Set `warm_ratio` between 0 (all cool) and 1 (all warm).",
+            );
+        }
+        if !Self::range_ok(l.brightness, 0.0, 2.0) {
+            self.err(
+                "scene.bokeh.brightness",
+                format!("{p}/brightness"),
+                format!(
+                    "brightness {:?} is not `[min, max]` within 0..2",
+                    l.brightness
+                ),
+                "Set `brightness` to `[min, max]` between 0 and 2, e.g. `[0.5, 1]`.",
+            );
+        }
+        if !(l.softness > 0.0 && l.softness <= 1.0) {
+            self.err(
+                "scene.bokeh.softness",
+                format!("{p}/softness"),
+                format!("softness {} is outside (0, 1]", l.softness),
+                "Set `softness` above 0 and at most 1; the default is 0.45.",
+            );
+        }
+        if let Some(t) = &l.twinkle
+            && !((0.0..=1.0).contains(&t.amp) && Self::range_ok(t.hz_range, 0.0, 60.0))
+        {
+            self.err(
+                "scene.bokeh.twinkle",
+                format!("{p}/twinkle"),
+                format!(
+                    "twinkle amp {} or hz_range {:?} is out of range",
+                    t.amp, t.hz_range
+                ),
+                "Set `amp` between 0 and 1 and `hz_range` to `[min, max]` Hz with 0 <= min <= max.",
+            );
+        }
+        if let Some(d) = &l.drift
+            && !((0.0..=32.0).contains(&d.amp_px) && d.period_s > 0.0 && d.period_s.is_finite())
+        {
+            self.err(
+                "scene.bokeh.drift",
+                format!("{p}/drift"),
+                format!(
+                    "drift amp {} px or period {} s is out of range",
+                    d.amp_px, d.period_s
+                ),
+                "Set `amp_px` between 0 and 32 and `period_s` above 0.",
+            );
+        }
+    }
+
+    fn glass(&mut self, p: &str, l: &Glass) {
+        if !(l.x0.is_finite() && l.y0.is_finite() && l.x0 < l.x1 && l.y0 < l.y1) {
+            self.err(
+                "scene.glass.pane",
+                p,
+                format!("pane x {}..{}, y {}..{} is empty", l.x0, l.x1, l.y0, l.y1),
+                "Set `x0 < x1` and `y0 < y1` (y grows downwards).",
+            );
+        }
+        let b = &l.beads;
+        if !(0.0..=1.0).contains(&b.density) {
+            self.err(
+                "scene.glass.density",
+                format!("{p}/beads/density"),
+                format!("density {} is outside 0..1", b.density),
+                "Set `density` between 0 and 1.",
+            );
+        }
+        if !Self::range_ok(b.radius_px, 1.0, 32.0) {
+            self.err(
+                "scene.glass.bead_radius",
+                format!("{p}/beads/radius_px"),
+                format!(
+                    "bead radius {:?} is not `[min, max]` within 1..32",
+                    b.radius_px
+                ),
+                "Set `radius_px` to `[min, max]` pixels with 1 <= min <= max, e.g. `[1.5, 4.5]`.",
+            );
+        } else if l.x0 < l.x1 && l.y0 < l.y1 {
+            let cell = (2.0 * b.radius_px[1]).ceil().max(2.0);
+            let cells = ((l.x1 - l.x0) / cell).ceil() * ((l.y1 - l.y0) / cell).ceil();
+            if cells > f64::from(MAX_GLASS_CELLS) {
+                self.err(
+                    "scene.glass.beads_count",
+                    format!("{p}/beads/radius_px"),
+                    format!(
+                        "the bead grid needs {cells} cells of {cell} px, above {MAX_GLASS_CELLS}"
+                    ),
+                    "Use a larger maximum bead radius or a smaller pane.",
+                );
+            }
+        }
+        if !(b.grow_s > 0.0 && b.grow_s.is_finite()) {
+            self.err(
+                "scene.glass.grow",
+                format!("{p}/beads/grow_s"),
+                format!("grow_s {} is not above 0", b.grow_s),
+                "Set `grow_s` to a positive number of seconds, e.g. 3.",
+            );
+        }
+        let duration = self.scene.canvas.duration_s;
+        let cycle = glass_cycle(l, duration, self.scene.canvas.looped);
+        if !(l.cycle_s.is_none_or(|c| c > 0.0 && c.is_finite())) {
+            self.err(
+                "scene.glass.cycle",
+                format!("{p}/cycle_s"),
+                format!("cycle_s {:?} is not above 0", l.cycle_s),
+                "Set `cycle_s` to a positive number of seconds, or remove it to use `duration_s`.",
+            );
+        } else if cycle <= GLASS_FADE_S {
+            self.err(
+                "scene.glass.cycle",
+                format!("{p}/cycle_s"),
+                format!("the cycle of {cycle} s is not longer than the {GLASS_FADE_S} s bead fade"),
+                "Use a cycle of several seconds.",
+            );
+        }
+        if !(l.refill_s >= 0.0 && l.refill_s.is_finite()) {
+            self.err(
+                "scene.glass.refill",
+                format!("{p}/refill_s"),
+                format!("refill_s {} is negative", l.refill_s),
+                "Set `refill_s` to 0 or more seconds.",
+            );
+        }
+        if !(0.5..=3.0).contains(&l.gain) {
+            self.err(
+                "scene.glass.gain",
+                format!("{p}/gain"),
+                format!("gain {} is outside 0.5..3", l.gain),
+                "Set `gain` between 0.5 and 3; the default is 1.3.",
+            );
+        }
+        if !(1.0..=6.0).contains(&l.refract) {
+            self.err(
+                "scene.glass.refract",
+                format!("{p}/refract"),
+                format!("refract {} is outside 1..6", l.refract),
+                "Set `refract` between 1 and 6; the default is 2.5.",
+            );
+        }
+        for (name, v) in [
+            ("tint_amount", l.tint_amount),
+            ("darken", l.darken),
+            ("rim", l.rim),
+        ] {
+            if !(0.0..=1.0).contains(&v) {
+                self.err(
+                    "scene.glass.mix",
+                    format!("{p}/{name}"),
+                    format!("{name} {v} is outside 0..1"),
+                    format!("Set `{name}` between 0 and 1."),
+                );
+            }
+        }
+        if let Some(m) = &l.mist {
+            for (name, v) in [("amount", m.amount), ("density", m.density)] {
+                if !(0.0..=1.0).contains(&v) {
+                    self.err(
+                        "scene.glass.mist",
+                        format!("{p}/mist/{name}"),
+                        format!("mist {name} {v} is outside 0..1"),
+                        format!("Set `{name}` between 0 and 1."),
+                    );
+                }
+            }
+        }
+        let Some(d) = &l.drops else { return };
+        for (name, v, lo, hi) in [
+            ("trail_width", d.trail_width, 0.2, 1.5),
+            ("streak", d.streak, 0.0, 1.0),
+            ("residue", d.residue, 0.0, 30.0),
+        ] {
+            if !(lo..=hi).contains(&v) {
+                self.err(
+                    "scene.glass.trail",
+                    format!("{p}/drops/{name}"),
+                    format!("{name} {v} is outside {lo}..{hi}"),
+                    format!("Set `{name}` between {lo} and {hi}."),
+                );
+            }
+        }
+        if d.count > MAX_GLASS_DROPS {
+            self.err(
+                "scene.glass.drops_count",
+                format!("{p}/drops/count"),
+                format!("{} drops is above {MAX_GLASS_DROPS}", d.count),
+                format!("Set `count` between 0 and {MAX_GLASS_DROPS}."),
+            );
+        }
+        if !Self::range_ok(d.radius_px, 2.0, 32.0) {
+            self.err(
+                "scene.glass.drop_radius",
+                format!("{p}/drops/radius_px"),
+                format!(
+                    "drop radius {:?} is not `[min, max]` within 2..32",
+                    d.radius_px
+                ),
+                "Set `radius_px` to `[min, max]` pixels with 2 <= min <= max, e.g. `[4, 6]`.",
+            );
+        }
+        if !(d.speed_px_s.iter().all(|v| v.is_finite() && *v > 0.0)
+            && d.speed_px_s[0] <= d.speed_px_s[1])
+        {
+            self.err(
+                "scene.glass.drop_speed",
+                format!("{p}/drops/speed_px_s"),
+                format!("speed {:?} is not `[min, max]` above 0", d.speed_px_s),
+                "Set `speed_px_s` to `[min, max]` pixels per second with 0 < min <= max, e.g. `[40, 80]`.",
+            );
+        }
+        for (name, v, hi) in [("stutter", d.stutter, 0.9), ("wobble_px", d.wobble_px, 8.0)] {
+            if !(0.0..=hi).contains(&v) {
+                self.err(
+                    "scene.glass.drop_motion",
+                    format!("{p}/drops/{name}"),
+                    format!("{name} {v} is outside 0..{hi}"),
+                    format!("Set `{name}` between 0 and {hi}."),
+                );
+            }
+        }
+        if !(d.hang_s >= 0.0 && d.hang_s.is_finite()) {
+            self.err(
+                "scene.glass.drop_motion",
+                format!("{p}/drops/hang_s"),
+                format!("hang_s {} is negative", d.hang_s),
+                "Set `hang_s` to 0 or more seconds.",
+            );
+        }
+        // The slowest drop must leave the pane before its cycle ends, or it would vanish mid-pane.
+        if Self::range_ok(d.radius_px, 2.0, 32.0)
+            && d.speed_px_s[0] > 0.0
+            && d.hang_s >= 0.0
+            && l.y0 < l.y1
+        {
+            let run = (l.y1 - l.y0 + 2.0 * GLASS_DROP_ASPECT * d.radius_px[1]) / d.speed_px_s[0];
+            if run + d.hang_s > cycle {
+                self.err(
+                    "scene.glass.drops_slow",
+                    format!("{p}/drops/speed_px_s"),
+                    format!(
+                        "the slowest drop needs {:.1} s to cross the pane and hang, more than the {cycle} s cycle",
+                        run + d.hang_s
+                    ),
+                    "Raise the minimum speed, shorten the pane or `hang_s`, or lengthen `cycle_s`.",
+                );
+            }
+        }
+    }
+
+    /// Perfect-loop settings and the signals the loop moves.
+    fn looping(&mut self) {
+        let c = &self.scene.canvas;
+        let t = c.duration_s;
+        if !(c.loop_crossfade_s > 0.0 && c.loop_crossfade_s <= t / 2.0) {
+            self.err(
+                "scene.canvas.loop_crossfade",
+                "/canvas/loop_crossfade_s",
+                format!(
+                    "loop crossfade {} s is outside (0, {}]",
+                    c.loop_crossfade_s,
+                    t / 2.0
+                ),
+                format!(
+                    "Set `loop_crossfade_s` above 0 and at most half the duration ({} s); the default is 0.5.",
+                    t / 2.0
+                ),
+            );
+        }
+        if c.looped {
+            let frames = t * f64::from(c.fps);
+            if (frames - frames.round()).abs() > 1e-6 {
+                self.err(
+                    "scene.canvas.loop_frames",
+                    "/canvas/duration_s",
+                    format!(
+                        "a loop of {t} s at {} fps is {frames} frames, not a whole number",
+                        c.fps
+                    ),
+                    "Set `duration_s` so that `duration_s * fps` is an integer, e.g. 10 at 60 fps.",
+                );
+            }
+        }
+        for s in loop_snaps(self.scene) {
+            self.warn(
+                "scene.loop.snapped",
+                s.path,
+                format!(
+                    "{} {} {} snapped to {} {} to loop over {t} s",
+                    s.what,
+                    trim(s.old),
+                    s.unit,
+                    trim(s.new),
+                    s.unit
+                ),
+                format!(
+                    "Use a multiple of 1/duration_s ({} Hz) yourself to silence this warning.",
+                    trim(1.0 / t)
+                ),
+            );
+        }
+    }
+
+    fn light_strength(&mut self, path: &str, strength: f64) {
+        if !(0.0..=1.0).contains(&strength) {
+            self.err(
+                "scene.light.strength",
+                path,
+                format!("strength {strength} is outside 0..1"),
+                "Set `strength` between 0 and 1.",
+            );
+        }
+    }
+
     fn overlays(&mut self) {
         let duration = self.scene.canvas.duration_s;
         for (i, o) in self.scene.overlays.iter().enumerate() {
