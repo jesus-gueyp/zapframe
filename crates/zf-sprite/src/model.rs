@@ -67,6 +67,33 @@ pub struct Part {
     /// Mirror this part's left half to its full width. See [`Mirror`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// Alternate grids of this part (blink, mouth open, tongue out), switched on over time by the
+    /// instance's `variant_tracks`. Variant ids are unique within the part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
+}
+
+/// An alternate grid of a [`Part`]. While a variant is active it replaces the part's `grid`
+/// entirely (so repeat the rows that do not change), with the part's `z` and bone pose. It shares
+/// the sprite's `legend`, `materials`, `details` and `outline`; it may have another size and its
+/// own offset. The sprite's composite is large enough for the part and all its variants.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    /// Variant id, unique within the part (`eyes_closed`, `tongue`). Not empty.
+    pub id: String,
+    /// `[x, y]` cell offset of the variant's top-left cell relative to the part's `at`. Defaults
+    /// to `[0, 0]`. May be negative, but the variant must stay inside the composite
+    /// (`part.at + at` not negative).
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub at: [i32; 2],
+    /// Rows of equal width, every character a key of the sprite's `legend`. With `mirror`, the rows
+    /// hold only the left half.
+    pub grid: Vec<String>,
+    /// Mirror this variant's left half to its full width. It does not inherit the part's `mirror`.
+    /// See [`Mirror`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Mirror>,
 }
 
 /// A bone of the rig: it moves one part of a sprite built from `parts`. The pose of a bone is a
@@ -134,6 +161,10 @@ pub struct Sprite {
     /// taller; anchors shift with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Outline>,
+}
+
+fn is_origin(a: &[i32; 2]) -> bool {
+    *a == [0, 0]
 }
 
 fn is_zero(z: &i32) -> bool {

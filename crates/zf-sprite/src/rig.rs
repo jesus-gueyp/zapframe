@@ -16,7 +16,7 @@
 //! colour of each 8x8 block (a block is transparent when fewer than half of its samples are
 //! opaque). Finally the sprite's outline is re-drawn around the posed silhouette.
 
-use crate::expand::{Expanded, ExpandedPart};
+use crate::expand::Expanded;
 use crate::model::{Bone, Sprite};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -222,6 +222,31 @@ pub struct Track {
     pub keys: Vec<Key>,
 }
 
+/// A step of a [`VariantTrack`]: from time `t` the part shows `variant`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VariantKey {
+    /// Time in seconds, within the clip. Strictly increasing along the track.
+    pub t: f64,
+    /// Id of one of the part's `variants` to show from `t` on, or `null` to go back to the part's
+    /// own `grid`.
+    #[serde(default)]
+    pub variant: Option<String>,
+}
+
+/// Which variant of a part is shown over time (blink, lick, mouth open). Switching is step-wise:
+/// there is no interpolation, a key holds until the next one. Before the first key the part shows
+/// its own `grid`; with `canvas.loop` the last key holds across the clip's end and into the start
+/// until the first key, so the track loops. The part does not need a bone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VariantTrack {
+    /// Id of the part (a part of the sprite that has `variants`).
+    pub part: String,
+    /// At least one key, sorted by `t` (strictly increasing).
+    pub keys: Vec<VariantKey>,
+}
+
 impl Motion {
     /// The bones this motion drives or reads, as `(json field, part id)`.
     pub fn bones(&self) -> Vec<(&'static str, &str)> {
@@ -403,6 +428,7 @@ pub fn validate_motions(
     sprite: &Sprite,
     motions: &[Motion],
     tracks: &[Track],
+    variant_tracks: &[VariantTrack],
     duration_s: f64,
 ) -> Vec<Issue> {
     let mut out = Vec::new();
@@ -590,6 +616,96 @@ pub fn validate_motions(
             }
         }
     }
+    let mut seen_parts: Vec<&str> = Vec::new();
+    for (i, vt) in variant_tracks.iter().enumerate() {
+        let tp = format!("/variant_tracks/{i}");
+        let part = sprite.parts.iter().find(|p| p.id == vt.part);
+        if part.is_none() {
+            let ids: Vec<&str> = sprite
+                .parts
+                .iter()
+                .filter(|p| !p.variants.is_empty())
+                .map(|p| p.id.as_str())
+                .collect();
+            bad(
+                "scene.layer.variant_unknown_part",
+                format!("{tp}/part"),
+                format!(
+                    "variant track references `{}`, which is not a part of sprite `{}`",
+                    vt.part, sprite.id
+                ),
+                if ids.is_empty() {
+                    format!(
+                        "sprite `{}` has no part with `variants`; add `variants` to a part first.",
+                        sprite.id
+                    )
+                } else {
+                    format!("Set `part` to a part with variants: {}.", ids.join(", "))
+                },
+            );
+        } else if seen_parts.contains(&vt.part.as_str()) {
+            bad(
+                "scene.layer.variant_track_duplicate",
+                format!("{tp}/part"),
+                format!(
+                    "part `{}` already has a variant track on this instance",
+                    vt.part
+                ),
+                "Merge the keys into one track per part.".to_string(),
+            );
+        }
+        seen_parts.push(&vt.part);
+        if vt.keys.is_empty() {
+            bad(
+                "scene.layer.variant_keyframes",
+                format!("{tp}/keys"),
+                format!("variant track of `{}` has no keys", vt.part),
+                "List at least one key `{ \"t\": 0, \"variant\": \"eyes_closed\" }`.".to_string(),
+            );
+        }
+        for (j, k) in vt.keys.iter().enumerate() {
+            let kp = format!("{tp}/keys/{j}");
+            if !finite(k.t) || k.t < 0.0 || k.t > duration_s {
+                bad(
+                    "scene.layer.variant_keyframes",
+                    format!("{kp}/t"),
+                    format!("key time {} is outside the clip (0 to {duration_s} s)", k.t),
+                    "Keep every key `t` between 0 and the scene's `duration_s`.".to_string(),
+                );
+            } else if j > 0 && k.t <= vt.keys[j - 1].t {
+                bad(
+                    "scene.layer.variant_keyframes",
+                    format!("{kp}/t"),
+                    format!(
+                        "key time {} is not after the previous key ({})",
+                        k.t,
+                        vt.keys[j - 1].t
+                    ),
+                    "Sort the keys by `t`, strictly increasing.".to_string(),
+                );
+            }
+            if let (Some(part), Some(v)) = (part, &k.variant)
+                && !part.variants.iter().any(|x| x.id == *v)
+            {
+                let ids: Vec<&str> = part.variants.iter().map(|x| x.id.as_str()).collect();
+                bad(
+                    "scene.layer.variant_unknown",
+                    format!("{kp}/variant"),
+                    format!("part `{}` has no variant `{v}`", part.id),
+                    if ids.is_empty() {
+                        format!(
+                            "Add `{v}` to the part's `variants`, or use null for the part's own grid."
+                        )
+                    } else {
+                        format!(
+                            "Use one of: {}, or null for the part's own grid.",
+                            ids.join(", ")
+                        )
+                    },
+                );
+            }
+        }
+    }
     out
 }
 
@@ -679,7 +795,10 @@ struct Table {
 
 /// A rig bound to a sprite: evaluates poses and rasterises them.
 pub struct Rig {
-    parts: Vec<ExpandedPart>,
+    /// Per part (draw order): its own grid at index 0, then its variants.
+    frames: Vec<Vec<RFrame>>,
+    /// Per part: the variant track as `(t, frame index)` (0 is the part's own grid).
+    vtracks: Vec<Vec<(f64, usize)>>,
     bones: Vec<BoneRt>,
     /// Bone index of each part.
     bone_of_part: Vec<Option<usize>>,
@@ -691,10 +810,19 @@ pub struct Rig {
     canvas: Canvas,
     moving: bool,
     rest_bounds: Option<[usize; 4]>,
-    /// Opaque bounds of each part in its own cells.
-    part_bounds: Vec<Option<[usize; 4]>>,
-    /// Scale2x^3 raster of each boned part (`UP * width` by `UP * height`).
-    up: Vec<Vec<u32>>,
+}
+
+/// A grid a part can show: its own or a variant, placed in the final grid.
+struct RFrame {
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    cells: Vec<Option<u32>>,
+    /// Opaque bounds in its own cells.
+    bounds: Option<[usize; 4]>,
+    /// Scale2x^3 raster of a boned part's frame (`UP * width` by `UP * height`); empty otherwise.
+    up: Vec<u32>,
 }
 
 fn mulberry(seed: u32) -> f64 {
@@ -778,6 +906,7 @@ impl Rig {
         sprite: &Sprite,
         motions: &[Motion],
         tracks: &[Track],
+        variant_tracks: &[VariantTrack],
         clip: Clip,
         headroom: usize,
     ) -> Result<Rig, String> {
@@ -819,7 +948,8 @@ impl Rig {
         }
         let frames = (clip.duration_s * clip.fps).round().max(1.0) as usize;
         let mut rig = Rig {
-            parts: expanded.parts.clone(),
+            frames: Vec::new(),
+            vtracks: vec![Vec::new(); expanded.parts.len()],
             bones,
             bone_of_part,
             tables: Vec::new(),
@@ -835,8 +965,6 @@ impl Rig {
             },
             moving: false,
             rest_bounds: None,
-            part_bounds: Vec::new(),
-            up: Vec::new(),
         };
         let find = |id: &str| bone_idx(id).ok_or_else(|| format!("unknown bone `{id}`"));
         // Non-follow signals first, then the follow springs in bone order.
@@ -904,19 +1032,55 @@ impl Rig {
                 gain: f.gain,
             });
         }
-        rig.moving = rig.bones.iter().any(|b| !b.sigs.is_empty());
+        for vt in variant_tracks {
+            let i = part_idx(&vt.part).ok_or_else(|| format!("unknown part `{}`", vt.part))?;
+            let ex = &expanded.parts[i];
+            let mut keys = Vec::new();
+            for k in &vt.keys {
+                let fi = match &k.variant {
+                    None => 0,
+                    Some(v) => {
+                        1 + ex
+                            .variants
+                            .iter()
+                            .position(|x| x.id == *v)
+                            .ok_or_else(|| format!("part `{}` has no variant `{v}`", vt.part))?
+                    }
+                };
+                keys.push((k.t, fi));
+            }
+            rig.vtracks[i] = keys;
+        }
+        rig.moving = rig.bones.iter().any(|b| !b.sigs.is_empty())
+            || rig.vtracks.iter().any(|v| !v.is_empty());
 
-        rig.part_bounds = rig.parts.iter().map(opaque_bounds).collect();
-        rig.up = rig
+        let boned_moving = |i: usize| rig.bone_of_part[i].is_some() && rig.moving;
+        rig.frames = expanded
             .parts
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                if rig.bone_of_part[i].is_some() && rig.moving {
-                    upscale8(&p.cells, p.width, p.height)
-                } else {
-                    Vec::new()
-                }
+                let own = (p.x, p.y, p.width, p.height, &p.cells);
+                std::iter::once(own)
+                    .chain(
+                        p.variants
+                            .iter()
+                            .map(|v| (v.x, v.y, v.width, v.height, &v.cells)),
+                    )
+                    .map(|(x, y, width, height, cells)| RFrame {
+                        x,
+                        y,
+                        width,
+                        height,
+                        cells: cells.clone(),
+                        bounds: opaque_bounds(cells, width, height),
+                        up: if boned_moving(i) {
+                            upscale8(cells, width, height)
+                        } else {
+                            Vec::new()
+                        },
+                    })
+                    .collect()
             })
             .collect();
         rig.rest_bounds = composite_bounds(expanded);
@@ -989,6 +1153,24 @@ impl Rig {
             }
         }
         (deg, dx.round(), dy.round())
+    }
+
+    /// Index into `frames[part]` shown at `t` (0 is the part's own grid). Step-wise: the last key
+    /// at or before `t` holds; before the first key a looped clip shows the last key, otherwise the
+    /// part's own grid.
+    fn frame_at(&self, part: usize, t: f64) -> usize {
+        const EPS: f64 = 1e-9;
+        let keys = &self.vtracks[part];
+        let tc = if self.clip.looped {
+            t.rem_euclid(self.clip.duration_s)
+        } else {
+            t
+        };
+        match keys.iter().rposition(|(kt, _)| *kt <= tc + EPS) {
+            Some(i) => keys[i].1,
+            None if self.clip.looped => keys.last().map_or(0, |k| k.1),
+            None => 0,
+        }
     }
 
     fn table_at(&self, tab: &Table, t: f64) -> f64 {
@@ -1076,10 +1258,8 @@ impl Rig {
             };
             world.push(w);
         }
-        self.parts
-            .iter()
-            .enumerate()
-            .map(|(i, _)| match self.bone_of_part[i] {
+        (0..self.frames.len())
+            .map(|i| match self.bone_of_part[i] {
                 Some(b) => {
                     let mut w = world[b];
                     if w.deg.abs() < MIN_DEG {
@@ -1098,14 +1278,14 @@ impl Rig {
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for n in 0..frames {
             let poses = self.pose(n as f64 / self.clip.fps);
-            for (i, p) in self.parts.iter().enumerate() {
+            for (i, (fs, pose)) in self.frames.iter().zip(&poses).enumerate() {
                 if self.bone_of_part[i].is_none() {
                     continue;
                 }
-                let Some([ox0, oy0, ox1, oy1]) = self.part_bounds[i] else {
+                let p = &fs[self.frame_at(i, n as f64 / self.clip.fps)];
+                let Some([ox0, oy0, ox1, oy1]) = p.bounds else {
                     continue;
                 };
-                let pose = poses[i];
                 let (sx, sy) = (f64::from(p.x), f64::from(p.y));
                 let corners = [
                     (sx + ox0 as f64, sy + oy0 as f64),
@@ -1158,10 +1338,11 @@ impl Rig {
         let poses = self.pose(t);
         let rotated = poses.iter().any(|p| p.deg != 0.0);
         let mut out = if rotated {
-            self.raster_rotated(&poses)
+            self.raster_rotated(&poses, t)
         } else {
             let mut out = vec![NO_CELL; cv.width * cv.height];
-            for (i, p) in self.parts.iter().enumerate() {
+            for (i, fs) in self.frames.iter().enumerate() {
+                let p = &fs[self.frame_at(i, t)];
                 let ox = p.x + poses[i].tx.round() as i32 + cv.left as i32;
                 let oy = p.y + poses[i].ty.round() as i32 + cv.top as i32;
                 for y in 0..p.height {
@@ -1187,11 +1368,12 @@ impl Rig {
         out
     }
 
-    fn raster_rotated(&self, poses: &[PartPose]) -> Vec<u32> {
+    fn raster_rotated(&self, poses: &[PartPose], t: f64) -> Vec<u32> {
         let cv = self.canvas;
         let (w8, h8) = (cv.width * UP, cv.height * UP);
         let mut big = vec![NO_CELL; w8 * h8];
-        for (i, p) in self.parts.iter().enumerate() {
+        for (i, fs) in self.frames.iter().enumerate() {
+            let p = &fs[self.frame_at(i, t)];
             let pose = poses[i];
             if pose.deg == 0.0 {
                 let ox = p.x + pose.tx.round() as i32 + cv.left as i32;
@@ -1213,7 +1395,7 @@ impl Rig {
                 }
                 continue;
             }
-            let up = &self.up[i];
+            let up = &p.up;
             let (uw, uh) = (p.width * UP, p.height * UP);
             let (s, c) = pose.deg.to_radians().sin_cos();
             let (ox, oy) = (f64::from(p.x), f64::from(p.y));
@@ -1268,11 +1450,11 @@ impl Rig {
 }
 
 /// Opaque bounds `[x0, y0, x1, y1)` of a part's cells.
-fn opaque_bounds(p: &ExpandedPart) -> Option<[usize; 4]> {
+fn opaque_bounds(cells: &[Option<u32>], width: usize, height: usize) -> Option<[usize; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-    for y in 0..p.height {
-        for x in 0..p.width {
-            if p.cells[y * p.width + x].is_some() {
+    for y in 0..height {
+        for x in 0..width {
+            if cells[y * width + x].is_some() {
                 x0 = x0.min(x);
                 y0 = y0.min(y);
                 x1 = x1.max(x + 1);

@@ -152,6 +152,9 @@ pub struct PreviewData {
     /// Number of breath key frames in the second row (lit, at 0, 1/4, 1/2 and 3/4 of the breath
     /// period); 0 when the instance has no breath or the lit panel is unavailable.
     pub breath_frames: usize,
+    /// Extra row of panels, one per part variant (`<part>.<variant>`, authored order): the sprite
+    /// on the dark ground with that part showing the variant. Empty when no part has variants.
+    pub variant_panels: Vec<String>,
     /// PNG size `[width, height]`.
     pub png: [usize; 2],
 }
@@ -218,18 +221,54 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
         }
     }
 
-    let w = [&row1, &row2]
+    // One flat panel per part variant: the whole sprite with that part swapped to the variant.
+    let mut row3: Vec<Panel> = Vec::new();
+    let mut variant_panels = Vec::new();
+    for part in &sprite.parts {
+        for v in &part.variants {
+            // The renderer's own posing: the part shows the variant from t = 0.
+            let track = zf_sprite::VariantTrack {
+                part: part.id.clone(),
+                keys: vec![zf_sprite::VariantKey {
+                    t: 0.0,
+                    variant: Some(v.id.clone()),
+                }],
+            };
+            let clip = zf_sprite::Clip {
+                duration_s: 1.0,
+                fps: 30.0,
+                looped: false,
+            };
+            let Ok(rig) = zf_sprite::Rig::new(&e, sprite, &[], &[], &[track], clip, 0) else {
+                continue;
+            };
+            let cv = rig.canvas();
+            if (cv.width, cv.height) != (e.width, e.height) {
+                continue;
+            }
+            let mut ev = e.clone();
+            ev.cells = rig
+                .raster(0.0)
+                .into_iter()
+                .map(|c| (c != zf_sprite::NO_CELL).then_some(c))
+                .collect();
+            row3.push(flat_panel(&ev, &scene.palette, DARK, scale, margin));
+            variant_panels.push(format!("{}.{}", part.id, v.id));
+        }
+    }
+
+    let w = [&row1, &row2, &row3]
         .iter()
         .map(|r| r.iter().map(|p| p.w).sum::<usize>())
         .max()
         .unwrap_or(0);
-    let h: usize = [&row1, &row2]
+    let h: usize = [&row1, &row2, &row3]
         .iter()
         .map(|r| r.first().map_or(0, |p| p.h))
         .sum();
     let mut sheet = vec![BACKDROP; w * h];
     let mut top = 0;
-    for row in [&row1, &row2] {
+    for row in [&row1, &row2, &row3] {
         let Some(first) = row.first() else { continue };
         let mut left = 0;
         for p in row {
@@ -252,6 +291,7 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
             scale,
             panels: names,
             breath_frames: row2.len(),
+            variant_panels,
             png: [w, h],
         },
         warnings,
@@ -269,11 +309,19 @@ pub fn preview_human(d: &PreviewData) -> String {
         d.png[0],
         d.png[1],
         d.panels.join(" "),
-        if d.breath_frames > 0 {
-            format!(" + {} breath frames", d.breath_frames)
-        } else {
-            String::new()
-        }
+        [
+            if d.breath_frames > 0 {
+                format!(" + {} breath frames", d.breath_frames)
+            } else {
+                String::new()
+            },
+            if d.variant_panels.is_empty() {
+                String::new()
+            } else {
+                format!(" + variants {}", d.variant_panels.join(" "))
+            },
+        ]
+        .concat()
     )
 }
 
@@ -364,6 +412,7 @@ fn lit_panels(
             breath: None,
             motions: Vec::new(),
             keyframes: Vec::new(),
+            variant_tracks: Vec::new(),
             lit: None,
             normals: Normals::Dome,
             rim: None,
@@ -417,6 +466,7 @@ fn lit_panels(
             breath: breath.cloned(),
             motions: Vec::new(),
             keyframes: Vec::new(),
+            variant_tracks: Vec::new(),
             reflect_base_y: None,
             depth: 0.0,
             lit: Some(true),

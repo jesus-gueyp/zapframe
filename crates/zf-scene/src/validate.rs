@@ -648,13 +648,16 @@ impl Validator<'_> {
                 );
             }
             if let Layer::SpriteInstance(si) = l
-                && (!si.motions.is_empty() || !si.keyframes.is_empty())
+                && (!si.motions.is_empty()
+                    || !si.keyframes.is_empty()
+                    || !si.variant_tracks.is_empty())
                 && let Some(sp) = self.scene.sprites.iter().find(|p| p.id == si.sprite)
             {
                 for issue in zf_sprite::validate_motions(
                     sp,
                     &si.motions,
                     &si.keyframes,
+                    &si.variant_tracks,
                     self.scene.canvas.duration_s,
                 ) {
                     self.err(

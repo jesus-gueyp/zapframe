@@ -1,7 +1,7 @@
 //! Validation and expansion of a sprite into a plain palette-index grid.
 
 use crate::MAX_MIRRORED_WIDTH;
-use crate::model::{ColorRef, Mirror, Part, Sprite};
+use crate::model::{ColorRef, Mirror, Part, Sprite, Variant};
 use std::collections::{BTreeMap, BTreeSet};
 use zf_core::Issue;
 
@@ -45,6 +45,22 @@ pub struct ExpandedPart {
     /// Row-major palette indices of the part alone, `None` for transparent. `width * height`.
     pub cells: Vec<Option<u32>>,
     /// Row-major group of each opaque cell, an index into [`Expanded::groups`].
+    pub group_of: Vec<Option<usize>>,
+    /// The part's alternate grids, in authored order (see [`crate::Variant`]).
+    pub variants: Vec<ExpandedVariant>,
+}
+
+/// One variant of a part after `mirror`, placed in the final grid like [`ExpandedPart`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpandedVariant {
+    pub id: String,
+    /// Top-left cell of the variant in the final grid (the part's `at`, the variant's `at` and the
+    /// outline's growth included).
+    pub x: i32,
+    pub y: i32,
+    pub width: usize,
+    pub height: usize,
+    pub cells: Vec<Option<u32>>,
     pub group_of: Vec<Option<usize>>,
 }
 
@@ -393,6 +409,56 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
             }
             w = w.max(ax.max(0) as usize + pw);
             h = h.max(ay.max(0) as usize + part.grid.len());
+            let mut vseen: Vec<&str> = Vec::new();
+            for (j, v) in part.variants.iter().enumerate() {
+                let vp = format!("{pp}/variants/{j}");
+                if v.id.is_empty() || vseen.contains(&v.id.as_str()) {
+                    push(
+                        (
+                            "scene.sprite.variant_duplicate_id",
+                            format!(
+                                "variant id `{}` of part `{}` is empty or used more than once",
+                                v.id, part.id
+                            ),
+                            "Give every variant of a part a unique, non-empty `id`.".to_string(),
+                        ),
+                        format!("{vp}/id"),
+                    );
+                }
+                vseen.push(&v.id);
+                if v.grid.is_empty() {
+                    push(
+                        (
+                            "scene.sprite.empty",
+                            format!("variant `{}` of part `{}` has no grid rows", v.id, part.id),
+                            "Add at least one row of characters to the variant's `grid`."
+                                .to_string(),
+                        ),
+                        format!("{vp}/grid"),
+                    );
+                }
+                let vw = mirrored_width(
+                    grid_issues(sprite, &v.grid, &format!("{vp}/grid"), &mut push),
+                    v.mirror,
+                );
+                let (vx, vy) = (ax + v.at[0], ay + v.at[1]);
+                if vx < 0 || vy < 0 {
+                    push(
+                        (
+                            "scene.sprite.variant_bounds",
+                            format!(
+                                "variant `{}` of part `{}` sits at [{vx}, {vy}] in the composite, which is negative",
+                                v.id, part.id
+                            ),
+                            "Raise the variant's `at` (or the part's) so that part `at` plus variant `at` is 0 or more in x and y."
+                                .to_string(),
+                        ),
+                        format!("{vp}/at"),
+                    );
+                }
+                w = w.max(vx.max(0) as usize + vw);
+                h = h.max(vy.max(0) as usize + v.grid.len());
+            }
         }
         if w > MAX_MIRRORED_WIDTH || h > MAX_MIRRORED_WIDTH {
             push(
@@ -499,32 +565,53 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
         }
         (mirrored_width(aw, mirror), rows.len(), cells)
     };
+    type Laid<'a> = (&'a Part, usize, usize, Vec<Cell>, Vec<LaidVariant<'a>>);
+    type LaidVariant<'a> = (&'a Variant, usize, usize, Vec<Cell>);
     let (w, h, body, laid) = if sprite.parts.is_empty() {
         let (w, h, body) = layout(&sprite.grid, sprite.mirror);
         (w, h, body, Vec::new())
     } else {
-        let mut laid: Vec<(&Part, usize, usize, Vec<Cell>)> = sprite
+        let mut laid: Vec<Laid> = sprite
             .parts
             .iter()
             .map(|p| {
                 let (pw, ph, cells) = layout(&p.grid, p.mirror);
-                (p, pw, ph, cells)
+                let variants = p
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        let (vw, vh, vcells) = layout(&v.grid, v.mirror);
+                        (v, vw, vh, vcells)
+                    })
+                    .collect();
+                (p, pw, ph, cells, variants)
             })
             .collect();
         // Stable: ties keep authored order, later on top.
         laid.sort_by_key(|(p, ..)| p.z);
+        // The composite holds every part and every variant.
         let w = laid
             .iter()
-            .map(|(p, pw, ..)| p.at[0] as usize + pw)
+            .flat_map(|(p, pw, _, _, vs)| {
+                std::iter::once(p.at[0] as usize + pw).chain(
+                    vs.iter()
+                        .map(|(v, vw, ..)| (p.at[0] + v.at[0]) as usize + vw),
+                )
+            })
             .max()
             .unwrap_or(0);
         let h = laid
             .iter()
-            .map(|(p, _, ph, _)| p.at[1] as usize + ph)
+            .flat_map(|(p, _, ph, _, vs)| {
+                std::iter::once(p.at[1] as usize + ph).chain(
+                    vs.iter()
+                        .map(|(v, _, vh, _)| (p.at[1] + v.at[1]) as usize + vh),
+                )
+            })
             .max()
             .unwrap_or(0);
         let mut body: Vec<Cell> = vec![None; w * h];
-        for (p, pw, ph, cells) in &laid {
+        for (p, pw, ph, cells, _) in &laid {
             for y in 0..*ph {
                 for x in 0..*pw {
                     if let Some(c) = cells[y * pw + x] {
@@ -577,7 +664,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
     let shift = pad as i32;
     let parts = laid
         .iter()
-        .map(|(p, pw, ph, cells)| ExpandedPart {
+        .map(|(p, pw, ph, cells, vs)| ExpandedPart {
             id: p.id.clone(),
             x: p.at[0] + shift,
             y: p.at[1] + shift,
@@ -586,6 +673,18 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
             height: *ph,
             cells: cells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
             group_of: cells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
+            variants: vs
+                .iter()
+                .map(|(v, vw, vh, vcells)| ExpandedVariant {
+                    id: v.id.clone(),
+                    x: p.at[0] + v.at[0] + shift,
+                    y: p.at[1] + v.at[1] + shift,
+                    width: *vw,
+                    height: *vh,
+                    cells: vcells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
+                    group_of: vcells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
+                })
+                .collect(),
         })
         .collect();
     Ok(Expanded {

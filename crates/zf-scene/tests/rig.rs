@@ -179,3 +179,95 @@ fn the_schema_documents_the_rig() {
         assert!(text.contains(needle), "{needle} missing from the schema");
     }
 }
+
+/// A small sprite with a head that has two variants, and an instance with a variant track.
+fn blink_scene() -> Value {
+    let mut v = cat();
+    let i = cat_layer(&v);
+    let sprite_id = v["layers"][i]["sprite"].clone();
+    let s = v["sprites"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == sprite_id)
+        .unwrap();
+    let head = s["parts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == "head")
+        .unwrap();
+    let grid = head["grid"].clone();
+    head["variants"] = json!([{ "id": "eyes_closed", "grid": grid }]);
+    v["layers"][i]["variant_tracks"] = json!([{ "part": "head", "keys": [
+        { "t": 1.0, "variant": "eyes_closed" }, { "t": 2.0, "variant": null }
+    ]}]);
+    v
+}
+
+#[test]
+fn variant_tracks_validate_round_trip_and_are_in_the_schema() {
+    let v = blink_scene();
+    let s = scene(&v);
+    validate(&s).expect("valid");
+    let back = serde_json::to_value(&s).unwrap();
+    assert_eq!(
+        back["layers"][cat_layer(&v)]["variant_tracks"][0]["part"],
+        "head"
+    );
+    let again: Scene = serde_json::from_value(back).unwrap();
+    assert_eq!(again, s);
+    let schema = schema().to_string();
+    assert!(schema.contains("variant_tracks") && schema.contains("variants"));
+}
+
+#[test]
+fn variant_errors_are_rooted_at_the_layer_and_the_sprite() {
+    let mut v = blink_scene();
+    let i = cat_layer(&v);
+    v["layers"][i]["variant_tracks"] = json!([
+        { "part": "wing", "keys": [{ "t": 0, "variant": null }] },
+        { "part": "head", "keys": [{ "t": 2, "variant": "winking" }, { "t": 1, "variant": null }] }
+    ]);
+    let errs = validate(&scene(&v)).unwrap_err();
+    let at = |code: &str| errs.iter().find(|e| e.code == code).map(|e| e.path.clone());
+    assert_eq!(
+        at("scene.layer.variant_unknown_part"),
+        Some(format!("/layers/{i}/variant_tracks/0/part"))
+    );
+    assert_eq!(
+        at("scene.layer.variant_unknown"),
+        Some(format!("/layers/{i}/variant_tracks/1/keys/0/variant"))
+    );
+    assert_eq!(
+        at("scene.layer.variant_keyframes"),
+        Some(format!("/layers/{i}/variant_tracks/1/keys/1/t"))
+    );
+    assert!(errs.iter().all(|e| !e.hint.is_empty()));
+
+    let mut v = blink_scene();
+    let sprite_id = v["layers"][cat_layer(&v)]["sprite"].clone();
+    let si = v["sprites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s["id"] == sprite_id)
+        .unwrap();
+    let pi = v["sprites"][si]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|p| p["id"] == "head")
+        .unwrap();
+    let dup = v["sprites"][si]["parts"][pi]["variants"][0].clone();
+    v["sprites"][si]["parts"][pi]["variants"]
+        .as_array_mut()
+        .unwrap()
+        .push(dup);
+    let errs = validate(&scene(&v)).unwrap_err();
+    let e = errs
+        .iter()
+        .find(|e| e.code == "scene.sprite.variant_duplicate_id")
+        .expect("duplicate variant id");
+    assert_eq!(e.path, format!("/sprites/{si}/parts/{pi}/variants/1/id"));
+}

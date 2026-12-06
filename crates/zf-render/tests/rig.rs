@@ -109,3 +109,55 @@ fn a_moving_rig_changes_the_picture_deterministically_and_loops() {
     // the clip's last frame flows into its first.
     assert!(a[0] == a[60], "frame 0 differs from one period later");
 }
+
+/// The test sprite with a `closed` head variant (the middle row turns from `b` to `c`) and an
+/// instance variant track blinking from 1 s to 2 s.
+fn blink(track: &str) -> String {
+    scene("flat", BONES, "")
+        .replace(
+            r#"{ "id": "head", "at": [2, 0], "grid": ["bbbb", "bbbb", ".bb."] }"#,
+            r#"{ "id": "head", "at": [2, 0], "grid": ["bbbb", "bbbb", ".bb."],
+               "variants": [{ "id": "closed", "grid": ["bbbb", "cccc", ".bb."] }] }"#,
+        )
+        .replace(
+            r#""breath": "#,
+            &format!(r#""variant_tracks": [{track}], "breath": "#),
+        )
+}
+
+const BLINK_TRACK: &str = r#"{ "part": "head", "keys": [
+    { "t": 1.0, "variant": "closed" }, { "t": 2.0, "variant": null }
+]}"#;
+
+#[test]
+fn a_variant_track_switches_the_drawn_part_at_its_frames() {
+    // 30 fps: the blink is frames 30..60 of a 120-frame loop (the breath moves every frame, so
+    // each frame is compared with the same frame of the scene without a track).
+    let Some(a) = frames(&blink(BLINK_TRACK), 120) else {
+        return;
+    };
+    let plain = frames(&blink(""), 120).unwrap();
+    for f in 0..120 {
+        let blinking = (30..60).contains(&f);
+        assert_eq!(a[f] != plain[f], blinking, "frame {f}");
+    }
+}
+
+#[test]
+fn a_variant_track_without_a_bone_still_switches_and_unused_variants_change_nothing() {
+    // Without `bones` the head has no bone: it still blinks.
+    let no_bones = blink(BLINK_TRACK).replace(BONES, "");
+    let no_bones_plain = blink("").replace(BONES, "");
+    let Some(a) = frames(&no_bones, 120) else {
+        return;
+    };
+    let plain = frames(&no_bones_plain, 120).unwrap();
+    for f in [0, 29, 30, 45, 59, 60, 119] {
+        assert_eq!(a[f] != plain[f], (30..60).contains(&f), "frame {f}");
+    }
+    // A sprite whose variants nobody switches renders exactly like the same one without them.
+    let without = scene("flat", BONES, "");
+    let x = frames(&without, 8).unwrap();
+    let y = frames(&blink(""), 8).unwrap();
+    assert!(x == y);
+}

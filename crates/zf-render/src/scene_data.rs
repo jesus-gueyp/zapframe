@@ -540,8 +540,10 @@ impl SceneData {
                         .map_or((0, 0, 0), |e| (e.width, e.height, e.pad));
                     // A moving rig: the posed sprite is rasterised on the CPU every frame into DYN.
                     let rig = expanded.as_ref().and_then(|e| {
-                        if sprite.bones.is_empty()
-                            || (s.motions.is_empty() && s.keyframes.is_empty())
+                        if (sprite.bones.is_empty() && s.variant_tracks.is_empty())
+                            || (s.motions.is_empty()
+                                && s.keyframes.is_empty()
+                                && s.variant_tracks.is_empty())
                         {
                             return None;
                         }
@@ -555,9 +557,17 @@ impl SceneData {
                             .breath
                             .as_ref()
                             .map_or(0, |b| b.amplitude_px.max(0.0).ceil() as usize);
-                        zf_sprite::Rig::new(e, sprite, &motions, &s.keyframes, clip, headroom)
-                            .ok()
-                            .filter(zf_sprite::Rig::is_moving)
+                        zf_sprite::Rig::new(
+                            e,
+                            sprite,
+                            &motions,
+                            &s.keyframes,
+                            &s.variant_tracks,
+                            clip,
+                            headroom,
+                        )
+                        .ok()
+                        .filter(zf_sprite::Rig::is_moving)
                     });
                     let canvas = rig.as_ref().map(zf_sprite::Rig::canvas);
                     let (sw, sh) = canvas.map_or((cw, ch), |c| (c.width, c.height));

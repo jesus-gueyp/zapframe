@@ -574,7 +574,7 @@ errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
 ### Rig and motion (DSL v1.2)
 
 A character moves by a **bone rig** over its `parts`, plus procedural **motions** and optional **keyframes** on the
-`sprite_instance`. The rig is additive: a sprite without `bones` renders as before, and a rigged sprite with no
+`sprite_instance`; parts can also swap pictures over time (**variants**, below). The rig is additive: a sprite without `bones` renders as before, and a rigged sprite with no
 `motions` or `keyframes` (or with every amplitude 0) renders exactly like the same sprite without `bones`.
 
 **Bones** (on the sprite). One bone per part that moves; parts without a bone are static, attached to the root:
@@ -655,6 +655,99 @@ Validation codes on the layer (`scene.layer.motion_*`): `motion_unknown_bone` (a
 a bone; the hint lists the bones or says the sprite has none), `motion_period` (a period, `every_s`, `duration_s` or
 `lag_s` out of range), `motion_follow_root` (`follow` on a bone without a parent), `motion_keyframes` (empty,
 unsorted, or a `t` outside the clip) and `motion_value` (non-finite number, `damping` out of range).
+
+**Variants** (frame-swap animation: blink, mouth open, tongue out, a paw swapped for a licking paw). A part can carry
+alternate grids, and the instance switches between them over time:
+
+```json
+"parts": [
+  { "id": "head", "at": [8, 0], "grid": ["...", "..."],
+    "variants": [
+      { "id": "eyes_closed", "grid": ["...", "..."] },
+      { "id": "lick", "at": [0, 0], "grid": ["...", "...", ".tt"] }
+    ] }
+]
+```
+```json
+"variant_tracks": [
+  { "part": "head", "keys": [
+      { "t": 2.0, "variant": "eyes_closed" },
+      { "t": 3.5, "variant": null } ] }
+]
+```
+
+- `variants` (on a part): `id` (unique within the part, not empty), `grid`, `at` (default `[0, 0]`) and `mirror`. A
+  variant has the sprite's `legend`, `materials`, `details` and `outline`, and the part's `z` and bone. While it is active
+  it **replaces** the part's `grid` entirely (it does not overlay it), so a variant repeats the rows that do not change.
+  It may have another size than the part; `at` is the cell offset of its top-left cell **relative to the part's `at`**
+  (negative allowed, as long as `part.at + at` is not negative). It does not inherit the part's `mirror`: set `mirror` on
+  the variant if its rows hold only the left half. A rotation pivot stays where the bone says, in the composite.
+- The composite is the bounding box of every part and every variant, so a variant that sticks out (a tongue below the
+  chin) makes the composite larger; anchors, pivots and `breath` rows are counted in that composite. A variant that fits
+  inside the parts changes nothing about the composite.
+- `variant_tracks` (on the instance, one track per part; `keys` are `{ t, variant }`): from `t` on, the part shows
+  `variant`, or its own grid when `variant` is `null`. Switching is **step-wise**, there is no interpolation: a key
+  holds until the next one, and a key at `t` is already in force on the frame whose time is `t` (frame `t * fps`).
+  Keys are sorted by `t`, strictly increasing, within the clip. Before the first key the part shows its own grid. With
+  `canvas.loop` the last key holds across the clip's end and into the start until the first key, so the track loops:
+  end a blink track with `null` (as above) so frame 0 shows the open eyes, or start it at `t: 0`. A part without a bone can
+  switch variants; a part with a bone keeps its pose (rotation, translation) while it switches.
+- Without a track nothing changes: a sprite whose variants no track uses renders exactly like the same sprite
+  without the variants (as long as they fit inside the composite the parts already make), and a part with `variants` costs nothing in a scene that has no `variant_tracks`. The outline is
+  redrawn around the active picture; `dome` and `bevel` normals work on the active cells as on any posed frame.
+- `sprite check` lints the grid of the composite (the part grids): variants are not checked for orphan pixels, but their
+  legend keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
+  (`<part>.<variant>`, listed in `variant_panels` of its JSON), the whole sprite with that part swapped, so the author
+  sees every picture before animating.
+
+Validation codes. On the sprite: `scene.sprite.variant_duplicate_id` (empty or repeated variant id within a part),
+`scene.sprite.variant_bounds` (`part.at + at` negative); the grid checks of a part (`row_width`, `unknown_char`, `empty`)
+apply to variant grids with paths `/parts/<i>/variants/<j>/grid/<row>`. On the layer: `scene.layer.variant_unknown_part`
+(a track names a part that does not exist; the hint lists the parts with variants), `scene.layer.variant_unknown` (a key
+names a variant the part does not have; the hint lists them), `scene.layer.variant_keyframes` (no keys, unsorted or equal
+times, a `t` outside the clip) and `scene.layer.variant_track_duplicate` (two tracks for one part).
+
+Example, **blinking and licking** for a sitting cat in a 12 s loop. The head has `eyes_closed` (also used for the lick, the
+cat closes its eyes while it licks) and `lick` (eyes closed, mouth open, tongue out); the near front paw is its own part
+with a `raised` variant (paw at the mouth), lifted by a keyframe while the head dips:
+
+```json
+"parts": [
+  { "id": "head", "at": [8, 0], "grid": ["..."],
+    "variants": [
+      { "id": "eyes_closed", "grid": ["..."] },
+      { "id": "lick",        "grid": ["..."] } ] },
+  { "id": "paw_l", "at": [14, 30], "grid": ["..."],
+    "variants": [ { "id": "raised", "at": [-2, -6], "grid": ["..."] } ] }
+],
+"bones": [
+  { "part": "body", "pivot": [22, 66] },
+  { "part": "head", "pivot": [31, 21], "parent": "body" }
+]
+```
+```json
+"keyframes": [
+  { "bone": "head", "keys": [
+      { "t": 0, "dy": 0 }, { "t": 7.0, "dy": 0 },
+      { "t": 7.4, "dy": 1, "ease": "ease_in_out" }, { "t": 10.6, "dy": 1 },
+      { "t": 11.0, "dy": 0, "ease": "ease_in_out" } ] }
+],
+"variant_tracks": [
+  { "part": "head", "keys": [
+      { "t": 2.0,  "variant": "eyes_closed" }, { "t": 2.15, "variant": null },
+      { "t": 7.3,  "variant": "eyes_closed" },
+      { "t": 8.0,  "variant": "lick" },        { "t": 8.4,  "variant": "eyes_closed" },
+      { "t": 8.8,  "variant": "lick" },        { "t": 9.2,  "variant": "eyes_closed" },
+      { "t": 9.6,  "variant": "lick" },        { "t": 10.0, "variant": "eyes_closed" },
+      { "t": 10.8, "variant": null } ] },
+  { "part": "paw_l", "keys": [ { "t": 7.2, "variant": "raised" }, { "t": 10.9, "variant": null } ] }
+]
+```
+
+A blink is 2 to 5 frames (0.1 to 0.2 s) of closed eyes every 3 to 6 s; a lick alternates the two mouth pictures every
+0.3 to 0.5 s. Keep a variant's key times on frames (`t * fps` close to a whole number) or the switch lands on the next
+frame. Each variant is a whole picture of the part, so author them together (copy the part's rows, change the few cells)
+and check each one in `sprite preview`.
 
 **How it renders.** Each frame the posed sprite is rasterised on the CPU into palette indices and uploaded like the
 particle and glass maps, so lights, `normals` (`flat`, `bevel`, `dome`), `rim`, `lit_dither`, occlusion and

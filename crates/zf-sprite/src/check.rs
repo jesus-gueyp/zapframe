@@ -160,7 +160,11 @@ fn material_use(sprite: &Sprite) -> Vec<MaterialUse> {
     let drawn: BTreeSet<char> = sprite
         .grid
         .iter()
-        .chain(sprite.parts.iter().flat_map(|p| p.grid.iter()))
+        .chain(sprite.parts.iter().flat_map(|p| {
+            p.grid
+                .iter()
+                .chain(p.variants.iter().flat_map(|v| v.grid.iter()))
+        }))
         .flat_map(|r| r.chars())
         .collect();
     sprite

@@ -35,7 +35,7 @@ fn rig_of(s: &Sprite, motions: Value, tracks: Value, c: Clip) -> Rig {
     let e = expand(s, &palette()).expect("expands");
     let m: Vec<Motion> = serde_json::from_value(motions).expect("motions parse");
     let t: Vec<Track> = serde_json::from_value(tracks).expect("tracks parse");
-    Rig::new(&e, s, &m, &t, c, 0).expect("rig builds")
+    Rig::new(&e, s, &m, &t, &[], c, 0).expect("rig builds")
 }
 
 /// A 24x8 composite: a root block, an arm bar from it (child) and a hand bar at its end.
@@ -140,7 +140,7 @@ fn motion_validation_codes() {
     let issues = |motions: Value, tracks: Value| -> Vec<String> {
         let m: Vec<Motion> = serde_json::from_value(motions).unwrap();
         let t: Vec<Track> = serde_json::from_value(tracks).unwrap();
-        validate_motions(&s, &m, &t, 4.0)
+        validate_motions(&s, &m, &t, &[], 4.0)
             .into_iter()
             .map(|i| i.code)
             .collect()
@@ -220,7 +220,7 @@ fn motion_validation_codes() {
         json!([{"type": "sway", "bone": "a", "amplitude_deg": 1, "period_s": 1}]),
     )
     .unwrap();
-    let out = validate_motions(&plain, &m, &[], 4.0);
+    let out = validate_motions(&plain, &m, &[], &[], 4.0);
     assert_eq!(out.len(), 1);
     assert!(out[0].hint.contains("`bones`"), "{}", out[0].hint);
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use zf_sprite::{
     Axis, Bob, Bone, ColorRef, Ease, Follow, Key, Material, Mirror, Motion, Outline, Part, Sprite,
-    Sway, Track, Twitch, WeightShift,
+    Sway, Track, Twitch, Variant, VariantKey, VariantTrack, WeightShift,
 };
 
 /// A complete scene: canvas, palette, layers drawn back to front, lights and sprites.
@@ -535,6 +535,11 @@ pub struct SpriteInstance {
     /// wraps from its last key to its first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Track>,
+    /// Which variant of a part's `variants` is shown over time (blink, lick), one track per part.
+    /// Step-wise, no interpolation; the part needs no bone. With `canvas.loop` the last key holds
+    /// across the clip's end until the first key. See "Rig and motion" in the scene semantics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_tracks: Vec<VariantTrack>,
     /// Whether lights affect this sprite. Defaults to true when the scene has any light.
     #[serde(default)]
     pub lit: Option<bool>,

@@ -247,3 +247,33 @@ fn breath_rows_count_the_authored_grid_when_there_is_an_outline() {
     r.render_frame(30, &mut frame).unwrap();
     assert_eq!(column(&frame), [2, 3, 3, 3, 4, 0].map(|i| pal[i]), "peak");
 }
+
+#[test]
+fn preview_adds_a_panel_per_part_variant() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = parts_fixture();
+    let head = scene["sprites"][0]["parts"][1].clone();
+    let rows = head["grid"].as_array().unwrap().clone();
+    // Same size as the head, with the pupils (`e`) replaced by fur (`o`).
+    let closed: Vec<String> = rows
+        .iter()
+        .map(|r| r.as_str().unwrap().replace('e', "o"))
+        .collect();
+    scene["sprites"][0]["parts"][1]["variants"] = json!([
+        { "id": "eyes_closed", "grid": closed },
+        { "id": "same", "grid": rows }
+    ]);
+    let (code, v, out) = preview(dir.path(), &scene);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["variant_panels"],
+        json!(["head.eyes_closed", "head.same"])
+    );
+    // The second row holds the two variant panels, each as large as a dark panel.
+    let (cell_w, cell_h) = ((19 + 4) * 4, (20 + 4) * 4);
+    assert_eq!(png_size(&out), (3 * cell_w, 2 * cell_h));
+    // A sprite without variants keeps its sheet and an empty list.
+    let (code, v, _) = preview(dir.path(), &parts_fixture());
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["variant_panels"], json!([]));
+}
