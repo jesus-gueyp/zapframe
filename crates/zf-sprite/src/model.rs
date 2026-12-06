@@ -48,6 +48,27 @@ pub struct Outline {
     pub color: ColorRef,
 }
 
+/// A named, layered sub-grid of a sprite. Parts share the sprite's `legend` and `materials` and are
+/// composited into one picture; the rig keeps them apart by `id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    /// Part id, unique within the sprite (`body`, `tail`, `arm_l`).
+    pub id: String,
+    /// `[x, y]` cell of the composite where the part's top-left cell sits. Not negative.
+    pub at: [i32; 2],
+    /// Layer order: higher is drawn on top. Ties keep the order of `parts` (later on top).
+    /// Defaults to 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub z: i32,
+    /// Rows of equal width, every character a key of the sprite's `legend`. Transparent cells
+    /// never overwrite what is below. With `mirror`, the rows hold only the left half.
+    pub grid: Vec<String>,
+    /// Mirror this part's left half to its full width. See [`Mirror`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Mirror>,
+}
+
 /// A pixel-art sprite defined by a character grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -58,8 +79,18 @@ pub struct Sprite {
     /// palette, `"<material>.<shade>"`, or `null` for transparent.
     pub legend: BTreeMap<String, Option<ColorRef>>,
     /// Rows of equal width; every character must be a key of `legend`. With `mirror`, the rows
-    /// hold only the left half.
+    /// hold only the left half. Give exactly one of `grid` and `parts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid: Vec<String>,
+    /// Layered named sub-grids composited by `z` instead of one `grid`; see [`Part`]. The
+    /// composite is as large as the bounding box of the parts. Anchors, `outline` and `details`
+    /// work on the composite. Top-level `mirror` is not allowed with `parts` (use each part's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+    /// Legend keys whose cells are intentional single pixels (pupil, highlight, nose): the
+    /// orphan lint of `sprite check` skips them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
     /// Whether the sprite blocks shadow-casting lights. Defaults to false.
     #[serde(default)]
     pub occludes_light: bool,
@@ -79,4 +110,8 @@ pub struct Sprite {
     /// taller; anchors shift with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Outline>,
+}
+
+fn is_zero(z: &i32) -> bool {
+    *z == 0
 }

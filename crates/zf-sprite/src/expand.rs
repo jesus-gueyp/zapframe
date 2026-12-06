@@ -1,8 +1,8 @@
 //! Validation and expansion of a sprite into a plain palette-index grid.
 
 use crate::MAX_MIRRORED_WIDTH;
-use crate::model::{ColorRef, Mirror, Sprite};
-use std::collections::BTreeMap;
+use crate::model::{ColorRef, Mirror, Part, Sprite};
+use std::collections::{BTreeMap, BTreeSet};
 use zf_core::Issue;
 
 /// A sprite resolved to palette indices, the one form the renderer and the tools consume.
@@ -22,6 +22,28 @@ pub struct Expanded {
     pub groups: Vec<String>,
     /// Anchors as `[x, y]` cells of the final grid (outline growth included).
     pub anchors: BTreeMap<String, [i32; 2]>,
+    /// Row-major: the cell comes from a `details` legend key (an intentional single pixel).
+    pub is_detail: Vec<bool>,
+    /// The parts of a sprite built from `parts`, in drawing order (bottom first); empty for a
+    /// plain `grid`. The composite above is these placed and layered, plus the outline; a rig
+    /// moves a part by its `id`.
+    pub parts: Vec<ExpandedPart>,
+}
+
+/// One part of a composed sprite after `mirror`, placed in the final grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpandedPart {
+    pub id: String,
+    /// Top-left cell of the part in the final grid (outline growth included).
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub width: usize,
+    pub height: usize,
+    /// Row-major palette indices of the part alone, `None` for transparent. `width * height`.
+    pub cells: Vec<Option<u32>>,
+    /// Row-major group of each opaque cell, an index into [`Expanded::groups`].
+    pub group_of: Vec<Option<usize>>,
 }
 
 impl Expanded {
@@ -38,6 +60,9 @@ struct Resolved {
     /// Material name, when the value was `"<material>.<shade>"`.
     material: Option<(String, usize)>,
 }
+
+/// A composited cell: palette index, group, from a `details` key.
+type Cell = Option<(u32, usize, bool)>;
 
 type Fail = (&'static str, String, String);
 
@@ -168,6 +193,53 @@ fn mirrored_width(w: usize, mirror: Option<Mirror>) -> usize {
     }
 }
 
+/// Row and legend checks of one grid; returns the width of its first row.
+fn grid_issues(
+    sprite: &Sprite,
+    rows: &[String],
+    path: &str,
+    push: &mut impl FnMut(Fail, String),
+) -> usize {
+    let width = rows.first().map_or(0, |r| r.chars().count());
+    for (r, row) in rows.iter().enumerate() {
+        let rp = format!("{path}/{r}");
+        let w = row.chars().count();
+        if w != width {
+            push(
+                (
+                    "scene.sprite.row_width",
+                    format!("row {r} is {w} characters wide, row 0 is {width}"),
+                    format!(
+                        "Pad or trim row {r} to {width} characters so every row has the width of row 0."
+                    ),
+                ),
+                rp.clone(),
+            );
+        }
+        let mut missing: Vec<char> = Vec::new();
+        for ch in row.chars() {
+            if !sprite.legend.contains_key(ch.to_string().as_str()) && !missing.contains(&ch) {
+                missing.push(ch);
+            }
+        }
+        for ch in missing {
+            let keys: Vec<&str> = sprite.legend.keys().map(String::as_str).collect();
+            push(
+                (
+                    "scene.sprite.unknown_char",
+                    format!("character `{ch}` in row {r} is not in the legend"),
+                    format!(
+                        "Add `{ch}` to the sprite's `legend` (palette index, hex, `<material>.<shade>`, or null for transparent), or use one of: {}.",
+                        keys.join(" ")
+                    ),
+                ),
+                rp.clone(),
+            );
+        }
+    }
+    width
+}
+
 /// Check a sprite against the scene palette (`#rrggbb` strings). Returns every problem found, with
 /// paths relative to the sprite (`/legend/k`, `/grid/2`, `/materials/skin/ramp/1`, `/anchors/foot`).
 pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
@@ -224,69 +296,129 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
         }
     }
 
-    if sprite.grid.is_empty() {
+    if !sprite.grid.is_empty() && !sprite.parts.is_empty() {
+        push(
+            (
+                "scene.sprite.grid_and_parts",
+                "sprite has both `grid` and `parts`".to_string(),
+                "Give exactly one: a single `grid`, or `parts` (move the grid into a part)."
+                    .to_string(),
+            ),
+            "/parts".to_string(),
+        );
+    }
+    if sprite.grid.is_empty() && sprite.parts.is_empty() {
         push(
             (
                 "scene.sprite.empty",
-                "sprite grid has no rows".to_string(),
-                "Add at least one row of characters to `grid`.".to_string(),
+                "sprite has neither `grid` rows nor `parts`".to_string(),
+                "Add at least one row of characters to `grid`, or a list of `parts` (exactly one of the two)."
+                    .to_string(),
             ),
             "/grid".to_string(),
         );
     }
-    let width = sprite.grid.first().map_or(0, |r| r.chars().count());
-    for (r, row) in sprite.grid.iter().enumerate() {
-        let rp = format!("/grid/{r}");
-        let w = row.chars().count();
-        if w != width {
+    let (full_w, height);
+    if sprite.parts.is_empty() {
+        let width = grid_issues(sprite, &sprite.grid, "/grid", &mut push);
+        full_w = mirrored_width(width, sprite.mirror);
+        if sprite.mirror.is_some() && full_w > MAX_MIRRORED_WIDTH {
             push(
                 (
-                    "scene.sprite.row_width",
-                    format!("row {r} is {w} characters wide, row 0 is {width}"),
+                    "scene.sprite.mirror_width",
+                    format!("mirrored width {full_w} exceeds {MAX_MIRRORED_WIDTH}"),
                     format!(
-                        "Pad or trim row {r} to {width} characters so every row has the width of row 0."
+                        "With `mirror` the grid holds only the left half; keep it at most {} columns wide.",
+                        MAX_MIRRORED_WIDTH / 2
                     ),
                 ),
-                rp.clone(),
+                "/mirror".to_string(),
             );
         }
-        let mut missing: Vec<char> = Vec::new();
-        for ch in row.chars() {
-            if !sprite.legend.contains_key(ch.to_string().as_str()) && !missing.contains(&ch) {
-                missing.push(ch);
+        height = sprite.grid.len();
+    } else {
+        if sprite.mirror.is_some() {
+            push(
+                (
+                    "scene.sprite.mirror_with_parts",
+                    "top-level `mirror` cannot be combined with `parts`".to_string(),
+                    "Remove the sprite's `mirror` and set `mirror` on the parts that are symmetric."
+                        .to_string(),
+                ),
+                "/mirror".to_string(),
+            );
+        }
+        let (mut w, mut h) = (0usize, 0usize);
+        let mut seen: Vec<&str> = Vec::new();
+        for (i, part) in sprite.parts.iter().enumerate() {
+            let pp = format!("/parts/{i}");
+            if part.id.is_empty() || seen.contains(&part.id.as_str()) {
+                push(
+                    (
+                        "scene.sprite.part_duplicate_id",
+                        format!("part id `{}` is empty or used more than once", part.id),
+                        "Give every part a unique, non-empty `id`.".to_string(),
+                    ),
+                    format!("{pp}/id"),
+                );
             }
+            seen.push(&part.id);
+            if part.grid.is_empty() {
+                push(
+                    (
+                        "scene.sprite.empty",
+                        format!("part `{}` has no grid rows", part.id),
+                        "Add at least one row of characters to the part's `grid`.".to_string(),
+                    ),
+                    format!("{pp}/grid"),
+                );
+            }
+            let pw = mirrored_width(
+                grid_issues(sprite, &part.grid, &format!("{pp}/grid"), &mut push),
+                part.mirror,
+            );
+            let [ax, ay] = part.at;
+            if ax < 0 || ay < 0 {
+                push(
+                    (
+                        "scene.sprite.part_bounds",
+                        format!("part `{}` is placed at [{ax}, {ay}], which is negative", part.id),
+                        "Use `at` with x and y of 0 or more: `at` is the part's top-left cell in the composite, whose top-left is [0, 0]."
+                            .to_string(),
+                    ),
+                    format!("{pp}/at"),
+                );
+            }
+            w = w.max(ax.max(0) as usize + pw);
+            h = h.max(ay.max(0) as usize + part.grid.len());
         }
-        for ch in missing {
-            let keys: Vec<&str> = sprite.legend.keys().map(String::as_str).collect();
+        if w > MAX_MIRRORED_WIDTH || h > MAX_MIRRORED_WIDTH {
             push(
                 (
-                    "scene.sprite.unknown_char",
-                    format!("character `{ch}` in row {r} is not in the legend"),
+                    "scene.sprite.part_bounds",
+                    format!("the parts span {w}x{h} cells, over the {MAX_MIRRORED_WIDTH} limit"),
                     format!(
-                        "Add `{ch}` to the sprite's `legend` (palette index, hex, `<material>.<shade>`, or null for transparent), or use one of: {}.",
-                        keys.join(" ")
+                        "Keep every part's `at` plus its size within {MAX_MIRRORED_WIDTH} cells."
                     ),
                 ),
-                rp.clone(),
+                "/parts".to_string(),
+            );
+        }
+        full_w = w;
+        height = h;
+    }
+    for key in &sprite.details {
+        if key.chars().count() != 1 || !sprite.legend.contains_key(key) {
+            push(
+                (
+                    "scene.sprite.detail_key",
+                    format!("detail key `{key}` is not a single-character legend key"),
+                    "List legend keys (one character each) in `details`.".to_string(),
+                ),
+                "/details".to_string(),
             );
         }
     }
-
-    let full_w = mirrored_width(width, sprite.mirror);
-    if sprite.mirror.is_some() && full_w > MAX_MIRRORED_WIDTH {
-        push(
-            (
-                "scene.sprite.mirror_width",
-                format!("mirrored width {full_w} exceeds {MAX_MIRRORED_WIDTH}"),
-                format!(
-                    "With `mirror` the grid holds only the left half; keep it at most {} columns wide.",
-                    MAX_MIRRORED_WIDTH / 2
-                ),
-            ),
-            "/mirror".to_string(),
-        );
-    }
-    let height = sprite.grid.len();
     for (name, [x, y]) in &sprite.anchors {
         if *x < 0 || *y < 0 || *x as usize >= full_w || *y as usize >= height {
             push(
@@ -342,19 +474,64 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
         legend.insert(ch, cell);
     }
 
-    let authored_w = sprite.grid.first().map_or(0, |r| r.chars().count());
-    let h = sprite.grid.len();
-    let w = mirrored_width(authored_w, sprite.mirror);
-    let mut body: Vec<Option<(u32, usize)>> = Vec::with_capacity(w * h);
-    for row in &sprite.grid {
-        let left: Vec<Option<(u32, usize)>> = row.chars().map(|ch| legend[&ch]).collect();
-        body.extend(&left);
-        match sprite.mirror {
-            None => {}
-            Some(Mirror::X) => body.extend(left.iter().rev()),
-            Some(Mirror::XCentre) => body.extend(left[..left.len() - 1].iter().rev()),
+    let detail: BTreeSet<char> = sprite
+        .details
+        .iter()
+        .filter_map(|k| k.chars().next())
+        .collect();
+    let layout = |rows: &[String], mirror: Option<Mirror>| -> (usize, usize, Vec<Cell>) {
+        let aw = rows.first().map_or(0, |r| r.chars().count());
+        let mut cells = Vec::with_capacity(mirrored_width(aw, mirror) * rows.len());
+        for row in rows {
+            let left: Vec<Cell> = row
+                .chars()
+                .map(|ch| legend[&ch].map(|(i, g)| (i, g, detail.contains(&ch))))
+                .collect();
+            cells.extend(&left);
+            match mirror {
+                None => {}
+                Some(Mirror::X) => cells.extend(left.iter().rev()),
+                Some(Mirror::XCentre) => cells.extend(left[..left.len() - 1].iter().rev()),
+            }
         }
-    }
+        (mirrored_width(aw, mirror), rows.len(), cells)
+    };
+    let (w, h, body, laid) = if sprite.parts.is_empty() {
+        let (w, h, body) = layout(&sprite.grid, sprite.mirror);
+        (w, h, body, Vec::new())
+    } else {
+        let mut laid: Vec<(&Part, usize, usize, Vec<Cell>)> = sprite
+            .parts
+            .iter()
+            .map(|p| {
+                let (pw, ph, cells) = layout(&p.grid, p.mirror);
+                (p, pw, ph, cells)
+            })
+            .collect();
+        // Stable: ties keep authored order, later on top.
+        laid.sort_by_key(|(p, ..)| p.z);
+        let w = laid
+            .iter()
+            .map(|(p, pw, ..)| p.at[0] as usize + pw)
+            .max()
+            .unwrap_or(0);
+        let h = laid
+            .iter()
+            .map(|(p, _, ph, _)| p.at[1] as usize + ph)
+            .max()
+            .unwrap_or(0);
+        let mut body: Vec<Cell> = vec![None; w * h];
+        for (p, pw, ph, cells) in &laid {
+            for y in 0..*ph {
+                for x in 0..*pw {
+                    if let Some(c) = cells[y * pw + x] {
+                        body[(p.at[1] as usize + y) * w + p.at[0] as usize + x] = Some(c);
+                    }
+                }
+            }
+        }
+        (w, h, body, laid)
+    };
 
     let (pad, fw, fh, cells) = match &sprite.outline {
         None => (0, w, h, body),
@@ -384,7 +561,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
                             || opaque(bx, by - 1)
                             || opaque(bx, by + 1))
                     {
-                        cells[y as usize * fw + x as usize] = Some((r.index, og));
+                        cells[y as usize * fw + x as usize] = Some((r.index, og, false));
                     }
                 }
             }
@@ -393,18 +570,33 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
     };
 
     let shift = pad as i32;
+    let parts = laid
+        .iter()
+        .map(|(p, pw, ph, cells)| ExpandedPart {
+            id: p.id.clone(),
+            x: p.at[0] + shift,
+            y: p.at[1] + shift,
+            z: p.z,
+            width: *pw,
+            height: *ph,
+            cells: cells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
+            group_of: cells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
+        })
+        .collect();
     Ok(Expanded {
         width: fw,
         height: fh,
         pad,
-        cells: cells.iter().map(|c| c.map(|(i, _)| i)).collect(),
-        group_of: cells.iter().map(|c| c.map(|(_, g)| g)).collect(),
+        cells: cells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
+        group_of: cells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
         groups,
         anchors: sprite
             .anchors
             .iter()
             .map(|(k, [x, y])| (k.clone(), [x + shift, y + shift]))
             .collect(),
+        is_detail: cells.iter().map(|c| c.is_some_and(|(.., d)| d)).collect(),
+        parts,
     })
 }
 

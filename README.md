@@ -18,8 +18,8 @@ cargo run -p zapframe -- doctor                      # check the toolchain and G
 cargo run -p zapframe -- validate examples/scenes/m1-skeleton.json
 cargo run -p zapframe -- render examples/scenes/m1-skeleton.json --out out --profile master
 cargo run -p zapframe -- verify out/m1-skeleton-master.mp4 --profile master
-cargo run -p zapframe -- sprite preview examples/scenes/test/sprite-dsl.json --sprite robot --out robot.png   # contact sheet
-cargo run -p zapframe -- sprite check examples/scenes/test/sprite-dsl.json   # lint sprites (orphans, materials, colours)
+cargo run -p zapframe -- sprite preview examples/scenes/test/sprite-dsl.json --sprite robot --out robot.png   # contact sheet: silhouette, dark, light, lit, breath frames
+cargo run -p zapframe -- sprite check examples/scenes/test/sprite-dsl.json   # lint sprites (orphans, materials, colours; parts and details in DSL v1.1)
 ```
 
 Every command accepts `--json` and prints a `{ok, data, errors, warnings}` envelope.

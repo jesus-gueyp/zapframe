@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use zf_sprite::{ColorRef, Material, Mirror, Outline, Sprite};
+pub use zf_sprite::{ColorRef, Material, Mirror, Outline, Part, Sprite};
 
 /// A complete scene: canvas, palette, layers drawn back to front, lights and sprites.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -479,7 +479,10 @@ pub enum Anchor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Breath {
-    /// Inclusive `[first, last]` grid rows that move.
+    /// Inclusive `[first, last]` rows that move, counted in the rows the author wrote (the
+    /// sprite's `grid`, or the composite of its `parts`): an `outline`'s extra top row is not
+    /// counted, and a range touching the first or last authored row also moves the outline row
+    /// beyond it.
     pub rows: [u32; 2],
     /// Maximum displacement in pixels.
     pub amplitude_px: f64,

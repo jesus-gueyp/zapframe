@@ -108,3 +108,46 @@ fn existing_scenes_expand_to_the_grid_their_legend_describes() {
         }
     }
 }
+
+#[test]
+fn parts_fixture_is_valid_reserializes_and_legacy_sprites_gain_no_new_fields() {
+    let v = load("examples/scenes/test/sprite-parts.json");
+    let s = scene(&v);
+    validate(&s).expect("valid");
+    let back = serde_json::to_value(&s).unwrap();
+    for key in ["parts", "details", "anchors", "outline"] {
+        assert_eq!(back["sprites"][0][key], v["sprites"][0][key], "{key}");
+    }
+    assert!(
+        back["sprites"][0].get("grid").is_none(),
+        "parts replace the grid"
+    );
+
+    let legacy = serde_json::to_value(scene(&load("examples/scenes/m1-skeleton.json"))).unwrap();
+    let sprite = legacy["sprites"][0].as_object().unwrap();
+    for key in ["parts", "details"] {
+        assert!(!sprite.contains_key(key), "{key}");
+    }
+    assert!(sprite.contains_key("grid"));
+}
+
+#[test]
+fn part_errors_are_rooted_at_the_part() {
+    let mut v = load("examples/scenes/test/sprite-parts.json");
+    v["sprites"][0]["parts"][2]["at"] = json!([-1, 13]);
+    v["sprites"][0]["parts"][1]["id"] = json!("body");
+    let errs = validate(&scene(&v)).unwrap_err();
+    let path = |code: &str| {
+        errs.iter()
+            .find(|e| e.code == code)
+            .map(|e| e.path.as_str())
+    };
+    assert_eq!(
+        path("scene.sprite.part_bounds"),
+        Some("/sprites/0/parts/2/at")
+    );
+    assert_eq!(
+        path("scene.sprite.part_duplicate_id"),
+        Some("/sprites/0/parts/1/id")
+    );
+}

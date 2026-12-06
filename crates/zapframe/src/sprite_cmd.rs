@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use zf_core::{Issue, Outcome, Reported};
 use zf_render::{FRAME_BYTES, OUT_W, Renderer};
-use zf_scene::{Anchor, Layer, Light, Normals, Scene, Sprite, SpriteInstance};
+use zf_scene::{Anchor, Breath, Color, Layer, Light, Normals, Rect, Scene, Sprite, SpriteInstance};
 use zf_sprite::{CheckReport, Expanded};
 
 /// Empty cells kept around the sprite in each preview panel.
@@ -15,6 +15,14 @@ const MAX_SCALE: usize = 16;
 const DARK: [u8; 3] = [0x16, 0x18, 0x20];
 const LIGHT: [u8; 3] = [0xe6, 0xe2, 0xd6];
 const ANCHOR: [u8; 3] = [0xff, 0x00, 0xff];
+/// Silhouette panel: every opaque cell in this one dark colour on the light ground.
+const SILHOUETTE: [u8; 3] = [0x0c, 0x0e, 0x14];
+/// Mid-grey ground of the lit panels, so both dark and light ramps stay judgeable.
+const GROUND: [u8; 3] = [0x70, 0x70, 0x70];
+/// Sheet backdrop where a row is narrower than the widest one.
+const BACKDROP: [u8; 3] = [0x2a, 0x2a, 0x30];
+/// Breath key frames, as fractions of the breath period.
+const BREATH_PHASES: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
 
 fn load_scene(path: &Path) -> Result<Scene, Vec<Issue>> {
     let text = std::fs::read_to_string(path).map_err(|e| {
@@ -138,9 +146,12 @@ pub struct PreviewData {
     pub height: usize,
     /// Pixels per sprite cell in the PNG.
     pub scale: usize,
-    /// Panels left to right: `dark`, `light` and, when the scene has lights and a GPU is
-    /// available, `lit`.
+    /// First row of panels, left to right: `silhouette`, `dark`, `light` and, when the scene has
+    /// lights and a GPU is available, `lit` (on a mid-grey ground).
     pub panels: Vec<&'static str>,
+    /// Number of breath key frames in the second row (lit, at 0, 1/4, 1/2 and 3/4 of the breath
+    /// period); 0 when the instance has no breath or the lit panel is unavailable.
+    pub breath_frames: usize,
     /// PNG size `[width, height]`.
     pub png: [usize; 2],
 }
@@ -164,7 +175,15 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
     let (index, sprite) = find(&scene, a.sprite)?;
     let e = zf_sprite::expand(sprite, &scene.palette)
         .map_err(|v| v.into_iter().map(|i| rooted(index, i)).collect::<Vec<_>>())?;
-    let side = e.width.max(e.height) + 2 * MARGIN;
+    let breath = scene.layers.iter().find_map(|l| match l {
+        Layer::SpriteInstance(i) if i.sprite == sprite.id => i.breath.clone(),
+        _ => None,
+    });
+    // Room for the breath displacement around the sprite.
+    let margin = breath
+        .as_ref()
+        .map_or(MARGIN, |b| MARGIN.max(b.amplitude_px.ceil() as usize + 1));
+    let side = e.width.max(e.height) + 2 * margin;
     let scale = a.scale.unwrap_or((TARGET_PX / side).clamp(1, MAX_SCALE));
     if !(1..=MAX_SCALE).contains(&scale) {
         return Err(vec![Issue::new(
@@ -178,16 +197,19 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
     }
 
     let mut warnings = Vec::new();
-    let mut names = vec!["dark", "light"];
-    let mut panels = vec![
-        flat_panel(&e, &scene.palette, DARK, scale),
-        flat_panel(&e, &scene.palette, LIGHT, scale),
+    let mut names = vec!["silhouette", "dark", "light"];
+    let mut row1 = vec![
+        silhouette_panel(&e, scale, margin),
+        flat_panel(&e, &scene.palette, DARK, scale, margin),
+        flat_panel(&e, &scene.palette, LIGHT, scale, margin),
     ];
+    let mut row2: Vec<Panel> = Vec::new();
     if !scene.lights.is_empty() {
-        match lit_panel(&scene, sprite, &e, scale) {
-            Ok(p) => {
+        match lit_panels(&scene, sprite, &e, scale, margin, breath.as_ref()) {
+            Ok((lit, frames)) => {
                 names.push("lit");
-                panels.push(p);
+                row1.push(lit);
+                row2 = frames;
             }
             Err(i) => warnings.push(Issue {
                 code: "sprite.preview.lit_unavailable".into(),
@@ -196,15 +218,30 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
         }
     }
 
-    let (w, h) = (panels.iter().map(|p| p.w).sum::<usize>(), panels[0].h);
-    let mut rgb_bytes = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for p in &panels {
-            for x in 0..p.w {
-                rgb_bytes.extend(p.px[y * p.w + x]);
+    let w = [&row1, &row2]
+        .iter()
+        .map(|r| r.iter().map(|p| p.w).sum::<usize>())
+        .max()
+        .unwrap_or(0);
+    let h: usize = [&row1, &row2]
+        .iter()
+        .map(|r| r.first().map_or(0, |p| p.h))
+        .sum();
+    let mut sheet = vec![BACKDROP; w * h];
+    let mut top = 0;
+    for row in [&row1, &row2] {
+        let Some(first) = row.first() else { continue };
+        let mut left = 0;
+        for p in row {
+            for y in 0..p.h {
+                let at = (top + y) * w + left;
+                sheet[at..at + p.w].copy_from_slice(&p.px[y * p.w..(y + 1) * p.w]);
             }
+            left += p.w;
         }
+        top += first.h;
     }
+    let rgb_bytes: Vec<u8> = sheet.iter().flatten().copied().collect();
     write_png(a.out, w, h, &rgb_bytes)?;
     Ok(Reported {
         data: PreviewData {
@@ -214,6 +251,7 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
             height: e.height,
             scale,
             panels: names,
+            breath_frames: row2.len(),
             png: [w, h],
         },
         warnings,
@@ -222,7 +260,7 @@ pub fn preview(a: PreviewArgs<'_>) -> Outcome<PreviewData> {
 
 pub fn preview_human(d: &PreviewData) -> String {
     format!(
-        "{}: {}x{} cells at {}x -> {} ({}x{} px, panels: {})",
+        "{}: {}x{} cells at {}x -> {} ({}x{} px, panels: {}{})",
         d.sprite,
         d.width,
         d.height,
@@ -230,13 +268,43 @@ pub fn preview_human(d: &PreviewData) -> String {
         d.file.display(),
         d.png[0],
         d.png[1],
-        d.panels.join(" ")
+        d.panels.join(" "),
+        if d.breath_frames > 0 {
+            format!(" + {} breath frames", d.breath_frames)
+        } else {
+            String::new()
+        }
     )
 }
 
+/// Every opaque cell in one dark colour on the light ground: the shape alone.
+fn silhouette_panel(e: &Expanded, scale: usize, margin: usize) -> Panel {
+    let (cw, ch) = (e.width + 2 * margin, e.height + 2 * margin);
+    let (w, h) = (cw * scale, ch * scale);
+    let mut px = vec![LIGHT; w * h];
+    for y in 0..e.height {
+        for x in 0..e.width {
+            if e.at(x, y).is_some() {
+                for py in (y + margin) * scale..(y + margin + 1) * scale {
+                    for pxx in (x + margin) * scale..(x + margin + 1) * scale {
+                        px[py * w + pxx] = SILHOUETTE;
+                    }
+                }
+            }
+        }
+    }
+    Panel { w, h, px }
+}
+
 /// The sprite in palette colours on a flat ground, anchors marked in magenta.
-fn flat_panel(e: &Expanded, palette: &[String], ground: [u8; 3], scale: usize) -> Panel {
-    let (cw, ch) = (e.width + 2 * MARGIN, e.height + 2 * MARGIN);
+fn flat_panel(
+    e: &Expanded,
+    palette: &[String],
+    ground: [u8; 3],
+    scale: usize,
+    margin: usize,
+) -> Panel {
+    let (cw, ch) = (e.width + 2 * margin, e.height + 2 * margin);
     let (w, h) = (cw * scale, ch * scale);
     let mut px = vec![ground; w * h];
     let colours: Vec<[u8; 3]> = palette.iter().map(|p| rgb(p)).collect();
@@ -250,15 +318,15 @@ fn flat_panel(e: &Expanded, palette: &[String], ground: [u8; 3], scale: usize) -
     for y in 0..e.height {
         for x in 0..e.width {
             if let Some(i) = e.at(x, y) {
-                fill(x + MARGIN, y + MARGIN, 0, colours[i as usize]);
+                fill(x + margin, y + margin, 0, colours[i as usize]);
             }
         }
     }
     for [x, y] in e.anchors.values() {
         // Inside the final grid by validation; the outline's growth is already included.
         fill(
-            *x as usize + MARGIN,
-            *y as usize + MARGIN,
+            *x as usize + margin,
+            *y as usize + margin,
             scale / 4,
             ANCHOR,
         );
@@ -266,10 +334,19 @@ fn flat_panel(e: &Expanded, palette: &[String], ground: [u8; 3], scale: usize) -
     Panel { w, h, px }
 }
 
-/// The sprite lit by the scene's lights, rendered with the real renderer on a canvas that holds
-/// only this sprite: at its first `sprite_instance`'s position and settings when the scene has
-/// one, else centred with `dome` normals. Needs a GPU adapter.
-fn lit_panel(scene: &Scene, sprite: &Sprite, e: &Expanded, scale: usize) -> Result<Panel, Issue> {
+/// The sprite lit by the scene's lights on a mid-grey ground, rendered with the real renderer on a
+/// canvas that holds only this sprite: at its first `sprite_instance`'s position and settings when
+/// the scene has one, else centred with `dome` normals. Returns the rest-pose panel and, when the
+/// instance breathes, the key frames at 0, 1/4, 1/2 and 3/4 of the breath period. Needs a GPU
+/// adapter.
+fn lit_panels(
+    scene: &Scene,
+    sprite: &Sprite,
+    e: &Expanded,
+    scale: usize,
+    margin: usize,
+    breath: Option<&Breath>,
+) -> Result<(Panel, Vec<Panel>), Issue> {
     let c = &scene.canvas;
     let inst = scene
         .layers
@@ -304,26 +381,50 @@ fn lit_panel(scene: &Scene, sprite: &Sprite, e: &Expanded, scale: usize) -> Resu
     lone.overlays.clear();
     lone.atmosphere = None;
     lone.canvas.looped = false;
-    lone.canvas.duration_s = 1.0;
+    // Long enough to hold a whole breath period; frame 0 is the rest pose of the breath.
+    lone.canvas.duration_s = breath.map_or(1.0, |b| b.period_s.max(1.0));
     for l in &mut lone.lights {
         if let Light::Point(p) = l {
             p.driven_by = None;
         }
     }
-    lone.layers = vec![Layer::SpriteInstance(SpriteInstance {
-        id: "preview".into(),
-        breath: None,
-        reflect_base_y: None,
-        depth: 0.0,
-        lit: Some(true),
-        ..inst
-    })];
+    // Unlit mid-grey ground: a palette colour appended after the scene's own.
+    let ground_index = lone.palette.len() as u32;
+    lone.palette.push(format!(
+        "#{:02x}{:02x}{:02x}",
+        GROUND[0], GROUND[1], GROUND[2]
+    ));
+    lone.layers = vec![
+        Layer::Rect(Rect {
+            id: "preview-ground".into(),
+            x0: 0.0,
+            y0: 0.0,
+            x1: f64::from(c.internal_w),
+            y1: f64::from(c.internal_h),
+            color: Color::Index(ground_index),
+            edge_color: None,
+            gaps: None,
+            lit: false,
+            occludes_light: false,
+            lit_dither: false,
+            reflect_base_y: None,
+            depth: 0.0,
+        }),
+        Layer::SpriteInstance(SpriteInstance {
+            id: "preview".into(),
+            breath: breath.cloned(),
+            reflect_base_y: None,
+            depth: 0.0,
+            lit: Some(true),
+            ..inst
+        }),
+    ];
     let unavailable = |m: String| {
         Issue::new(
             "",
             "",
             m,
-            "Run `zapframe doctor` to check the GPU adapter; the dark and light panels do not need it.",
+            "Run `zapframe doctor` to check the GPU adapter; the silhouette, dark and light panels do not need it.",
         )
     };
     let mut renderer = Renderer::new(&lone).map_err(|v| {
@@ -334,34 +435,50 @@ fn lit_panel(scene: &Scene, sprite: &Sprite, e: &Expanded, scale: usize) -> Resu
         ))
     })?;
     let mut frame = vec![0u8; FRAME_BYTES];
-    renderer
-        .render_frame(0, &mut frame)
-        .map_err(|i| unavailable(format!("lit panel skipped: {}", i.message)))?;
-
-    let sc = c.scale as usize;
-    let (cw, ch) = (e.width + 2 * MARGIN, e.height + 2 * MARGIN);
-    let (w, h) = (cw * scale, ch * scale);
-    let mut px = vec![[0u8; 3]; w * h];
-    for cy in 0..ch {
-        for cx in 0..cw {
-            let (ix, iy) = (
-                left + cx as i64 - MARGIN as i64,
-                top + cy as i64 - MARGIN as i64,
-            );
-            if ix < 0 || iy < 0 || ix >= i64::from(c.internal_w) || iy >= i64::from(c.internal_h) {
-                continue;
-            }
-            // Frame pixels of one internal pixel are equal: sample its middle.
-            let at = ((iy as usize * sc + sc / 2) * OUT_W as usize + ix as usize * sc + sc / 2) * 4;
-            let v = [frame[at], frame[at + 1], frame[at + 2]];
-            for y in cy * scale..(cy + 1) * scale {
-                for x in cx * scale..(cx + 1) * scale {
-                    px[y * w + x] = v;
+    let mut shoot = |n: u32| -> Result<Panel, Issue> {
+        renderer
+            .render_frame(n, &mut frame)
+            .map_err(|i| unavailable(format!("lit panel skipped: {}", i.message)))?;
+        let sc = c.scale as usize;
+        let (cw, ch) = (e.width + 2 * margin, e.height + 2 * margin);
+        let (w, h) = (cw * scale, ch * scale);
+        let mut px = vec![GROUND; w * h];
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (ix, iy) = (
+                    left + cx as i64 - margin as i64,
+                    top + cy as i64 - margin as i64,
+                );
+                if ix < 0
+                    || iy < 0
+                    || ix >= i64::from(c.internal_w)
+                    || iy >= i64::from(c.internal_h)
+                {
+                    continue;
+                }
+                // Frame pixels of one internal pixel are equal: sample its middle.
+                let at =
+                    ((iy as usize * sc + sc / 2) * OUT_W as usize + ix as usize * sc + sc / 2) * 4;
+                let v = [frame[at], frame[at + 1], frame[at + 2]];
+                for y in cy * scale..(cy + 1) * scale {
+                    for x in cx * scale..(cx + 1) * scale {
+                        px[y * w + x] = v;
+                    }
                 }
             }
         }
+        Ok(Panel { w, h, px })
+    };
+    let lit = shoot(0)?;
+    let mut frames = Vec::new();
+    if let Some(b) = breath {
+        for phase in BREATH_PHASES {
+            frames.push(shoot(
+                (phase * b.period_s * f64::from(c.fps)).round() as u32
+            )?);
+        }
     }
-    Ok(Panel { w, h, px })
+    Ok((lit, frames))
 }
 
 fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issue>> {

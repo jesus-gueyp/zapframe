@@ -520,13 +520,14 @@ impl SceneData {
                     };
                     // Materials, mirror and outline resolve in zf-sprite; a sprite that fails to
                     // expand cannot reach here (the scene is validated) and draws nothing.
-                    let (sw, sh, cells) = match zf_sprite::expand(sprite, &scene.palette) {
+                    let (sw, sh, pad, cells) = match zf_sprite::expand(sprite, &scene.palette) {
                         Ok(e) => (
                             e.width,
                             e.height,
+                            e.pad,
                             e.cells.iter().map(|c| c.unwrap_or(NO_CELL)).collect(),
                         ),
-                        Err(_) => (0, 0, Vec::new()),
+                        Err(_) => (0, 0, 0, Vec::new()),
                     };
                     let atlas = body_base + body.len();
                     body.extend(&cells);
@@ -559,8 +560,22 @@ impl SceneData {
                     l.push(atlas as u32);
                     match &s.breath {
                         Some(b) => {
-                            l.push(b.rows[0]);
-                            l.push(b.rows[1].min((sh as u32).saturating_sub(1)));
+                            // `rows` count the authored grid; the outline shifts them by `pad`. A
+                            // range that touches the authored top or bottom row takes the outline
+                            // row beyond it, so the outline moves with its edge.
+                            let authored_h = sh.saturating_sub(2 * pad) as u32;
+                            let first = if b.rows[0] == 0 {
+                                0
+                            } else {
+                                b.rows[0] + pad as u32
+                            };
+                            let last = if b.rows[1] + 1 >= authored_h {
+                                (sh as u32).saturating_sub(1)
+                            } else {
+                                b.rows[1] + pad as u32
+                            };
+                            l.push(first);
+                            l.push(last.min((sh as u32).saturating_sub(1)));
                             l.push(1);
                             l.push(dyn_len as u32);
                             sprites_dyn.push(SpriteDyn {

@@ -479,7 +479,7 @@ should reach (castle, far forest) are baked at their final colour with `lit: fal
 
 ## Sprite DSL
 
-A sprite is a text grid: each character of `grid` is a cell, and the sprite's `legend` says what colour each
+A sprite is a text grid (or several layered ones, `parts`): each character of `grid` is a cell, and the sprite's `legend` says what colour each
 character is. This section is enough to author a character from a text brief. `zapframe schema scene` lists
 every field; `examples/scenes/test/sprite-dsl.json` is a complete small example.
 
@@ -507,7 +507,7 @@ every field; `examples/scenes/test/sprite-dsl.json` is a complete small example.
   Outline colours cannot be `null`.
 - `materials`: a name (no `.`, no whitespace) mapped to `{ "ramp": [...] }`: one or more palette colours (index or
   hex in the palette, no material references), darkest first. Shade `n` is entry `n` of the ramp, 0 = darkest.
-- `anchors`: a name mapped to `[x, y]`, a cell of the final sprite counted from the top-left `[0, 0]`, after
+- `anchors`: a name mapped to `[x, y]`, a cell of the composite sprite counted from the top-left `[0, 0]`, after
   `mirror` and before the outline's growth (the outline shifts anchors for you; the tools report the final
   coordinates). Anchors are names for attachment points (head, hand, foot) that rigs and instances use later; they
   do not draw anything.
@@ -522,40 +522,201 @@ every field; `examples/scenes/test/sprite-dsl.json` is a complete small example.
   px, so place instances by looking at the preview. Diagonal-only neighbours get no outline, which keeps corners
   round. Use the material's darkest shade (`"steel.0"`) so the outline belongs to the figure.
 
-Expansion happens in one place (`zf-sprite`): materials, hex, mirror and outline resolve to a plain palette-index
-grid, which the renderer, `sprite preview` and `sprite check` all use, so what the tools show is what renders.
-Lighting works on the expanded grid: `normals`, `rim`, `lit_dither` and `breath` of a `sprite_instance` apply to it
-(`breath.rows` count rows of the final grid).
+Expansion happens in one place (`zf-sprite`): materials, hex, mirror, parts and outline resolve to a plain
+palette-index grid, which the renderer, `sprite preview` and `sprite check` all use, so what the tools show is what
+renders. Lighting works on the expanded grid: `normals`, `rim`, `lit_dither` and `breath` of a `sprite_instance` apply
+to it.
+
+`breath.rows` is `[first, last]` in the rows **you wrote** (row 0 is the first row of your `grid`, or of the
+composite of your `parts`), whatever the outline does: the outline's extra top row is not counted, the tools shift
+the range for you. A range that starts at row 0 also moves the outline row above it, and one that ends at your last
+row also moves the outline row below it, so the outline stays attached to the moving edge. (Scenes made before this
+rule have no outline on a breathing sprite, so their rows are unchanged.)
+
+### Parts and details (DSL v1.1)
+
+A sprite is either one `grid` or a list of `parts`, never both (`scene.sprite.grid_and_parts`, and neither is
+`scene.sprite.empty`). Parts are named sub-grids that share the sprite's `legend` and `materials`, so a tail drawn over
+the body, a near leg over a far leg or an arm over the torso are each their own small grid:
+
+```json
+"parts": [
+  { "id": "body", "at": [5, 6], "grid": ["...ooooo...", "..oooooooo."] },
+  { "id": "head", "at": [8, 0], "z": 1, "grid": ["d.....d..", "ooeoooeoo"] },
+  { "id": "tail", "at": [0, 13], "z": 2, "mirror": "x", "grid": ["..oo", ".ooo"] }
+]
+```
+
+- `at` is the part's top-left cell in the composite (not negative); the composite is the bounding box of all parts.
+  `z` (default 0) orders layers, higher on top; equal `z` keeps the order of the list, later on top. A transparent
+  cell (a legend `null`) of a part never covers what is below it, so parts can be any rectangle.
+- Each part may have its own `mirror` (`x` or `x_centre`, as for a grid). The sprite's top-level `mirror` cannot be
+  combined with `parts` (`scene.sprite.mirror_with_parts`).
+- `outline` wraps the silhouette of the whole composite, anchors count composite cells, and `sprite check` and
+  `sprite preview` see the composite, so draw overlaps freely: only the outside edge gets an outline. Overlap
+  edges between parts are not outlined; give a part a dark edge of its own where a limb must separate from the body.
+- Parts stay named in the expanded result (cells, placement and `z` per part id), which the rig will move; they render
+  composited today. Use short stable ids: `body`, `head`, `tail`, `arm_l`, `leg_near`.
+- `details`: a list of legend keys whose cells are intentional single pixels (a pupil, a highlight, a nose). The
+  orphan lint of `sprite check` skips them; every other lone pixel is still reported. Each key must be a one-character
+  legend key (`scene.sprite.detail_key`).
 
 Validation codes (errors, with the path of the offending field and a hint): `scene.sprite.unknown_material`,
 `scene.sprite.shade_range`, `scene.sprite.hex_not_in_palette`, `scene.sprite.legend_index`,
 `scene.sprite.legend_value` (not an index, hex or `material.shade`), `scene.sprite.ramp_empty`,
 `scene.sprite.ramp_entry`, `scene.sprite.material_name`, `scene.sprite.anchor_range`, `scene.sprite.mirror_width`,
-plus the older `legend_key`, `unknown_char`, `row_width` and `empty`.
+plus the older `legend_key`, `unknown_char`, `row_width` and `empty`. Parts and details add
+`scene.sprite.grid_and_parts`, `scene.sprite.part_duplicate_id`, `scene.sprite.part_bounds` (negative `at`, or the
+composite larger than 512 cells), `scene.sprite.mirror_with_parts` and `scene.sprite.detail_key`; row and legend
+errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
+
+### Sizes
+
+Sprites are never scaled: the renderer draws one grid cell as one internal pixel, so size is something you author,
+not something you set on the instance. On the 270x480 canvas (a portrait frame):
+
+- a focal character is about 60 to 90 px tall (25 to 35 % of the frame height); a hero in a portrait shot at 30 px
+  reads as a speck;
+- secondary characters (a pet next to the hero, a person far back) are 30 to 50 px; props and tiny animals 12 to 30;
+- a head of a focal human is 14 to 22 px across; a detail you want visible (an eye) is at least 2x2 px, and a cat of
+  70 px has eyes about 3 px wide.
+
+Pick the height first, write the proportions below as pixel counts, and only then start drawing. Fewer than 16
+distinct palette colours per sprite.
+
+### Workflow
+
+1. **Brief to numbers.** Height in px, pose, facing, the 3 to 5 features that make it recognisable (ears, tail,
+   hat, held item), and the palette ramps it needs.
+2. **Silhouette first.** Draw the whole figure in one material, no shading. Run `sprite preview` and look at the
+   silhouette panel (one dark colour on a light ground): the pose and the species must read from it alone. Fix the
+   outline of the shape (ears, tail curve, haunch, neck dip) now; it is cheap, shading later is not.
+3. **Big shapes per material.** Fill each form with its material's base shade: fur, skin, cloth, metal. Split into
+   `parts` where forms overlap (tail over body and paws, near leg over far leg, arm over torso, wing over body, head over
+   neck). Put each part's own pixels in its own small grid instead of fighting one big grid.
+4. **Ramps and shading.** Add the shadow and highlight shades in bands 1 to 2 px wide that follow the form: highlight on
+   the top-left of every form, shadow on the bottom-right and under overhangs (chin, haunch, belly). Keep the
+   light direction on every material.
+5. **Details last.** Eyes, nose, stripes, buttons, a highlight dot. Single pixels go in `details` so the orphan lint
+   leaves them alone. Then `sprite check` until the only warnings left are intended.
+6. **Look at the lit panel** (below) before you call it done, and again after changing the palette.
 
 ### Authoring tips
 
-- Start from the silhouette. Draw the whole figure in one or two shades first and check it reads at 1x (the
-  real size on the canvas; `sprite preview --scale 1`): head, torso, limbs and the one prop that says who it is must
-  be recognisable as a flat shape. Add shading only after that.
-- One material per surface (skin, cloth, hair, metal, leather) and a ramp of 3 shades each: shadow, base,
-  highlight. Take the ramp from palette entries that are neighbours in lightness; add a 4th shade only for a
-  specular accent. Use the base shade for most of a surface, the shadow for 20 to 30 % and the highlight for the
-  rest.
+- Check at 1x too: `sprite preview --scale 1` is the real size. Head, torso, limbs and the one prop that says who it is
+  must be recognisable as a flat shape.
+- One material per surface (skin, cloth, hair, metal, leather) and a ramp of 3 or 4 shades each: shadow, base,
+  highlight (and a specular accent). Take the ramp from palette entries that are neighbours in lightness. Use the base
+  shade for most of a surface, the shadow for 20 to 30 % and the highlight for the rest.
 - Light comes from the top-left: highlight on top and left edges of every form, shadow on the bottom and right,
   and under overhangs (chin, hair, a cape's fold). Keep that direction on every material.
 - Shade in clean bands 1 to 2 px wide that follow the form, never single pixels of noise. A lone pixel with no
-  neighbour of its colour (an orphan) reads as dirt; `sprite check` finds them.
+  neighbour of its colour (an orphan) reads as dirt; `sprite check` finds them. Intentional single pixels (pupil,
+  highlight, nose) belong in `details`.
 - Outline the figure with the darkest shade of its main material or a dark palette entry; a 1 px outline keeps a
   small figure readable on any ground. Leave it off for backdrop pieces that sit in a scene's own dark ground.
-- Draw symmetric parts (front-facing head, a standing figure, a shield) with `mirror` and only the left half; add the
-  asymmetric detail (a weapon in one hand) with a second sprite.
-- Name anchors for every point a later step attaches to: `head`, `hand_l`, `hand_r`, `foot`, `held_item`. Put them on
-  cells inside the sprite; `sprite preview` marks them in magenta.
+- Draw symmetric forms (front-facing head, a standing figure seen from the front, a shield) with `mirror` and only the
+  left half; add the asymmetric detail (a weapon in one hand) with a part or a second sprite.
+- Name anchors for every point a later step attaches to: `head`, `hand_l`, `hand_r`, `foot`, `held_item`, `tail_root`.
+  Put them on cells inside the sprite; `sprite preview` marks them in magenta.
 - Stay inside the palette. Colours not in the palette cannot be used; if the figure needs a ramp the palette lacks,
-  add the colours to `palette` (lit scenes: see "Palette design for lit sprites") rather than approximating.
-- Size: a standing character is about 24 to 40 px tall on the 270x480 canvas; fewer than 16 distinct colours per
-  sprite.
+  add the colours to `palette` (lit scenes: see the lighting guide below) rather than approximating.
+
+### Anatomy and pose guide
+
+Build every character from simple shapes first (ovals, triangles, columns), place them to get the pose, and only
+then trim and shade. Count proportions in pixels from the height you chose. These are guides, not rules: exaggerate
+what makes the character (big head, long tail) and keep the rest honest.
+
+**Sitting cat** (side or three-quarter view, facing one way, about 60 to 80 px tall):
+
+- Head is about 1/4 to 1/3 of the total height (a 70 px cat has a 20 px head), roughly a wide oval. The ears are
+  triangles on top, set wide (the gap between them is about one ear width) and each about 1/3 of the head height;
+  an inner-ear shade or a darker rim sells them.
+- The neck dips: the silhouette narrows under the head, then the chest curves out below the chin. A straight cone from
+  ears to base is the classic mistake; the neck dip and the chest bulge are what make it a cat.
+- The haunch (hind thigh) is a large oval over the hind leg at the back-bottom, about 1/3 of the height, with its
+  own highlight band and a shadow under it; it is what makes the body read as seated instead of a triangle.
+- Front legs are two straight columns, 3 to 5 px wide at 70 px, running from the chest to the floor; paws are small
+  flat ovals. The back is a smooth curve from the neck to the haunch.
+- The tail is a separate part, `z` above the body, wrapping around the paws; draw it as a thick curved band with a
+  rounded tip, and give it its own anchor (`tail_root`) for the rig.
+- Eyes sit on the middle line of the head, a third of the head width from the front; give them 2 to 3 px with a
+  highlight (`details`), the nose a single pixel at the muzzle.
+
+**Standing or walking human** (heads-tall proportions at pixel scale):
+
+- Chibi: 2 to 3 heads tall, big head, short limbs, readable at 30 to 50 px. Stylised: 4 to 5 heads tall for a
+  60 to 90 px figure (head 14 to 20 px). Realistic 7 to 8 heads needs more than 90 px; avoid it.
+- Landmarks for a 5-heads figure: chin at 1 head, nipple line 2, navel 3, crotch about 2.5 to 3, knee 4, foot 5; shoulders
+  about 2 heads wide on a man, 1.5 on a woman; arms hang to mid-thigh.
+- Stand in contrapposto: weight on one leg, that hip a little higher and the shoulders tilted the other way, the free
+  knee slightly bent. A perfectly symmetric stance reads as stiff; mirror only for a front-facing statue.
+- Build from parts: torso, head, upper arm and forearm, thigh and shin (near and far legs), so the near arm and near
+  leg sit over the body (higher `z`) and the far limbs sit behind it in a slightly darker shade.
+- Walk cycle key poses (what a rig will interpolate): **contact** (both legs extended, heel of the front foot touching),
+  **down** (the body at its lowest, weight taking over on the front leg), **passing** (the back leg swings past the
+  supporting leg, knee bent) and **up** (the body at its highest, pushing off). Arms swing opposite to the legs.
+  Draw the standing pose first; each key pose is the same parts moved.
+
+**Perched or flying bird** (about 30 to 50 px for a small bird):
+
+- Body is a teardrop (rounded breast at the front, tapering to the tail), the head a circle about 1/3 of the body length,
+  set on a short neck that is almost invisible when perched; the beak is a 2 to 4 px triangle.
+- Perched: body tilted 30 to 45 degrees from the vertical, feet as two thin lines ending in the branch; the eye is a
+  single pixel (a `details` key) with one lighter pixel of highlight.
+- The wing is a part over the body (`z` above): a long rounded leaf shape folded along the side when perched, spread in
+  an arc with 3 to 4 stepped feather tips when flying. Tail feathers are a second small part.
+
+**Worked example.** `examples/scenes/test/sprite-parts.json` (19x20 px with outline, small on purpose; scale the same
+construction to 60 to 80 px) builds a sitting cat from three parts; legend `o` fur base, `m` mid-light, `l` highlight,
+`d` shadow, `e` eye and `n` nose (both `details`):
+
+```text
+body  at [5, 6]      head  at [8, 0], z 1    tail  at [0, 13], z 2
+...ooooo...          d.....d..               ..oo...
+..oooooooo.          dd...dd..               .ooo...
+.ooommmooom          domoomod.               oomo...
+.oommmmmooo          ooeoooeoo               ooooooo
+ooommllmmoo          ooooonooo               .ddddd.
+ooommllmmoo          .ooooooo.
+oooommmmooo          ..ooooo..
+ooooommooo.
+ooooooooooo
+.dddddddddd
+```
+
+The head overlaps the top of the body (`z` 1 puts it on top), the tail overlaps the paws (`z` 2), the `l`/`m` oval is the
+haunch highlight, and the bottom row of `d` is the shadow under the cat. Compare it with the silhouette panel.
+
+### Lighting guide
+
+Read this before choosing colours for a sprite in a scene with `lights`. The renderer computes, per pixel,
+`lit = albedo * (ambient + directional + point falloff)` and then snaps the result to the **nearest palette colour**.
+Sprite colours are albedo, and the palette is also the table the lit result is picked from, so the palette must hold
+both.
+
+- **Albedos**: choose neutral, mid-value entries for the sprite's materials (a mid grey for fur, a mid brown for
+  leather), not night colours that are already dark: a dark albedo times a dim light has nowhere to go.
+- **Ramps**: add, for each material that matters, a ramp from shadow-cool to light-warm in the palette: 3 to 5 cool
+  dark entries for the shadowed side under cool ambient, the albedo, and 2 to 3 warm lighter entries for where a warm
+  key or a point light hits. Warm and cool lit variants of the same hue are what make the lit side look lit, not just
+  brighter. The `material` ramp in the sprite is for drawing (shadow, base, highlight); the palette ramp is for light.
+- **Strengths**: keep `ambient` at 0.3 to 0.5 and make the key light strong enough that the lit side lands 1 to 2 ramp
+  steps above the albedo (about `ambient + key` of 1.2 to 1.5). If the lit panel looks like the dark panel with
+  everything darker, the key is too weak; if the highlights clip to the lightest entry, it is too strong.
+- **Check the lit panel**: `sprite preview` renders the sprite through the real renderer on a mid-grey ground
+  (neither dark nor light, so dark and light ramps both show), at the same scale as the other panels, at its instance's
+  position and settings. When the instance has `breath`, a second row shows the lit sprite at 0, 1/4, 1/2 and 3/4 of the
+  breath period. Look for: muddy shadows (merge or lighten the shadow ramp), a lit side that matches the shadow side
+  (too flat: strengthen the key), and bands where the ramp skips (add the missing entry).
+- **Dark side against a dark background**: the shadowed side of a figure disappears in a dark scene. Give it a rim
+  light (`rim` on the instance, a warm or light palette colour, strength 0.3 to 0.5), or put a lighter backdrop band behind
+  it (a lit wall, fog, a window glow), or turn the key toward the camera side. Check with the lit panel and a real
+  frame, not the flat panels.
+- The scene's `normals` mode shapes the light: `dome` for rounded forms (a cat, a person), `bevel` for blocky ones. A
+  light direction of about `[0.6, -0.5, 0.6]` (from the upper left, toward the camera) matches the "light comes from the
+  top-left" shading above; paint the base shading in the sprite to agree with it so the lit result reinforces it.
 
 ### QA loop
 
@@ -564,16 +725,19 @@ zapframe sprite preview scene.json --sprite hero --out hero.png   # look at the 
 zapframe sprite check scene.json --sprite hero --json             # fix warnings, then repeat
 ```
 
-- `sprite preview <scene> --sprite <id> --out <png> [--scale N]` writes a contact sheet: the expanded sprite scaled
-  up with nearest neighbour (`--scale` 1 to 16, default fits about 480 px) on a dark ground and on a light ground,
-  anchors marked in magenta, and, when the scene has `lights` and a GPU adapter is available, a third panel lit by
-  those lights through the real renderer, with the sprite at its `sprite_instance`'s position and settings (centred,
-  `dome` normals, when the scene has no instance of it). Without lights, or without a GPU (the panel is skipped with a
-  `sprite.preview.lit_unavailable` warning), the sheet has the two palette-colour panels only. A sprite that reads on
-  both grounds has a clear silhouette; the lit panel shows whether the palette ramps survive lighting.
+- `sprite preview <scene> --sprite <id> --out <png> [--scale N]` writes one PNG (`--scale` 1 to 16, default fits about
+  480 px per panel; nearest neighbour) with, left to right in the first row: **silhouette** (every opaque cell in one
+  dark colour on the light ground: the shape alone), **dark** and **light** (palette colours on a dark and a light
+  ground, anchors marked in magenta) and, when the scene has `lights` and a GPU adapter is available, **lit** (the
+  sprite through the real renderer on a mid-grey ground, at the same scale, at its `sprite_instance`'s position and
+  settings; centred with `dome` normals when the scene has no instance of it). When that instance has a `breath`, a second
+  row holds four lit key frames at 0, 1/4, 1/2 and 3/4 of the breath period (the margin around every panel grows to hold
+  the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`
+  warning), the sheet has the first three panels. The JSON result lists `panels` and `breath_frames`. Panels are not
+  labelled; their order is fixed as above.
 - `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
   `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
-  `sprite.check.orphan_pixels` for any opaque cell, outline excluded, with no 4-neighbour of the same group (same
+  `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
   material, any shade, or the same palette colour); `sprite.check.single_shade` for a material with 2 or more ramp
   shades of which the grid draws only 1; `sprite.check.unused_material` for a material no legend character in the
   grid and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours.
@@ -602,6 +766,6 @@ additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` w
 silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
 sprites; the effect layers (`particles`, `fire`, `cloth`, `bokeh`, `glass`) are drawn in layer order like any other.
 A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
-8 px above. Sprite breath shifts the rows in `rows` up by
+8 px above. Sprite breath shifts the authored rows in `rows` (see the Sprite DSL) up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
 row above it.

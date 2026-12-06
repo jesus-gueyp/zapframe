@@ -1,7 +1,7 @@
 //! Sprite lint (issue paths are relative to the sprite): warnings about a valid sprite that usually mean a drawing mistake.
 //!
 //! Thresholds: any orphan pixel warns; a material whose ramp has 2 or more shades warns when the
-//! grid uses only 1 of them; a defined material that nothing references warns; more than
+//! grid uses only 1 of them (cells of `details` keys are exempt from the orphan rule); a defined material that nothing references warns; more than
 //! [`MAX_COLORS`] distinct palette colours warns.
 
 use crate::expand::expand;
@@ -35,7 +35,7 @@ pub struct CheckReport {
     /// Distinct palette indices used, ascending.
     pub colors: Vec<u32>,
     /// `[x, y]` of every orphan pixel: an opaque, non-outline cell with no 4-neighbour of the same
-    /// colour group (same material, or same palette colour).
+    /// colour group (same material, or same palette colour), and not from a `details` legend key.
     pub orphans: Vec<[usize; 2]>,
     pub materials: Vec<MaterialUse>,
     /// Anchors as `[x, y]` cells of the final grid.
@@ -60,7 +60,7 @@ pub fn check(sprite: &Sprite, palette: &[String]) -> Result<CheckReport, Vec<Iss
             let Some(g) = e.group_of[y * w + x] else {
                 continue;
             };
-            if Some(g) == outline_group {
+            if Some(g) == outline_group || e.is_detail[y * w + x] {
                 continue;
             }
             let (xi, yi) = (x as i64, y as i64);
@@ -157,7 +157,12 @@ fn outline_uses(sprite: &Sprite, material: &str) -> bool {
 
 /// Shades each material uses, from the legend characters that appear in the authored grid.
 fn material_use(sprite: &Sprite) -> Vec<MaterialUse> {
-    let drawn: BTreeSet<char> = sprite.grid.iter().flat_map(|r| r.chars()).collect();
+    let drawn: BTreeSet<char> = sprite
+        .grid
+        .iter()
+        .chain(sprite.parts.iter().flat_map(|p| p.grid.iter()))
+        .flat_map(|r| r.chars())
+        .collect();
     sprite
         .materials
         .iter()
