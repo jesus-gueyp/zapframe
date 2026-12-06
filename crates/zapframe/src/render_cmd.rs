@@ -62,7 +62,7 @@ fn issue(code: &str, path: impl Into<String>, msg: impl Into<String>, hint: &str
 }
 
 /// Read, parse and validate a scene file (BOM tolerated), keeping warnings.
-fn load_scene(path: &Path) -> Result<(Scene, Vec<Issue>), Vec<Issue>> {
+pub(crate) fn load_scene(path: &Path) -> Result<(Scene, Vec<Issue>), Vec<Issue>> {
     // `load_and_validate` owns the friendly I/O + validation errors; run it first.
     let summary = zf_scene::load_and_validate(path)?;
     let text = std::fs::read_to_string(path).map_err(|e| {

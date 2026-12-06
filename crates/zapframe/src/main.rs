@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
+mod frame_cmd;
 mod render_cmd;
 mod sprite_cmd;
 
@@ -54,6 +55,21 @@ enum Command {
         /// Keep the intermediate work directory (overlay project and frames).
         #[arg(long)]
         keep_work: bool,
+    },
+    /// Render one frame of the pixel layer (no text overlays, no encode) to a PNG, through the same
+    /// renderer path as `render` (simulations replay, loop crossfade included). Use it to check a
+    /// composition instead of a draft render.
+    Frame {
+        scene: PathBuf,
+        /// Time in seconds; the frame is `round(at * fps)`.
+        #[arg(long)]
+        at: f64,
+        /// Output PNG path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Pixels per scene pixel, 1 to 64; default is the scene's output scale (1080x1920).
+        #[arg(long)]
+        scale: Option<u32>,
     },
     /// Author and QA sprites: contact-sheet preview and lint.
     Sprite {
@@ -249,6 +265,20 @@ fn main() -> ExitCode {
                 keep_work,
             }));
             emit(cli.json, &env, render_cmd::human)
+        }
+        Command::Frame {
+            scene,
+            at,
+            out,
+            scale,
+        } => {
+            let env = Envelope::from_outcome(frame_cmd::frame(frame_cmd::FrameArgs {
+                scene: &scene,
+                at,
+                out: &out,
+                scale,
+            }));
+            emit(cli.json, &env, frame_cmd::human)
         }
         Command::Sprite { command } => match command {
             SpriteCommand::Preview {

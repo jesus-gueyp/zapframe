@@ -575,14 +575,63 @@ errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
 Sprites are never scaled: the renderer draws one grid cell as one internal pixel, so size is something you author,
 not something you set on the instance. On the 270x480 canvas (a portrait frame):
 
-- a focal character is about 60 to 90 px tall (25 to 35 % of the frame height); a hero in a portrait shot at 30 px
-  reads as a speck;
+- a character in its environment (a cat on a windowsill, a knight by a fire) is 60 to 90 px tall, about 13 to 19 % of
+  the frame height: it shares the frame with a room, a sky or a landscape;
+- a close-up focal subject (the character is the whole picture) is 120 to 160 px, about 25 to 35 % of the frame height;
+  a hero at 30 px reads as a speck either way;
 - secondary characters (a pet next to the hero, a person far back) are 30 to 50 px; props and tiny animals 12 to 30;
-- a head of a focal human is 14 to 22 px across; a detail you want visible (an eye) is at least 2x2 px, and a cat of
-  70 px has eyes about 3 px wide.
+- a head of a focal human is 14 to 22 px across at 60 to 90 px tall; a detail you want visible (an eye) is at least
+  2x2 px, and a cat of 70 px has eyes about 3 px wide.
 
-Pick the height first, write the proportions below as pixel counts, and only then start drawing. Fewer than 16
-distinct palette colours per sprite.
+Pick the height first (say which of the two cases applies), write the proportions below as pixel counts, and only then
+start drawing. Fewer than 16 distinct palette colours per sprite.
+
+### Hand-authoring (read this before drawing)
+
+**Author the grid rows by hand, pixel by pixel, like a pixel artist.** Decide every cell yourself, row by row, looking
+at the neighbours above and to the left. **Do not generate shapes or shading from math** (ellipse equations,
+distance-from-centre gradients, noise, loops that fill a region and shade it by a formula) with a script: it gives a
+geometric, CG, "virtualised" look (perfect curves, smooth even gradients, regular patterns, stiff legs), which is the
+failure a test agent produced. Scripts may only help with bookkeeping: mirroring a half, counting rows and columns,
+checking that every row has the same width, validating that legend characters exist. They never decide which cell has
+which colour. Hand-drawn means irregular in the right places: a curve is a few steps of 3, 2, 2, 1, 1 px that you chose,
+not `sqrt` rounded.
+
+### Pixel-art principles
+
+- **Silhouette first.** The shape alone (the silhouette panel of `sprite preview`) must say what it is. Pose, ears, tail,
+  haunch, neck dip; shading cannot rescue a bad silhouette.
+- **Clusters, not noise.** Colours come in groups of touching same-colour pixels (2 to 10 px). Scattered single pixels
+  and speckle read as dirt. `sprite check` flags orphans.
+- **Hue-shifted ramps.** Shadows shift toward cool (purple, blue-violet), lights toward warm (yellow, orange); do not
+  make a shadow by taking the same hue darker, and avoid pure dark greys and near-black navies. A fur ramp might run
+  deep purple-brown, brown, tan, warm cream.
+- **No pillow shading.** Pillow shading is light-to-dark that follows the outline evenly, as if the form were a cushion
+  lit from the middle. Put the light on one side (top-left) and the shadow on the opposite one:
+
+  ```text
+  pillow (wrong)    directional (right)
+  d d d d d d       h h h m m d
+  d m m m m d       h h m m m d
+  d m h h m d       h m m m d d
+  d m h h m d       m m m d d d
+  d m m m m d       m m d d d d
+  d d d d d d       d d d d d d
+  ```
+
+  (`h` highlight, `m` base, `d` shadow.)
+- **No banding.** Banding is parallel steps of adjacent shades, each the same length, stacked like stripes along a
+  contour. Vary the length of each band and let a shade end inside the form.
+- **No jaggies.** A line or curve is made of runs of consistent length: use 1-2-3 step patterns (runs of 1, then 2, then
+  3 px, or the reverse) so a curve flows; avoid a random 1, 4, 1, 3 pattern.
+- **Selective outline.** Do not outline in black everywhere: use a darker, slightly hue-shifted version of the local
+  colour, and let lit edges be lighter or open. A solid dark outline on the shadowed side and a fur-coloured one on the
+  lit side keeps the form from looking cut out.
+- **Stylise, do not model.** Suggest fur with a few stripe clusters of irregular size and spacing, never a checkerboard
+  or regular bands (a checkered tail is the typical failure). A few well placed marks beat full coverage.
+- **Anatomy that reads at small size** (cat): paws are small rounded ovals 2 to 4 px wide with a toe hint (one darker
+  pixel or a notch); a hind paw is visible tucked under the haunch; the tail tapers toward its tip and carries 2 to 3
+  stripe clusters; front legs are slightly angled, a little wider at the top and not perfect columns.
 
 ### Workflow
 
@@ -591,7 +640,7 @@ distinct palette colours per sprite.
 2. **Silhouette first.** Draw the whole figure in one material, no shading. Run `sprite preview` and look at the
    silhouette panel (one dark colour on a light ground): the pose and the species must read from it alone. Fix the
    outline of the shape (ears, tail curve, haunch, neck dip) now; it is cheap, shading later is not.
-3. **Big shapes per material.** Fill each form with its material's base shade: fur, skin, cloth, metal. Split into
+3. **Big shapes per material.** By hand (see Hand-authoring). Fill each form with its material's base shade: fur, skin, cloth, metal. Split into
    `parts` where forms overlap (tail over body and paws, near leg over far leg, arm over torso, wing over body, head over
    neck). Put each part's own pixels in its own small grid instead of fighting one big grid.
 4. **Ramps and shading.** Add the shadow and highlight shades in bands 1 to 2 px wide that follow the form: highlight on
@@ -714,8 +763,36 @@ both.
   light (`rim` on the instance, a warm or light palette colour, strength 0.3 to 0.5), or put a lighter backdrop band behind
   it (a lit wall, fog, a window glow), or turn the key toward the camera side. Check with the lit panel and a real
   frame, not the flat panels.
+- **`dome` darkens down-facing cells.** A `dome` normal tilts away from the centre of the sprite, so every cell in the
+  lower half faces downward; with lights from above, the whole bottom half (belly, legs, paws) lands on the darkest
+  palette entries. Counter it: add a **ground-bounce or fill light** from below and in front (a weak warm directional,
+  for example `dir [0, 0.6, 0.8]`, strength 0.2 to 0.3), raise `ambient` to 0.45 to 0.6, or use `bevel` or `flat`
+  normals for small characters (under about 100 px a dome gives more darkness than form).
+- **Hue-shifted dark entries.** Put the shadow colours in the palette on purpose: a cool purple-brown and a muted
+  blue-violet for the shadowed fur, not a darker version of the fur and not near-black navy. The lit result snaps to
+  the nearest palette entry, so a missing dark ramp lands on whatever is nearest, usually a muddy navy.
+- **Value separation from the backdrop.** The subject's value (lightness) must differ from what is behind it: a
+  lighter backdrop band (wall, window glow, fog) behind a dark side, or a rim light on the edge that faces away from the
+  key. A mid-value cat on a mid-value wall disappears however good the drawing; check with `zapframe frame`, because the
+  lit panel of `sprite preview` sits on mid grey, not on your backdrop.
+- **Starting numbers: night scene, warm lamp** (270x480, a 70 px cat about 40 px from the lamp). Derived from `lit =
+  albedo * (ambient + sum directional * max(0, n.dir) + point)`; treat them as a starting point and adjust with the
+  lit panel and a frame.
+  - `ambient`: cool blue (`#4a5f99`), strength 0.5. This is the floor: a cell facing away from every light gets
+    `albedo * 0.5`.
+  - moon, `directional`: pale blue (`#9fb0d8`), `dir [-0.6, -0.5, 0.6]`, strength 0.45. A flat front (`n = (0, 0, 1)`)
+    gets `0.45 * 0.61 = 0.27`; a cell facing the light directly gets about 0.45.
+  - lamp, `point`: warm (`#ffd27a`), `radius 120`, `intensity 1.6`, `height_px 30`. At `d = 40` px:
+    `(1 - 40/120)^2 = 0.44`; a flat front has `n.L = 30 / sqrt(40^2 + 30^2) = 0.6`, so `1.6 * 0.44 * 0.6 = 0.43`; a cell
+    facing the lamp (`n.L` near 1) gets about 0.7. At `d = 80` px: `0.11 * 0.35 * 1.6 = 0.06`, so the lamp reaches the
+    cat and little else; raise `radius` to 200 and `intensity` to 2 if the lamp should also wash the wall.
+  - ground bounce, `directional`: warm (`#c88a5a`), `dir [0, 0.6, 0.8]`, strength 0.25: about +0.2 on the underside and
+    the front, which keeps the bottom half off the darkest entries.
+  - Result: the lamp side is about 1.4 to 1.6 times the albedo, a flat front about 1.2, the far side and the underside
+    0.5 to 0.7. That is the 1.2 to 1.5 target of the Strengths rule with a shadow side a third as bright, readable if the
+    palette has the cool dark entries above.
 - The scene's `normals` mode shapes the light: `dome` for rounded forms (a cat, a person), `bevel` for blocky ones. A
-  light direction of about `[0.6, -0.5, 0.6]` (from the upper left, toward the camera) matches the "light comes from the
+  light direction of about `[-0.6, -0.5, 0.6]` (`dir` points toward the light: from the upper left, in front of the canvas) matches the "light comes from the
   top-left" shading above; paint the base shading in the sprite to agree with it so the lit result reinforces it.
 
 ### QA loop
@@ -723,6 +800,7 @@ both.
 ```sh
 zapframe sprite preview scene.json --sprite hero --out hero.png   # look at the PNG
 zapframe sprite check scene.json --sprite hero --json             # fix warnings, then repeat
+zapframe frame scene.json --at 5 --out frame.png                  # the composition, instead of a draft render
 ```
 
 - `sprite preview <scene> --sprite <id> --out <png> [--scale N]` writes one PNG (`--scale` 1 to 16, default fits about
@@ -735,6 +813,12 @@ zapframe sprite check scene.json --sprite hero --json             # fix warnings
   the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`
   warning), the sheet has the first three panels. The JSON result lists `panels` and `breath_frames`. Panels are not
   labelled; their order is fixed as above.
+- `frame <scene> --at <seconds> --out <png> [--scale N]` renders one frame of the pixel layer (no text overlays, no
+  encode) at time `at` (frame `round(at * fps)`) through the same renderer path as `render`: stateful simulations replay
+  and a perfect loop's crossfade applies, so the still is the video's frame before compression. It is upscaled by
+  nearest neighbour, by default at the scene's output scale (1080x1920); `--scale` 1 to 64 gives other sizes (1 is the
+  internal resolution). Use it to check composition, backdrop contrast and the lit result in place instead of a draft
+  render. The JSON result has `frame`, `size` and `scale`.
 - `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
   `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
   `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
