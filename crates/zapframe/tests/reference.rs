@@ -467,3 +467,69 @@ fn a_playlist_disguised_as_a_video_is_refused() {
     );
     assert!(!r.out.join("timing.json").exists());
 }
+
+fn warning_codes(r: &Run) -> Vec<String> {
+    r.v["warnings"]
+        .as_array()
+        .map(|w| {
+            w.iter()
+                .filter_map(|w| w["code"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_fixed_camera_reports_no_camera_motion() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = staircase(dir.path(), "fixed.mp4");
+    let r = reference(dir.path(), &video, &[]);
+    assert_eq!(r.code, 0, "{}", r.v);
+    assert_eq!(r.v["data"]["camera_motion"], 0.0);
+    assert_eq!(read_json(&r.out.join("timing.json"))["camera_motion"], 0.0);
+    assert!(!warning_codes(&r).contains(&"sprite.reference.camera_motion".to_string()));
+}
+
+#[test]
+fn a_moving_camera_is_reported() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // A handheld pan: the whole textured view slides 150 px a second.
+    let video = dir.path().join("pan.mp4");
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=640x240:r=30:d=2.0")
+        .args(["-vf", "crop=320:240:x='t*150':y=0,format=yuv420p"])
+        .arg(&video)
+        .output()
+        .expect("run ffmpeg");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = reference(dir.path(), &video, &[]);
+    assert_eq!(r.code, 0, "{}", r.v);
+    let share = r.v["data"]["camera_motion"].as_f64().unwrap();
+    assert!(share > 0.9, "{}", r.v["data"]["camera_motion"]);
+    assert_eq!(
+        read_json(&r.out.join("timing.json"))["camera_motion"],
+        r.v["data"]["camera_motion"]
+    );
+    let w = r.v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["code"] == "sprite.reference.camera_motion")
+        .unwrap_or_else(|| panic!("{}", r.v));
+    assert_eq!(w["path"], "<video>");
+    assert!(
+        w["message"].as_str().unwrap().contains("camera moves"),
+        "{w}"
+    );
+}

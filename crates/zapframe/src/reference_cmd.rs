@@ -27,6 +27,8 @@ const THUMB: usize = 120;
 /// Mean share of the frame a `--bg auto` flood may leave as subject before the median plate
 /// takes over.
 const AUTO_MAX_COVERAGE: f64 = 0.6;
+/// Warn about a moving camera when it is off its resting view in more than this share of frames.
+const CAMERA_MOTION_WARN: f64 = 0.25;
 const SHEET_MAX: usize = 48;
 
 // ------------------------------------------------------------------ tools
@@ -281,6 +283,8 @@ pub struct ReferenceData {
     pub duration: f64,
     pub frames: usize,
     pub background: String,
+    /// Share of sampled frames in which the camera is off its resting view (pan, tilt, zoom, shake).
+    pub camera_motion: f64,
     pub segments: Vec<Segment>,
     pub poses: Vec<PoseData>,
     /// Palette indices of the legend every pose shares, and the shared outline colour.
@@ -374,6 +378,7 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
     let len = a.end.map(|e| e - start);
     let dec = decode(&ffmpeg, a.video, probed.demuxer, a.fps, start, len)?;
     let (w, h, n) = (dec.w, dec.h, dec.frames.len());
+    let camera_motion = video::camera_motion(&dec.frames, w, h);
 
     // Subject masks. `auto` floods the background from the borders on every frame; where that
     // leaves most of the frame as subject (no plain background, dithering, compression noise),
@@ -549,6 +554,7 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
         "frame_count": n,
         "analysis_size": [w, h],
         "background": used_bg,
+        "camera_motion": camera_motion,
         "thresholds": th,
         "frames": metrics.iter().map(|m| {
             let mut v = serde_json::to_value(m).expect("metric serializes");
@@ -573,6 +579,17 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
             "Check contact.png for a ghost or a hole where the subject rests longest; pass --bg #rrggbb with the background colour, or film on a plain background.",
         ));
     }
+    if camera_motion > CAMERA_MOTION_WARN {
+        warnings.push(Issue::new(
+            "sprite.reference.camera_motion",
+            "<video>",
+            format!(
+                "the camera moves in {:.0}% of the sampled frames, so the measured motion and timing describe the camera, not the subject",
+                camera_motion * 100.0
+            ),
+            "Use the video as a visual guide for poses and design the timing by hand, or film again with the camera fixed (no pan, zoom or shake).",
+        ));
+    }
     if !segments.iter().any(|s| s.kind == Kind::Move) {
         warnings.push(Issue::new(
             "sprite.reference.static",
@@ -592,6 +609,7 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
             duration,
             frames: n,
             background: used_bg,
+            camera_motion,
             segments,
             poses,
             colors,

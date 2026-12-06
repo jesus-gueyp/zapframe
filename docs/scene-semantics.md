@@ -996,11 +996,18 @@ colour; the subject fully in frame; no cuts, zooms or auto-exposure drift; with 
 subject is elsewhere or the action travels across the frame; a frame rate of 24 fps or more so fast moves are not
 smeared. Compression noise on a flat background is fine; a moving camera or a busy background is not.
 
+**Moving camera.** `sprite reference` does not stabilise video. It compares the border ring of every sample (the outer
+`min(w, h) / 16` analysis pixels) with the median plate: a subject only covers part of that ring, while a pan, tilt, zoom
+or shake moves almost all of it. `camera_motion` in `timing.json` (and in `--json` data) is the share of samples whose ring
+differs from the plate in more than half its pixels; above 0.25 the command warns `sprite.reference.camera_motion`,
+because the segments, energy and timing then describe the camera, not the subject. Use such a video as a visual guide
+for poses, clothes and gestures and design the timing by hand, or film it again with the camera fixed.
+
 Errors (`--json` gives `errors[].code`, with a hint): `export.ffmpeg_missing` / `export.ffprobe_missing` (install ffmpeg or set
 `ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE`), `sprite.reference.unreadable` (missing file, no video stream or not decodable),
 `sprite.reference.range` (empty range, `--start` past the end, fewer than 2 samples, more than 360 samples),
 `sprite.reference.fps`, `sprite.reference.poses`, `sprite.reference.bg`, `sprite.reference.no_subject`,
-`sprite.reference.io`, plus the `sprite.import.*` codes of the shared pipeline. `sprite.reference.static` is a warning: no motion found.
+`sprite.reference.io`, plus the `sprite.import.*` codes of the shared pipeline. `sprite.reference.static` (no motion found) and `sprite.reference.camera_motion` (the camera moves) are warnings.
 
 ### Workflow
 

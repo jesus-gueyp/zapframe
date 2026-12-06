@@ -156,7 +156,8 @@ enum SpriteCommand {
     /// picks key poses and imports them as DSL sprites that share one palette, legend and outline
     /// so they can become `variants` of one part. Writes into `--out`: `timing.json`, one sprite
     /// JSON per pose, `contact.png` (sampled frames with timestamps, key poses framed in magenta)
-    /// and `motion.png` (energy over time with segments shaded). Deterministic. Needs ffmpeg and
+    /// and `motion.png` (energy over time with segments shaded). Needs a fixed camera for timing:
+    /// a moving one is measured (`camera_motion`) and warned about. Deterministic. Needs ffmpeg and
     /// ffprobe; see "Starting from a reference video" in docs/scene-semantics.md.
     Reference {
         /// Reference video.

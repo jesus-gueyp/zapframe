@@ -101,6 +101,49 @@ pub fn plate_mask(frame: &[Rgb], plate: &[Rgb], w: usize, h: usize) -> Vec<bool>
     out
 }
 
+/// A border pixel differs from the background plate when some channel differs by more than this.
+pub const BORDER_THRESHOLD: u8 = 24;
+/// The camera is off its resting view in a frame when more than this share of the border ring
+/// differs from the median plate. A subject only ever covers part of the ring; a pan, tilt, zoom
+/// or shake moves almost all of it.
+pub const CAMERA_BORDER_FRACTION: f64 = 0.5;
+
+/// Share of the border ring (`max(2, min(w, h) / 16)` pixels deep) that differs between `a` and
+/// `b`.
+pub fn border_change(a: &[Rgb], b: &[Rgb], w: usize, h: usize) -> f64 {
+    let ring = (w.min(h) / 16).max(2);
+    let (mut total, mut changed) = (0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if x >= ring && x + ring < w && y >= ring && y + ring < h {
+                continue;
+            }
+            let (p, q) = (a[y * w + x], b[y * w + x]);
+            total += 1;
+            if (0..3).any(|c| p[c].abs_diff(q[c]) > BORDER_THRESHOLD) {
+                changed += 1;
+            }
+        }
+    }
+    changed as f64 / total.max(1) as f64
+}
+
+/// Share of frames whose border ring is off the median background plate (see
+/// [`CAMERA_BORDER_FRACTION`]), rounded to 4 decimals: how much of the clip the camera spends
+/// away from one fixed view. Slow drifts and zooms accumulate against the plate even when
+/// consecutive frames barely differ. 0 for fewer than two frames.
+pub fn camera_motion(frames: &[Vec<Rgb>], w: usize, h: usize) -> f64 {
+    if frames.len() < 2 {
+        return 0.0;
+    }
+    let plate = median_plate(frames);
+    let moved = frames
+        .iter()
+        .filter(|f| border_change(&plate, f, w, h) > CAMERA_BORDER_FRACTION)
+        .count();
+    r4(moved as f64 / frames.len() as f64)
+}
+
 /// What was measured on one sampled frame.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FrameMetric {
