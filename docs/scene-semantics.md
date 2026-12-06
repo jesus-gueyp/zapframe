@@ -913,7 +913,7 @@ loses the clean clusters. Below about 24 px expect to redraw most of the silhoue
 
 ### Starting from a reference video
 
-A reference can also be a video (mp4, mov, webm, mkv, gif: anything ffmpeg decodes). It gives two things a still image
+A reference can also be a video (a single-file container: mp4, mov, webm, mkv, gif, avi, ts, flv, ogg or apng; playlists are refused). It gives two things a still image
 cannot: **key poses** and the **real timing** of the motion, so the animation copies cadence instead of guessing it.
 `sprite reference` needs ffmpeg and ffprobe (`zapframe doctor`; `ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE` override the lookup).
 

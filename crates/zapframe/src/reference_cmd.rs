@@ -57,8 +57,12 @@ fn tool_failed(video: &Path, what: &str, stderr: &[u8]) -> Vec<Issue> {
 /// Reference videos are untrusted user files: only local file reads are allowed, so a playlist
 /// disguised as a video cannot fetch URLs.
 const PROTOCOLS: [&str; 2] = ["-protocol_whitelist", "file"];
-/// Demuxers that read other files or URLs named inside the input.
-const REFUSED_FORMATS: [&str; 6] = ["hls", "applehttp", "dash", "concat", "ffconcat", "tee"];
+/// Single-file container demuxers a reference may use (the first name ffprobe reports). The
+/// checked one is passed to ffmpeg with `-f`, so the decode cannot pick another demuxer (a
+/// playlist such as hls, dash or concat reads other files or URLs named inside the input).
+const ALLOWED_FORMATS: [&str; 9] = [
+    "mov", "matroska", "gif", "avi", "mpegts", "mpeg", "flv", "ogg", "apng",
+];
 
 /// The input as an explicit `file:` URL, so a name starting with `-` or a scheme is never read
 /// as an option or a remote URL.
@@ -69,8 +73,14 @@ fn file_input(video: &Path) -> std::ffi::OsString {
     s
 }
 
-/// Container duration in seconds, when the file states one.
-fn probe_duration(video: &Path) -> Result<Option<f64>, Vec<Issue>> {
+struct Probe {
+    /// Container duration in seconds, when the file states one.
+    duration: Option<f64>,
+    /// The checked demuxer, one of [`ALLOWED_FORMATS`].
+    demuxer: &'static str,
+}
+
+fn probe(video: &Path) -> Result<Probe, Vec<Issue>> {
     let ffprobe = find_ffprobe()?;
     let out = Command::new(&ffprobe)
         .args(["-v", "error", "-select_streams", "v:0"])
@@ -95,17 +105,18 @@ fn probe_duration(video: &Path) -> Result<Option<f64>, Vec<Issue>> {
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     let format = v["format"]["format_name"].as_str().unwrap_or_default();
-    if format.split(',').any(|f| REFUSED_FORMATS.contains(&f)) {
+    let first = format.split(',').next().unwrap_or_default();
+    let Some(demuxer) = ALLOWED_FORMATS.iter().copied().find(|f| *f == first) else {
         return Err(vec![Issue::new(
             "sprite.reference.unreadable",
             video.display().to_string(),
             format!(
-                "{} is a `{format}` playlist, which reads other files or URLs",
+                "{} is a `{format}` file, not a single-file video container (playlists read other files or URLs)",
                 video.display()
             ),
-            "Pass the video file itself (mp4, mov, webm, mkv, gif).",
+            "Pass the video file itself (mp4, mov, webm, mkv, gif, avi, ts, flv, ogg, apng).",
         )]);
-    }
+    };
     if v["streams"].as_array().is_none_or(Vec::is_empty) {
         return Err(vec![Issue::new(
             "sprite.reference.unreadable",
@@ -114,21 +125,28 @@ fn probe_duration(video: &Path) -> Result<Option<f64>, Vec<Issue>> {
             "Pass a video file, not audio or an image.",
         )]);
     }
-    Ok(v["format"]["duration"]
+    let duration = v["format"]["duration"]
         .as_str()
         .and_then(|d| d.parse::<f64>().ok())
-        .filter(|d| d.is_finite() && *d > 0.0))
+        .filter(|d| d.is_finite() && *d > 0.0);
+    Ok(Probe { duration, demuxer })
 }
 
 /// The ffmpeg input and filter options shared by the size probe and the decode.
-fn input_args(video: &Path, fps: f64, start: f64, len: Option<f64>) -> Vec<std::ffi::OsString> {
+fn input_args(
+    video: &Path,
+    demuxer: &str,
+    fps: f64,
+    start: f64,
+    len: Option<f64>,
+) -> Vec<std::ffi::OsString> {
     let m = ANALYSIS_SIDE;
     let mut a: Vec<std::ffi::OsString> = vec!["-v".into(), "error".into(), "-nostdin".into()];
     if start > 0.0 {
         a.extend(["-ss".into(), format!("{start}").into()]);
     }
     a.extend(PROTOCOLS.map(Into::into));
-    a.extend(["-i".into(), file_input(video)]);
+    a.extend(["-f".into(), demuxer.into(), "-i".into(), file_input(video)]);
     if let Some(l) = len {
         a.extend(["-t".into(), format!("{l}").into()]);
     }
@@ -153,6 +171,7 @@ struct Decoded {
 fn decode(
     ffmpeg: &Path,
     video: &Path,
+    demuxer: &str,
     fps: f64,
     start: f64,
     len: Option<f64>,
@@ -167,7 +186,7 @@ fn decode(
     };
     let run = |extra: &[&str]| {
         Command::new(ffmpeg)
-            .args(input_args(video, fps, start, len))
+            .args(input_args(video, demuxer, fps, start, len))
             .args(extra)
             .stdin(Stdio::null())
             .output()
@@ -341,7 +360,8 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
     };
     let scene = load_scene(a.scene)?;
     let ffmpeg = find_ffmpeg()?;
-    if let Some(d) = probe_duration(a.video)?
+    let probed = probe(a.video)?;
+    if let Some(d) = probed.duration
         && start >= d
     {
         return Err(bad(
@@ -352,7 +372,7 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
         ));
     }
     let len = a.end.map(|e| e - start);
-    let dec = decode(&ffmpeg, a.video, a.fps, start, len)?;
+    let dec = decode(&ffmpeg, a.video, probed.demuxer, a.fps, start, len)?;
     let (w, h, n) = (dec.w, dec.h, dec.frames.len());
 
     // Subject masks. `auto` floods the background from the borders on every frame; where that

@@ -149,7 +149,7 @@ enum SpriteCommand {
         #[arg(long)]
         preview: Option<PathBuf>,
     },
-    /// Turn a reference video (mp4, mov, webm, mkv, gif: anything ffmpeg decodes) into key poses and
+    /// Turn a reference video (a single-file container: mp4, mov, webm, mkv, gif, avi, ts, flv, ogg or apng; playlists are refused) into key poses and
     /// real motion timing. Samples the video at `--fps`, separates the subject (by default with a
     /// background flood fill or a median plate), measures it per frame, splits
     /// the timeline into `hold` and `move` segments (with peak-speed time and ease for moves),
