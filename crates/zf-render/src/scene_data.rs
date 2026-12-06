@@ -858,6 +858,13 @@ impl SceneData {
         }
     }
 
+    /// The layer kinds of the scene, bit k for kind k (word 0 of every layer record): the `KINDS`
+    /// constant `compose` is built with (see `render.wgsl`).
+    pub fn layer_kinds(&self) -> u32 {
+        let (count, off) = (self.words[4] as usize, self.words[5] as usize);
+        (0..count).fold(0, |m, i| m | 1 << self.words[off + i * LAYER_WORDS].min(31))
+    }
+
     /// The beads and drops of glass layer `id` at time `t` seconds (see `glass_shapes`).
     pub fn glass_shapes(&self, id: &str, t: f64) -> Option<Vec<GlassShape>> {
         self.glasses

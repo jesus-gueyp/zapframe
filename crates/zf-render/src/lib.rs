@@ -957,7 +957,7 @@ fn build_gpu(device: &wgpu::Device, data: &SceneData) -> Gpu {
     });
     Gpu {
         occlude: pipeline("occlude", &[]),
-        compose: pipeline("compose", &[]),
+        compose: pipeline("compose", &[("KINDS", f64::from(data.layer_kinds()))]),
         blend: pipeline("blend", &[]),
         quantize: pipeline("quantize", &[]),
         upscale: pipeline("upscale", &[]),

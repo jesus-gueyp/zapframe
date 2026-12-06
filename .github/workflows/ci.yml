@@ -97,6 +97,7 @@ jobs:
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import json; d=json.load(open('doctor.json')); assert {'ok','data','errors','warnings'} <= d.keys(); ids=[c['id'] for c in d['data']['checks']]; need=['node','hyperframes','ffmpeg','ffprobe','python3','uv','earshot','gpu']; assert len(ids)==len(set(ids)), ids; assert sorted(ids)==sorted(need), ids"
       - name: render the M1 skeleton twice (verify + determinism)
+        if: runner.os != 'Windows'
         timeout-minutes: 20
         shell: bash
         run: |
@@ -107,6 +108,24 @@ jobs:
           $bin verify out-a/m1-skeleton-master.mp4
           PY=$(command -v python3 || command -v python)
           $PY -c "import json; a=json.load(open('out-a/m1-skeleton-master.report.json')); b=json.load(open('out-b/m1-skeleton-master.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']==b['frames_blake3'], 'pixel frames differ between runs'; assert a['overlay_sha256']==b['overlay_sha256'], 'overlay frames differ between runs'"
+          ffmpeg -v error -ss 5 -i out-a/m1-skeleton-master.mp4 -frames:v 1 -vf "crop=iw:ih*0.72:0:0" -f rawvideo -pix_fmt gray - | $PY -c "import sys, statistics; v=statistics.pstdev(sys.stdin.buffer.read()); print('luma stdev', v); assert v > 5, 'the pixel layer is blank'"
+      # The runner has no GPU: Windows renders on WARP (the DX12 software adapter), real but slow,
+      # so it renders a 5 s, 30 fps cut of the skeleton once. Its pixel hash is pinned: the same on
+      # Metal, a GTX 1650 (Vulkan and DX12) and WARP, so one run checks both determinism and that
+      # WARP really draws the scene (it once skipped the compose pass silently: a blank frame).
+      - name: render a short M1 skeleton on WARP (verify + pinned pixels)
+        if: runner.os == 'Windows'
+        # ~5 min on a 12-thread desktop (WARP is CPU-bound); the 4-vCPU runner is slower.
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          cargo build --release -p zapframe
+          bin=target/release/zapframe
+          $bin render examples/scenes/test/m1-short.json --profile draft --out out-a --keep-work
+          $bin verify out-a/m1-short-draft.mp4
+          PY=$(command -v python3 || command -v python)
+          $PY -c "import json; a=json.load(open('out-a/m1-short-draft.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']=='770d0952017730e32d0fc455ddc35a295d8b3525c4e7dd264dd18e4cd3ed3078', 'pixel frames differ from the pinned hash: ' + a['frames_blake3']"
+          ffmpeg -v error -ss 2 -i out-a/m1-short-draft.mp4 -frames:v 1 -vf "crop=iw:ih*0.72:0:0" -f rawvideo -pix_fmt gray - | $PY -c "import sys, statistics; v=statistics.pstdev(sys.stdin.buffer.read()); print('luma stdev', v); assert v > 5, 'the pixel layer is blank'"
       # Render QA on a real clip: the whole-clip flicker, loop seam and internal throughput. The lake
       # is the cheapest north-star clip on lavapipe; render fails (exit 1) when QA is over threshold.
       - name: render the lake north-star clip (QA + internal fps)
