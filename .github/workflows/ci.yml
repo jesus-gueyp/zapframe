@@ -122,7 +122,7 @@ jobs:
           cargo build --release -p zapframe
           bin=target/release/zapframe
           $bin render examples/scenes/test/m1-short.json --profile draft --out out-a --keep-work
-          $bin verify out-a/m1-short-draft.mp4
+          $bin verify out-a/m1-short-draft.mp4 --profile draft
           PY=$(command -v python3 || command -v python)
           $PY -c "import json; a=json.load(open('out-a/m1-short-draft.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']=='770d0952017730e32d0fc455ddc35a295d8b3525c4e7dd264dd18e4cd3ed3078', 'pixel frames differ from the pinned hash: ' + a['frames_blake3']"
           ffmpeg -v error -ss 2 -i out-a/m1-short-draft.mp4 -frames:v 1 -vf "crop=iw:ih*0.72:0:0" -f rawvideo -pix_fmt gray - | $PY -c "import sys, statistics; v=statistics.pstdev(sys.stdin.buffer.read()); print('luma stdev', v); assert v > 5, 'the pixel layer is blank'"
