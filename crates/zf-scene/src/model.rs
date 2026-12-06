@@ -2,7 +2,8 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+
+pub use zf_sprite::{ColorRef, Material, Mirror, Outline, Sprite};
 
 /// A complete scene: canvas, palette, layers drawn back to front, lights and sprites.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -683,21 +684,6 @@ fn default_light_height() -> f64 {
 
 fn default_shadow_strength() -> f64 {
     0.15
-}
-
-/// A pixel-art sprite defined by a character grid.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Sprite {
-    /// Unique sprite id.
-    pub id: String,
-    /// Maps each grid character to a palette index, or `null` for transparent.
-    pub legend: BTreeMap<String, Option<u32>>,
-    /// Rows of equal width; every character must be a key of `legend`.
-    pub grid: Vec<String>,
-    /// Whether the sprite blocks shadow-casting lights. Defaults to false.
-    #[serde(default)]
-    pub occludes_light: bool,
 }
 
 /// One overlay, composited over the finished pixel art. The `type` field selects the variant.

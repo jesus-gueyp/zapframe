@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
 mod render_cmd;
+mod sprite_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -54,6 +55,11 @@ enum Command {
         #[arg(long)]
         keep_work: bool,
     },
+    /// Author and QA sprites: contact-sheet preview and lint.
+    Sprite {
+        #[command(subcommand)]
+        command: SpriteCommand,
+    },
     /// Verify an exported MP4: codec, size, fps, frame count, faststart and no identifying metadata.
     Verify {
         mp4: PathBuf,
@@ -62,6 +68,34 @@ enum Command {
         /// Expected frame count of the output file; defaults to `output_frames` in the sibling `.report.json`.
         #[arg(long)]
         frames: Option<u32>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SpriteCommand {
+    /// Write a contact-sheet PNG of one sprite: expanded and scaled up (nearest neighbour) on a
+    /// dark and a light ground with anchors marked in magenta, plus a lit panel rendered with the
+    /// scene's lights when it has any and a GPU adapter is available.
+    Preview {
+        scene: PathBuf,
+        /// Id of the sprite in the scene's `sprites`.
+        #[arg(long)]
+        sprite: String,
+        /// Output PNG path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Pixels per sprite cell, 1 to 16; default fits the sheet to about 480 px.
+        #[arg(long)]
+        scale: Option<usize>,
+    },
+    /// Lint sprites: orphan pixels (no 4-neighbour of the same material or colour), materials
+    /// drawn with a single shade, unused materials, more than 16 colours. Findings are warnings;
+    /// an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
+    Check {
+        scene: PathBuf,
+        /// Id of one sprite to check.
+        #[arg(long)]
+        sprite: Option<String>,
     },
 }
 
@@ -216,6 +250,26 @@ fn main() -> ExitCode {
             }));
             emit(cli.json, &env, render_cmd::human)
         }
+        Command::Sprite { command } => match command {
+            SpriteCommand::Preview {
+                scene,
+                sprite,
+                out,
+                scale,
+            } => {
+                let env = Envelope::from_outcome(sprite_cmd::preview(sprite_cmd::PreviewArgs {
+                    scene: &scene,
+                    sprite: &sprite,
+                    out: &out,
+                    scale,
+                }));
+                emit(cli.json, &env, sprite_cmd::preview_human)
+            }
+            SpriteCommand::Check { scene, sprite } => {
+                let env = Envelope::from_outcome(sprite_cmd::check(&scene, sprite.as_deref()));
+                emit(cli.json, &env, sprite_cmd::check_human)
+            }
+        },
         Command::Verify {
             mp4,
             profile,

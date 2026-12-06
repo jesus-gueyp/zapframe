@@ -1,0 +1,186 @@
+//! Sprite lint (issue paths are relative to the sprite): warnings about a valid sprite that usually mean a drawing mistake.
+//!
+//! Thresholds: any orphan pixel warns; a material whose ramp has 2 or more shades warns when the
+//! grid uses only 1 of them; a defined material that nothing references warns; more than
+//! [`MAX_COLORS`] distinct palette colours warns.
+
+use crate::expand::expand;
+use crate::model::{ColorRef, Sprite};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use zf_core::Issue;
+
+/// More distinct palette colours than this in one sprite reads as noise at pixel-art scale.
+pub const MAX_COLORS: usize = 16;
+
+/// How a material is used by a sprite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MaterialUse {
+    pub name: String,
+    /// Entries in the material's ramp.
+    pub ramp_len: usize,
+    /// Distinct shades that cells of the grid use, ascending.
+    pub shades_used: Vec<usize>,
+}
+
+/// Facts and lint warnings about one sprite.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CheckReport {
+    pub sprite: String,
+    /// Final size in cells (after `mirror` and outline growth).
+    pub width: usize,
+    pub height: usize,
+    /// Non-transparent cells.
+    pub opaque_cells: usize,
+    /// Distinct palette indices used, ascending.
+    pub colors: Vec<u32>,
+    /// `[x, y]` of every orphan pixel: an opaque, non-outline cell with no 4-neighbour of the same
+    /// colour group (same material, or same palette colour).
+    pub orphans: Vec<[usize; 2]>,
+    pub materials: Vec<MaterialUse>,
+    /// Anchors as `[x, y]` cells of the final grid.
+    pub anchors: BTreeMap<String, [i32; 2]>,
+    pub warnings: Vec<Issue>,
+}
+
+/// Expand and lint a sprite. Invalid sprites return their validation errors.
+pub fn check(sprite: &Sprite, palette: &[String]) -> Result<CheckReport, Vec<Issue>> {
+    let e = expand(sprite, palette)?;
+    let (w, h) = (e.width, e.height);
+    let at = |x: i64, y: i64| -> Option<usize> {
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return None;
+        }
+        e.group_of[y as usize * w + x as usize]
+    };
+    let outline_group = e.groups.iter().position(|g| g == "outline");
+    let mut orphans = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let Some(g) = e.group_of[y * w + x] else {
+                continue;
+            };
+            if Some(g) == outline_group {
+                continue;
+            }
+            let (xi, yi) = (x as i64, y as i64);
+            let same = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|(dx, dy)| at(xi + dx, yi + dy) == Some(g));
+            if !same {
+                orphans.push([x, y]);
+            }
+        }
+    }
+
+    let colors: Vec<u32> = e
+        .cells
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let materials = material_use(sprite);
+
+    let mut warnings = Vec::new();
+    if !orphans.is_empty() {
+        let shown: Vec<String> = orphans
+            .iter()
+            .take(8)
+            .map(|[x, y]| format!("({x},{y})"))
+            .collect();
+        warnings.push(Issue::new(
+            "sprite.check.orphan_pixels",
+            String::new(),
+            format!(
+                "{} orphan pixel(s) with no 4-neighbour of the same colour group: {}{}",
+                orphans.len(),
+                shown.join(" "),
+                if orphans.len() > 8 { " ..." } else { "" }
+            ),
+            "Join each one to a neighbour of its material or colour, or remove it; stray pixels read as noise at 1x.",
+        ));
+    }
+    for m in &materials {
+        let path = format!("/materials/{}", m.name);
+        if m.shades_used.is_empty() && !outline_uses(sprite, &m.name) {
+            warnings.push(Issue::new(
+                "sprite.check.unused_material",
+                path,
+                format!("material `{}` is defined but nothing uses it", m.name),
+                "Reference it from the legend as `<material>.<shade>`, or remove it from `materials`.",
+            ));
+        } else if m.ramp_len >= 2 && m.shades_used.len() == 1 {
+            warnings.push(Issue::new(
+                "sprite.check.single_shade",
+                path,
+                format!(
+                    "material `{}` has {} shades but only shade {} is drawn",
+                    m.name, m.ramp_len, m.shades_used[0]
+                ),
+                "Use at least a base and a shadow or highlight shade so the form reads, or trim the ramp.",
+            ));
+        }
+    }
+    if colors.len() > MAX_COLORS {
+        warnings.push(Issue::new(
+            "sprite.check.many_colors",
+            String::new(),
+            format!(
+                "{} distinct palette colours used (more than {MAX_COLORS})",
+                colors.len()
+            ),
+            "Merge near-identical colours; a character usually needs 3 shades per material and a few materials.",
+        ));
+    }
+
+    Ok(CheckReport {
+        sprite: sprite.id.clone(),
+        width: w,
+        height: h,
+        opaque_cells: e.cells.iter().flatten().count(),
+        colors,
+        orphans,
+        materials,
+        anchors: e.anchors,
+        warnings,
+    })
+}
+
+fn outline_uses(sprite: &Sprite, material: &str) -> bool {
+    matches!(
+        sprite.outline.as_ref().map(|o| &o.color),
+        Some(ColorRef::Name(s)) if s.rsplit_once('.').is_some_and(|(m, _)| m == material)
+    )
+}
+
+/// Shades each material uses, from the legend characters that appear in the authored grid.
+fn material_use(sprite: &Sprite) -> Vec<MaterialUse> {
+    let drawn: BTreeSet<char> = sprite.grid.iter().flat_map(|r| r.chars()).collect();
+    sprite
+        .materials
+        .iter()
+        .map(|(name, m)| {
+            let mut shades: BTreeSet<usize> = BTreeSet::new();
+            for (key, v) in &sprite.legend {
+                let Some(ch) = key.chars().next() else {
+                    continue;
+                };
+                if let Some(ColorRef::Name(s)) = v
+                    && drawn.contains(&ch)
+                    && let Some((mn, shade)) = s.rsplit_once('.')
+                    && mn == name
+                    && let Ok(shade) = shade.parse::<usize>()
+                {
+                    shades.insert(shade);
+                }
+            }
+            MaterialUse {
+                name: name.clone(),
+                ramp_len: m.ramp.len(),
+                shades_used: shades.into_iter().collect(),
+            }
+        })
+        .collect()
+}

@@ -1,0 +1,19 @@
+[package]
+name = "zf-sprite"
+description = "Sprite DSL v1 for zapframe: materials, anchors, mirror and outline, expanded into a plain palette-index grid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+schemars.workspace = true
+zf-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

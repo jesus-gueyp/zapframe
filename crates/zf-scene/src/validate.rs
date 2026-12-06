@@ -510,71 +510,14 @@ impl Validator<'_> {
     }
 
     fn sprites(&mut self) {
-        let n = self.pal.len();
         for (i, sp) in self.scene.sprites.iter().enumerate() {
-            let p = format!("/sprites/{i}");
-            for (key, idx) in &sp.legend {
-                let kp = format!("{p}/legend/{}", escape(key));
-                if key.chars().count() != 1 {
-                    self.err(
-                        "scene.sprite.legend_key",
-                        &kp,
-                        format!("legend key `{key}` is not a single character"),
-                        "Use exactly one character per legend key.",
-                    );
-                }
-                if let Some(idx) = idx
-                    && *idx as usize >= n
-                {
-                    self.err(
-                        "scene.sprite.legend_index",
-                        &kp,
-                        format!("palette index {idx} does not exist"),
-                        format!(
-                            "Use a palette index from 0 to {}, or null for transparent.",
-                            n.saturating_sub(1)
-                        ),
-                    );
-                }
-            }
-            if sp.grid.is_empty() {
+            for issue in zf_sprite::validate(sp, &self.scene.palette) {
                 self.err(
-                    "scene.sprite.empty",
-                    format!("{p}/grid"),
-                    "sprite grid has no rows",
-                    "Add at least one row of characters to `grid`.",
+                    &issue.code,
+                    format!("/sprites/{i}{}", issue.path),
+                    issue.message,
+                    issue.hint,
                 );
-            }
-            let width = sp.grid.first().map_or(0, |r| r.chars().count());
-            for (r, row) in sp.grid.iter().enumerate() {
-                let rp = format!("{p}/grid/{r}");
-                let w = row.chars().count();
-                if w != width {
-                    self.err(
-                        "scene.sprite.row_width",
-                        &rp,
-                        format!("row {r} is {w} characters wide, row 0 is {width}"),
-                        format!("Pad or trim row {r} to {width} characters so every row has the width of row 0."),
-                    );
-                }
-                let mut missing: Vec<char> = Vec::new();
-                for ch in row.chars() {
-                    if !sp.legend.contains_key(ch.to_string().as_str()) && !missing.contains(&ch) {
-                        missing.push(ch);
-                    }
-                }
-                for ch in missing {
-                    let keys: Vec<&str> = sp.legend.keys().map(String::as_str).collect();
-                    self.err(
-                        "scene.sprite.unknown_char",
-                        &rp,
-                        format!("character `{ch}` in row {r} is not in the legend"),
-                        format!(
-                            "Add `{ch}` to the sprite's `legend` (palette index, or null for transparent), or use one of: {}.",
-                            keys.join(" ")
-                        ),
-                    );
-                }
             }
         }
     }

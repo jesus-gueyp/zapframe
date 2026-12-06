@@ -1,0 +1,413 @@
+//! Validation and expansion of a sprite into a plain palette-index grid.
+
+use crate::MAX_MIRRORED_WIDTH;
+use crate::model::{ColorRef, Mirror, Sprite};
+use std::collections::BTreeMap;
+use zf_core::Issue;
+
+/// A sprite resolved to palette indices, the one form the renderer and the tools consume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expanded {
+    /// Final width in cells (after `mirror` and the outline's growth).
+    pub width: usize,
+    /// Final height in cells.
+    pub height: usize,
+    /// Cells added on every side by the outline: 1 with an `outline`, otherwise 0.
+    pub pad: usize,
+    /// Row-major palette indices, `None` for transparent. `width * height` entries.
+    pub cells: Vec<Option<u32>>,
+    /// Row-major colour group of each opaque cell, an index into `groups`.
+    pub group_of: Vec<Option<usize>>,
+    /// Group names: a material name, `palette:<index>` for a plain colour, or `outline`.
+    pub groups: Vec<String>,
+    /// Anchors as `[x, y]` cells of the final grid (outline growth included).
+    pub anchors: BTreeMap<String, [i32; 2]>,
+}
+
+impl Expanded {
+    /// Palette index of cell `(x, y)`.
+    pub fn at(&self, x: usize, y: usize) -> Option<u32> {
+        self.cells[y * self.width + x]
+    }
+}
+
+/// Where a legend value or outline colour points.
+#[derive(Clone)]
+struct Resolved {
+    index: u32,
+    /// Material name, when the value was `"<material>.<shade>"`.
+    material: Option<(String, usize)>,
+}
+
+type Fail = (&'static str, String, String);
+
+struct Ctx<'a> {
+    sprite: &'a Sprite,
+    palette: &'a [String],
+}
+
+impl Ctx<'_> {
+    fn last(&self) -> usize {
+        self.palette.len().saturating_sub(1)
+    }
+
+    fn index(&self, i: u32) -> Result<Resolved, Fail> {
+        if (i as usize) < self.palette.len() {
+            return Ok(Resolved {
+                index: i,
+                material: None,
+            });
+        }
+        Err((
+            "scene.sprite.legend_index",
+            format!("palette index {i} does not exist"),
+            format!(
+                "Use a palette index from 0 to {}, or null for transparent.",
+                self.last()
+            ),
+        ))
+    }
+
+    fn hex(&self, h: &str) -> Result<Resolved, Fail> {
+        let found = self
+            .palette
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(h))
+            .map(|i| Resolved {
+                index: i as u32,
+                material: None,
+            });
+        found.ok_or_else(|| {
+            (
+                "scene.sprite.hex_not_in_palette",
+                format!("colour `{h}` is not in the scene palette"),
+                format!(
+                    "Use a `#rrggbb` that is one of the scene's `palette` entries (case-insensitive), or its index 0 to {}.",
+                    self.last()
+                ),
+            )
+        })
+    }
+
+    /// A palette colour: index or hex.
+    fn plain(&self, c: &ColorRef) -> Result<Resolved, Fail> {
+        match c {
+            ColorRef::Index(i) => self.index(*i),
+            ColorRef::Name(s) if s.starts_with('#') => self.hex(s),
+            ColorRef::Name(s) => Err((
+                "scene.sprite.ramp_entry",
+                format!("ramp entry `{s}` is not a palette index or `#rrggbb` hex"),
+                "A ramp holds palette indices or `#rrggbb` hex colours that exist in the palette; \
+                 material references only go in `legend` and `outline.color`."
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// A legend value or outline colour: index, hex or `<material>.<shade>`.
+    fn colour(&self, c: &ColorRef) -> Result<Resolved, Fail> {
+        let ColorRef::Name(s) = c else {
+            return self.plain(c);
+        };
+        if s.starts_with('#') {
+            return self.hex(s);
+        }
+        let bad = || -> Fail {
+            (
+                "scene.sprite.legend_value",
+                format!("`{s}` is not a palette index, `#rrggbb` hex or `<material>.<shade>`"),
+                "Use a palette index, a hex colour from the palette, `<material>.<shade>` such as \
+                 `skin.1`, or null for transparent."
+                    .to_string(),
+            )
+        };
+        let (name, shade) = s.rsplit_once('.').ok_or_else(bad)?;
+        let shade: usize = shade.parse().map_err(|_| bad())?;
+        let Some(m) = self.sprite.materials.get(name) else {
+            let known: Vec<&str> = self.sprite.materials.keys().map(String::as_str).collect();
+            return Err((
+                "scene.sprite.unknown_material",
+                format!("material `{name}` is not defined"),
+                if known.is_empty() {
+                    format!(
+                        "Define it under the sprite's `materials`: {{\"{name}\": {{\"ramp\": [..]}}}}."
+                    )
+                } else {
+                    format!(
+                        "Define `{name}` under `materials`, or use one of: {}.",
+                        known.join(" ")
+                    )
+                },
+            ));
+        };
+        let Some(entry) = m.ramp.get(shade) else {
+            return Err((
+                "scene.sprite.shade_range",
+                format!(
+                    "shade {shade} is outside the {}-entry ramp of material `{name}`",
+                    m.ramp.len()
+                ),
+                format!(
+                    "Use a shade from 0 (darkest) to {} for `{name}`, or add colours to its ramp.",
+                    m.ramp.len().saturating_sub(1)
+                ),
+            ));
+        };
+        let mut r = self.plain(entry)?;
+        r.material = Some((name.to_string(), shade));
+        Ok(r)
+    }
+}
+
+/// Width of the sprite after `mirror`, from the authored width.
+fn mirrored_width(w: usize, mirror: Option<Mirror>) -> usize {
+    match mirror {
+        None => w,
+        Some(Mirror::X) => 2 * w,
+        Some(Mirror::XCentre) => (2 * w).saturating_sub(1),
+    }
+}
+
+/// Check a sprite against the scene palette (`#rrggbb` strings). Returns every problem found, with
+/// paths relative to the sprite (`/legend/k`, `/grid/2`, `/materials/skin/ramp/1`, `/anchors/foot`).
+pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
+    let cx = Ctx { sprite, palette };
+    let mut out = Vec::new();
+    let mut push = |f: Fail, path: String| out.push(Issue::new(f.0, path, f.1, f.2));
+
+    for (name, m) in &sprite.materials {
+        let mp = format!("/materials/{}", escape(name));
+        if name.is_empty() || name.contains('.') || name.chars().any(char::is_whitespace) {
+            push(
+                (
+                    "scene.sprite.material_name",
+                    format!("material name `{name}` is empty or contains `.` or whitespace"),
+                    "Name materials with letters, digits, `-` or `_`, e.g. `skin`; the `.` separates the shade in `skin.1`."
+                        .to_string(),
+                ),
+                mp.clone(),
+            );
+        }
+        if m.ramp.is_empty() {
+            push(
+                (
+                    "scene.sprite.ramp_empty",
+                    format!("material `{name}` has an empty ramp"),
+                    "List at least one palette colour in `ramp`, darkest first.".to_string(),
+                ),
+                format!("{mp}/ramp"),
+            );
+        }
+        for (i, c) in m.ramp.iter().enumerate() {
+            if let Err(f) = cx.plain(c) {
+                push(f, format!("{mp}/ramp/{i}"));
+            }
+        }
+    }
+
+    for (key, value) in &sprite.legend {
+        let kp = format!("/legend/{}", escape(key));
+        if key.chars().count() != 1 {
+            push(
+                (
+                    "scene.sprite.legend_key",
+                    format!("legend key `{key}` is not a single character"),
+                    "Use exactly one character per legend key.".to_string(),
+                ),
+                kp.clone(),
+            );
+        }
+        if let Some(c) = value
+            && let Err(f) = cx.colour(c)
+        {
+            push(f, kp);
+        }
+    }
+
+    if sprite.grid.is_empty() {
+        push(
+            (
+                "scene.sprite.empty",
+                "sprite grid has no rows".to_string(),
+                "Add at least one row of characters to `grid`.".to_string(),
+            ),
+            "/grid".to_string(),
+        );
+    }
+    let width = sprite.grid.first().map_or(0, |r| r.chars().count());
+    for (r, row) in sprite.grid.iter().enumerate() {
+        let rp = format!("/grid/{r}");
+        let w = row.chars().count();
+        if w != width {
+            push(
+                (
+                    "scene.sprite.row_width",
+                    format!("row {r} is {w} characters wide, row 0 is {width}"),
+                    format!(
+                        "Pad or trim row {r} to {width} characters so every row has the width of row 0."
+                    ),
+                ),
+                rp.clone(),
+            );
+        }
+        let mut missing: Vec<char> = Vec::new();
+        for ch in row.chars() {
+            if !sprite.legend.contains_key(ch.to_string().as_str()) && !missing.contains(&ch) {
+                missing.push(ch);
+            }
+        }
+        for ch in missing {
+            let keys: Vec<&str> = sprite.legend.keys().map(String::as_str).collect();
+            push(
+                (
+                    "scene.sprite.unknown_char",
+                    format!("character `{ch}` in row {r} is not in the legend"),
+                    format!(
+                        "Add `{ch}` to the sprite's `legend` (palette index, hex, `<material>.<shade>`, or null for transparent), or use one of: {}.",
+                        keys.join(" ")
+                    ),
+                ),
+                rp.clone(),
+            );
+        }
+    }
+
+    let full_w = mirrored_width(width, sprite.mirror);
+    if sprite.mirror.is_some() && full_w > MAX_MIRRORED_WIDTH {
+        push(
+            (
+                "scene.sprite.mirror_width",
+                format!("mirrored width {full_w} exceeds {MAX_MIRRORED_WIDTH}"),
+                format!(
+                    "With `mirror` the grid holds only the left half; keep it at most {} columns wide.",
+                    MAX_MIRRORED_WIDTH / 2
+                ),
+            ),
+            "/mirror".to_string(),
+        );
+    }
+    let height = sprite.grid.len();
+    for (name, [x, y]) in &sprite.anchors {
+        if *x < 0 || *y < 0 || *x as usize >= full_w || *y as usize >= height {
+            push(
+                (
+                    "scene.sprite.anchor_range",
+                    format!(
+                        "anchor `{name}` at [{x}, {y}] is outside the {full_w}x{height} sprite"
+                    ),
+                    format!(
+                        "Use x in 0..{full_w} and y in 0..{height}; anchors count cells of the final sprite (after `mirror`, before the outline's growth)."
+                    ),
+                ),
+                format!("/anchors/{}", escape(name)),
+            );
+        }
+    }
+    if let Some(o) = &sprite.outline
+        && let Err(f) = cx.colour(&o.color)
+    {
+        push(f, "/outline/color".to_string());
+    }
+    out
+}
+
+/// Resolve a sprite into palette indices: materials, hex colours, mirror, outline and anchors.
+/// Returns the problems [`validate`] finds instead when the sprite is invalid. A sprite with none
+/// of the DSL fields expands to exactly the grid its legend describes.
+pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue>> {
+    let issues = validate(sprite, palette);
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let cx = Ctx { sprite, palette };
+    let mut groups: Vec<String> = Vec::new();
+    let mut group = |name: String| -> usize {
+        groups.iter().position(|g| *g == name).unwrap_or_else(|| {
+            groups.push(name);
+            groups.len() - 1
+        })
+    };
+
+    // Legend resolved once per character: (palette index, group).
+    let mut legend: BTreeMap<char, Option<(u32, usize)>> = BTreeMap::new();
+    for (key, value) in &sprite.legend {
+        let ch = key.chars().next().expect("validated single-char key");
+        let cell = value.as_ref().map(|c| {
+            let r = cx.colour(c).expect("validated colour");
+            let name = r
+                .material
+                .map_or_else(|| format!("palette:{}", r.index), |(m, _)| m);
+            (r.index, group(name))
+        });
+        legend.insert(ch, cell);
+    }
+
+    let authored_w = sprite.grid.first().map_or(0, |r| r.chars().count());
+    let h = sprite.grid.len();
+    let w = mirrored_width(authored_w, sprite.mirror);
+    let mut body: Vec<Option<(u32, usize)>> = Vec::with_capacity(w * h);
+    for row in &sprite.grid {
+        let left: Vec<Option<(u32, usize)>> = row.chars().map(|ch| legend[&ch]).collect();
+        body.extend(&left);
+        match sprite.mirror {
+            None => {}
+            Some(Mirror::X) => body.extend(left.iter().rev()),
+            Some(Mirror::XCentre) => body.extend(left[..left.len() - 1].iter().rev()),
+        }
+    }
+
+    let (pad, fw, fh, cells) = match &sprite.outline {
+        None => (0, w, h, body),
+        Some(o) => {
+            let r = cx.colour(&o.color).expect("validated outline colour");
+            let og = group("outline".to_string());
+            let (fw, fh) = (w + 2, h + 2);
+            let mut cells = vec![None; fw * fh];
+            for y in 0..h {
+                for x in 0..w {
+                    cells[(y + 1) * fw + x + 1] = body[y * w + x];
+                }
+            }
+            let opaque = |x: i32, y: i32| {
+                x >= 0
+                    && y >= 0
+                    && (x as usize) < w
+                    && (y as usize) < h
+                    && body[y as usize * w + x as usize].is_some()
+            };
+            for y in 0..fh as i32 {
+                for x in 0..fw as i32 {
+                    let (bx, by) = (x - 1, y - 1);
+                    if !opaque(bx, by)
+                        && (opaque(bx - 1, by)
+                            || opaque(bx + 1, by)
+                            || opaque(bx, by - 1)
+                            || opaque(bx, by + 1))
+                    {
+                        cells[y as usize * fw + x as usize] = Some((r.index, og));
+                    }
+                }
+            }
+            (1, fw, fh, cells)
+        }
+    };
+
+    let shift = pad as i32;
+    Ok(Expanded {
+        width: fw,
+        height: fh,
+        pad,
+        cells: cells.iter().map(|c| c.map(|(i, _)| i)).collect(),
+        group_of: cells.iter().map(|c| c.map(|(_, g)| g)).collect(),
+        groups,
+        anchors: sprite
+            .anchors
+            .iter()
+            .map(|(k, [x, y])| (k.clone(), [x + shift, y + shift]))
+            .collect(),
+    })
+}
+
+fn escape(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}

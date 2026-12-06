@@ -1799,6 +1799,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
+ "png",
  "schemars",
  "serde",
  "serde_json",
@@ -1810,6 +1811,7 @@ dependencies = [
  "zf-project",
  "zf-render",
  "zf-scene",
+ "zf-sprite",
 ]
 
 [[package]]
@@ -1904,6 +1906,7 @@ dependencies = [
  "wgpu",
  "zf-core",
  "zf-scene",
+ "zf-sprite",
 ]
 
 [[package]]
@@ -1915,6 +1918,17 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "tempfile",
+ "zf-core",
+ "zf-sprite",
+]
+
+[[package]]
+name = "zf-sprite"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
  "zf-core",
 ]
 

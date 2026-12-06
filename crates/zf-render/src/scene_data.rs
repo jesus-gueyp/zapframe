@@ -518,23 +518,17 @@ impl SceneData {
                         layer_words.extend(pad(l));
                         continue;
                     };
-                    let rows: Vec<Vec<char>> =
-                        sprite.grid.iter().map(|r| r.chars().collect()).collect();
-                    let (sw, sh) = (rows.first().map_or(0, Vec::len), rows.len());
+                    // Materials, mirror and outline resolve in zf-sprite; a sprite that fails to
+                    // expand cannot reach here (the scene is validated) and draws nothing.
+                    let (sw, sh, cells) = match zf_sprite::expand(sprite, &scene.palette) {
+                        Ok(e) => (
+                            e.width,
+                            e.height,
+                            e.cells.iter().map(|c| c.unwrap_or(NO_CELL)).collect(),
+                        ),
+                        Err(_) => (0, 0, Vec::new()),
+                    };
                     let atlas = body_base + body.len();
-                    let mut cells = Vec::with_capacity(sw * sh);
-                    for row in &rows {
-                        for ch in row {
-                            cells.push(
-                                sprite
-                                    .legend
-                                    .get(&ch.to_string())
-                                    .copied()
-                                    .flatten()
-                                    .unwrap_or(NO_CELL),
-                            );
-                        }
-                    }
                     body.extend(&cells);
                     // Bevelled normals are packed right after the atlas; 0 means flat.
                     let normals_off = match s.normals {

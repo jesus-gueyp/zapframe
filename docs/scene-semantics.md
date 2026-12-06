@@ -477,6 +477,112 @@ steps, warm 6 steps, a ramp per material only where it matters). Palette entries
 light result at once, which is how the campfire-knight scene fits 47 colours. Backdrops that no point light
 should reach (castle, far forest) are baked at their final colour with `lit: false`.
 
+## Sprite DSL
+
+A sprite is a text grid: each character of `grid` is a cell, and the sprite's `legend` says what colour each
+character is. This section is enough to author a character from a text brief. `zapframe schema scene` lists
+every field; `examples/scenes/test/sprite-dsl.json` is a complete small example.
+
+### Format
+
+```json
+{
+  "id": "robot",
+  "materials": {
+    "steel": { "ramp": [2, 3, "#b8c8f0"] },
+    "gold":  { "ramp": [5, 6, 7] }
+  },
+  "legend": { ".": null, "d": "steel.0", "s": "steel.1", "h": "steel.2", "g": "gold.1", "e": "gold.2" },
+  "mirror": "x_centre",
+  "outline": { "color": "steel.0" },
+  "anchors": { "head": [4, 1], "foot": [4, 7] },
+  "grid": ["...ss", "..shh", ".shhh", ".sgeg", ".shhh", ".sshh", "..sss", ".dd.."]
+}
+```
+
+- `id`, `legend`, `grid`, `occludes_light`: as before. Rows have equal width; every character is a legend key
+  (exactly one character per key). A sprite that uses none of the fields below behaves exactly as it always did.
+- A legend value (and `outline.color`) is one of: a palette index (`3`); a hex colour that exists in the scene
+  palette (`"#b8c8f0"`, case-insensitive); `"<material>.<shade>"` (`"steel.1"`); or `null` for transparent.
+  Outline colours cannot be `null`.
+- `materials`: a name (no `.`, no whitespace) mapped to `{ "ramp": [...] }`: one or more palette colours (index or
+  hex in the palette, no material references), darkest first. Shade `n` is entry `n` of the ramp, 0 = darkest.
+- `anchors`: a name mapped to `[x, y]`, a cell of the final sprite counted from the top-left `[0, 0]`, after
+  `mirror` and before the outline's growth (the outline shifts anchors for you; the tools report the final
+  coordinates). Anchors are names for attachment points (head, hand, foot) that rigs and instances use later; they
+  do not draw anything.
+- `mirror` draws only the left half; the grid is mirrored to the full width. `"x"`: the grid is exactly the left
+  half, the final width is `2 * w` (even, no centre column). `"x_centre"`: the grid is the left half plus the centre
+  column, whose last column is the axis and is not repeated, so the final width is `2 * w - 1` (odd). Pick by the
+  width you want: a 9 px wide figure is `x_centre` with a 5 column grid, a 10 px wide one is `x` with 5. The mirrored
+  width is at most 512.
+- `outline: { "color": ... }` adds a 1 px outline: every transparent cell that is 4-adjacent (up, down, left,
+  right) to an opaque cell takes the colour. The sprite grows by 1 px on every side (2 px wider and taller) so the
+  outline is never clipped; with an instance `anchor` of `bottom_left` or `center` the drawing therefore shifts by 1
+  px, so place instances by looking at the preview. Diagonal-only neighbours get no outline, which keeps corners
+  round. Use the material's darkest shade (`"steel.0"`) so the outline belongs to the figure.
+
+Expansion happens in one place (`zf-sprite`): materials, hex, mirror and outline resolve to a plain palette-index
+grid, which the renderer, `sprite preview` and `sprite check` all use, so what the tools show is what renders.
+Lighting works on the expanded grid: `normals`, `rim`, `lit_dither` and `breath` of a `sprite_instance` apply to it
+(`breath.rows` count rows of the final grid).
+
+Validation codes (errors, with the path of the offending field and a hint): `scene.sprite.unknown_material`,
+`scene.sprite.shade_range`, `scene.sprite.hex_not_in_palette`, `scene.sprite.legend_index`,
+`scene.sprite.legend_value` (not an index, hex or `material.shade`), `scene.sprite.ramp_empty`,
+`scene.sprite.ramp_entry`, `scene.sprite.material_name`, `scene.sprite.anchor_range`, `scene.sprite.mirror_width`,
+plus the older `legend_key`, `unknown_char`, `row_width` and `empty`.
+
+### Authoring tips
+
+- Start from the silhouette. Draw the whole figure in one or two shades first and check it reads at 1x (the
+  real size on the canvas; `sprite preview --scale 1`): head, torso, limbs and the one prop that says who it is must
+  be recognisable as a flat shape. Add shading only after that.
+- One material per surface (skin, cloth, hair, metal, leather) and a ramp of 3 shades each: shadow, base,
+  highlight. Take the ramp from palette entries that are neighbours in lightness; add a 4th shade only for a
+  specular accent. Use the base shade for most of a surface, the shadow for 20 to 30 % and the highlight for the
+  rest.
+- Light comes from the top-left: highlight on top and left edges of every form, shadow on the bottom and right,
+  and under overhangs (chin, hair, a cape's fold). Keep that direction on every material.
+- Shade in clean bands 1 to 2 px wide that follow the form, never single pixels of noise. A lone pixel with no
+  neighbour of its colour (an orphan) reads as dirt; `sprite check` finds them.
+- Outline the figure with the darkest shade of its main material or a dark palette entry; a 1 px outline keeps a
+  small figure readable on any ground. Leave it off for backdrop pieces that sit in a scene's own dark ground.
+- Draw symmetric parts (front-facing head, a standing figure, a shield) with `mirror` and only the left half; add the
+  asymmetric detail (a weapon in one hand) with a second sprite.
+- Name anchors for every point a later step attaches to: `head`, `hand_l`, `hand_r`, `foot`, `held_item`. Put them on
+  cells inside the sprite; `sprite preview` marks them in magenta.
+- Stay inside the palette. Colours not in the palette cannot be used; if the figure needs a ramp the palette lacks,
+  add the colours to `palette` (lit scenes: see "Palette design for lit sprites") rather than approximating.
+- Size: a standing character is about 24 to 40 px tall on the 270x480 canvas; fewer than 16 distinct colours per
+  sprite.
+
+### QA loop
+
+```sh
+zapframe sprite preview scene.json --sprite hero --out hero.png   # look at the PNG
+zapframe sprite check scene.json --sprite hero --json             # fix warnings, then repeat
+```
+
+- `sprite preview <scene> --sprite <id> --out <png> [--scale N]` writes a contact sheet: the expanded sprite scaled
+  up with nearest neighbour (`--scale` 1 to 16, default fits about 480 px) on a dark ground and on a light ground,
+  anchors marked in magenta, and, when the scene has `lights` and a GPU adapter is available, a third panel lit by
+  those lights through the real renderer, with the sprite at its `sprite_instance`'s position and settings (centred,
+  `dome` normals, when the scene has no instance of it). Without lights, or without a GPU (the panel is skipped with a
+  `sprite.preview.lit_unavailable` warning), the sheet has the two palette-colour panels only. A sprite that reads on
+  both grounds has a clear silhouette; the lit panel shows whether the palette ramps survive lighting.
+- `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
+  `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
+  `sprite.check.orphan_pixels` for any opaque cell, outline excluded, with no 4-neighbour of the same group (same
+  material, any shade, or the same palette colour); `sprite.check.single_shade` for a material with 2 or more ramp
+  shades of which the grid draws only 1; `sprite.check.unused_material` for a material no legend character in the
+  grid and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours.
+  `data.sprites[]` also has size, `opaque_cells`, `colors` (palette indices), `orphans` as `[x, y]`, material use and
+  anchors in final coordinates.
+- Loop: write the sprite, run `preview`, look at the PNG against the brief (silhouette, proportions, light
+  direction, the prop), run `check`, fix every warning that is not intended, and repeat; two or three rounds is
+  normal.
+
 ## Simulation buffer and cost
 
 Water, fire and cloth keep their state in one `SIM` storage buffer (`f32` words): the lake's two
