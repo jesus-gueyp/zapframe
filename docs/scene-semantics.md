@@ -628,7 +628,8 @@ Validation codes: `scene.sprite.rig_needs_parts` (`bones` on a sprite with a pla
   1 exaggerates. The spring is replayed at build time over enough loops to settle, so it is deterministic and loops.
 - `weight_shift`: put `body` on the root bone so everything above it moves along; the head leans by
   `-counter_deg * sin(..)` (the opposite way). Slow periods (4 to 10 s) read as a shift of weight, fast ones as a
-  shuffle.
+  shuffle. Use it only for standing or walking figures: the root moves in whole sprite pixels, so on a scaled-up
+  sprite each step reads as the whole body jumping sideways, and a seated or lying character does not shift weight.
 - Translations are **whole pixels**: `bob`, `weight_shift` and keyframe `dx`/`dy` are rounded (so an amplitude below 0.5
   never moves; 0.6 moves 1 px only near the peak of the sine). The sub-pixel part of a motion is rotation, which is
   rasterised without blur (below); a silhouette therefore moves in clean 1 px steps, never smeared.
