@@ -54,14 +54,33 @@ fn tool_failed(video: &Path, what: &str, stderr: &[u8]) -> Vec<Issue> {
     )]
 }
 
+/// Reference videos are untrusted user files: only local file reads are allowed, so a playlist
+/// disguised as a video cannot fetch URLs.
+const PROTOCOLS: [&str; 2] = ["-protocol_whitelist", "file"];
+/// Demuxers that read other files or URLs named inside the input.
+const REFUSED_FORMATS: [&str; 6] = ["hls", "applehttp", "dash", "concat", "ffconcat", "tee"];
+
+/// The input as an explicit `file:` URL, so a name starting with `-` or a scheme is never read
+/// as an option or a remote URL.
+fn file_input(video: &Path) -> std::ffi::OsString {
+    let abs = std::path::absolute(video).unwrap_or_else(|_| video.to_path_buf());
+    let mut s = std::ffi::OsString::from("file:");
+    s.push(abs.as_os_str());
+    s
+}
+
 /// Container duration in seconds, when the file states one.
 fn probe_duration(video: &Path) -> Result<Option<f64>, Vec<Issue>> {
     let ffprobe = find_ffprobe()?;
     let out = Command::new(&ffprobe)
         .args(["-v", "error", "-select_streams", "v:0"])
-        .args(["-show_entries", "stream=codec_type:format=duration"])
+        .args(PROTOCOLS)
+        .args([
+            "-show_entries",
+            "stream=codec_type:format=duration,format_name",
+        ])
         .args(["-of", "json"])
-        .arg(video)
+        .arg(file_input(video))
         .output()
         .map_err(|e| {
             io_issue(
@@ -75,6 +94,18 @@ fn probe_duration(video: &Path) -> Result<Option<f64>, Vec<Issue>> {
         return Err(tool_failed(video, "ffprobe", &out.stderr));
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let format = v["format"]["format_name"].as_str().unwrap_or_default();
+    if format.split(',').any(|f| REFUSED_FORMATS.contains(&f)) {
+        return Err(vec![Issue::new(
+            "sprite.reference.unreadable",
+            video.display().to_string(),
+            format!(
+                "{} is a `{format}` playlist, which reads other files or URLs",
+                video.display()
+            ),
+            "Pass the video file itself (mp4, mov, webm, mkv, gif).",
+        )]);
+    }
     if v["streams"].as_array().is_none_or(Vec::is_empty) {
         return Err(vec![Issue::new(
             "sprite.reference.unreadable",
@@ -96,7 +127,8 @@ fn input_args(video: &Path, fps: f64, start: f64, len: Option<f64>) -> Vec<std::
     if start > 0.0 {
         a.extend(["-ss".into(), format!("{start}").into()]);
     }
-    a.extend(["-i".into(), video.into()]);
+    a.extend(PROTOCOLS.map(Into::into));
+    a.extend(["-i".into(), file_input(video)]);
     if let Some(l) = len {
         a.extend(["-t".into(), format!("{l}").into()]);
     }

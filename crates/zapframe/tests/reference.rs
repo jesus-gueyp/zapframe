@@ -435,3 +435,30 @@ fn the_default_background_keeps_a_returning_subject_whole() {
     assert_eq!(width(1), width(2));
     assert_eq!(width(1), width(3));
 }
+
+#[test]
+fn a_playlist_disguised_as_a_video_is_refused() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let secret = dir.path().join("secret.txt");
+    std::fs::write(&secret, "do not read").unwrap();
+    let video = dir.path().join("clip.m3u8");
+    std::fs::write(
+        &video,
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{}\n#EXTINF:1,\nhttp://127.0.0.1:9/x.ts\n#EXT-X-ENDLIST\n",
+            secret.display()
+        ),
+    )
+    .unwrap();
+    let r = reference(dir.path(), &video, &[]);
+    assert_ne!(r.code, 0, "{}", r.v);
+    assert_eq!(
+        r.v["errors"][0]["code"], "sprite.reference.unreadable",
+        "{}",
+        r.v
+    );
+    assert!(!r.out.join("timing.json").exists());
+}
