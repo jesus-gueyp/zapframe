@@ -293,6 +293,11 @@ fn gif_input_decodes_like_any_other_container() {
     assert_eq!(kinds(&r), ["hold", "move", "hold", "move", "hold"]);
     // GIF dithering defeats the border flood, so `auto` falls back to the median plate and says so.
     assert_eq!(r.v["data"]["background"], "median");
+    // timing.json records the background that was actually used, not the requested `auto`.
+    assert_eq!(
+        read_json(&r.out.join("timing.json"))["background"],
+        "median"
+    );
     let codes: Vec<&str> = r.v["warnings"]
         .as_array()
         .unwrap()

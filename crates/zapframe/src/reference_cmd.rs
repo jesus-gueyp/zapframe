@@ -548,7 +548,7 @@ pub fn reference(a: ReferenceArgs<'_>) -> Outcome<ReferenceData> {
         "duration": (duration * 10_000.0).round() / 10_000.0,
         "frame_count": n,
         "analysis_size": [w, h],
-        "background": a.bg,
+        "background": used_bg,
         "thresholds": th,
         "frames": metrics.iter().map(|m| {
             let mut v = serde_json::to_value(m).expect("metric serializes");
