@@ -651,40 +651,38 @@ fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>, body: bool) -> vec4<f32> {
     let ry = f32(py);
     var col = c0.rgb;
     var dith = c0.w;
-    switch D[b] {
-        case 0u: { // sky_gradient
-            if (ry >= fw(b + 1u) && ry < fw(b + 2u)) {
-                col = atmo(sky_color(b, fy), b);
-                dith = select(0.0, 1.0, D[b + 5u] == 1u);
+    // An if chain, not a switch: as a switch inlined into the one of `apply_layer`, FXC (the DX12
+    // compiler) fails on `compose` with "internal error: no storage type for block output".
+    let kind = D[b];
+    if (kind == 0u) { // sky_gradient
+        if (ry >= fw(b + 1u) && ry < fw(b + 2u)) {
+            col = atmo(sky_color(b, fy), b);
+            dith = select(0.0, 1.0, D[b + 5u] == 1u);
+        }
+    } else if (kind == 1u) { // stars (additive, 1 px)
+        let cnt = D[b + 1u];
+        let so = D[b + 2u];
+        for (var j = 0u; j < cnt; j++) {
+            if (D[so + j * 4u] == u32(px) && D[so + j * 4u + 1u] == u32(py)) {
+                col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]) * fade(b);
+                dith = 0.0; // only the sky is dithered
             }
         }
-        case 1u: { // stars (additive, 1 px)
-            let cnt = D[b + 1u];
-            let so = D[b + 2u];
-            for (var j = 0u; j < cnt; j++) {
-                if (D[so + j * 4u] == u32(px) && D[so + j * 4u + 1u] == u32(py)) {
-                    col += rgb3(b + 3u) * bitcast<f32>(DYN[D[b + 6u] + j]) * fade(b);
-                    dith = 0.0; // only the sky is dithered
-                }
-            }
+    } else if (kind == 2u) { // disc + additive halo
+        let d = length(vec2<f32>(fx - fw(b + 1u), fy - fw(b + 2u)));
+        let hr = fw(b + 7u);
+        if (hr > 0.0 && d < hr) {
+            let k = 1.0 - d / hr;
+            col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
+            if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
         }
-        case 2u: { // disc + additive halo
-            let d = length(vec2<f32>(fx - fw(b + 1u), fy - fw(b + 2u)));
-            let hr = fw(b + 7u);
-            if (hr > 0.0 && d < hr) {
-                let k = 1.0 - d / hr;
-                col += rgb3(b + 8u) * (fw(b + 11u) * k * k) * fade(b);
-                if (fw(b + 11u) > 0.0) { dith = 0.0; } // only the sky is dithered
-            }
-            if (body && d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
-        }
-        default: { // silhouette
-            let ci = u32(px) / D[b + 2u];
-            if (ci < D[b + 4u]) {
-                let hh = f32(D[D[b + 3u] + ci]);
-                let base = fw(b + 1u);
-                if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
-            }
+        if (body && d <= fw(b + 3u)) { col = atmo(rgb3(b + 4u), b); dith = 0.0; }
+    } else { // silhouette
+        let ci = u32(px) / D[b + 2u];
+        if (ci < D[b + 4u]) {
+            let hh = f32(D[D[b + 3u] + ci]);
+            let base = fw(b + 1u);
+            if (ry >= base - hh && ry < base) { col = atmo(rgb3(b + 5u), b); dith = 0.0; }
         }
     }
     return vec4<f32>(col, dith);
@@ -809,34 +807,28 @@ fn apply_layer(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(col, dith);
 }
 
-// The layers before layer number `end` at pixel (px, py): what lies behind a glass pane. Glass
-// layers are skipped (a pane does not look through another).
-fn compose_range(end: u32, px: i32, py: i32) -> vec4<f32> {
-    var c = vec4<f32>(0.0);
-    for (var i = 0u; i < end; i++) {
-        let b = D[5] + i * LW;
-        if (D[b] != 11u) { c = apply_layer(b, i, px, py, c); }
-    }
-    return c;
+// Glass layer (record b): the sample point (sx, sy) of the lens (bead or drop) at pixel (px, py),
+// or (-1, -1) where the pixel is not a lens pixel (outside the pane, bare pane or streak).
+fn glass_lens(b: u32, px: i32, py: i32) -> vec2<i32> {
+    if (!(f32(px) >= fw(b + 1u) && f32(px) < fw(b + 3u) && f32(py) >= fw(b + 2u) && f32(py) < fw(b + 4u))) { return vec2<i32>(-1); }
+    let v = DYN[D[b + 5u] + u32(py) * D[0] + u32(px)];
+    let kind = (v >> 20u) & 15u;
+    if (kind < 1u || kind > 3u) { return vec2<i32>(-1); }
+    return vec2<i32>(min(i32(v & 1023u), i32(D[0]) - 1), min(i32((v >> 10u) & 1023u), i32(D[1]) - 1));
 }
 
-// Glass layer (record b, layer number i): over what lies behind it (c0), the clear pane darkens and
-// tints it; a pixel of a bead or drop (the CPU map, see glass.rs) shows the same scene at the lens'
-// mirrored sample point, with a dark rim or a highlight pixel on top. With a mist and streak record
-// (word 17), the bare pane is lifted toward the mist colour where a world-stable Bayer-8 pattern
-// says so (density times how misted the pixel still is: 1 minus the trail's clearness, map bits
-// 24..31), and a streak pixel (kind 4) turns toward the highlight colour with its strength dithered.
-fn glass_apply(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
-    if (!(f32(px) >= fw(b + 1u) && f32(px) < fw(b + 3u) && f32(py) >= fw(b + 2u) && f32(py) < fw(b + 4u))) { return c0; }
+// Glass layer (record b): over `src`, the clear pane darkens and tints it; a pixel of a bead or
+// drop (the CPU map, see glass.rs) shows the scene behind the pane at the lens' mirrored sample
+// point (`compose` passes it as `src`), with a dark rim or a highlight pixel on top. With a mist and
+// streak record (word 17), the bare pane is lifted toward the mist colour where a world-stable
+// Bayer-8 pattern says so (density times how misted the pixel still is: 1 minus the trail's
+// clearness, map bits 24..31), and a streak pixel (kind 4) turns toward the highlight colour with
+// its strength dithered.
+fn glass_apply(b: u32, px: i32, py: i32, src: vec4<f32>) -> vec4<f32> {
+    if (!(f32(px) >= fw(b + 1u) && f32(px) < fw(b + 3u) && f32(py) >= fw(b + 2u) && f32(py) < fw(b + 4u))) { return src; }
     let v = DYN[D[b + 5u] + u32(py) * D[0] + u32(px)];
     let kind = (v >> 20u) & 15u;
     let lens = kind >= 1u && kind <= 3u;
-    var src = c0;
-    if (lens) {
-        let sx = min(i32(v & 1023u), i32(D[0]) - 1);
-        let sy = min(i32((v >> 10u) & 1023u), i32(D[1]) - 1);
-        src = compose_range(i, sx, sy);
-    }
     var col = src.rgb * (1.0 - fw(b + 7u));
     col = mix(col, rgb3(b + 9u), fw(b + 6u));
     var dith = src.w;
@@ -861,6 +853,11 @@ fn glass_apply(b: u32, i: u32, px: i32, py: i32, c0: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(col, dith);
 }
 
+// Every layer in order at the pixel. A lens pixel of glass layer g needs what lies behind the pane
+// at the lens' sample point: compose then starts over from layer 0 at that point, skipping glass
+// layers (a pane does not look through another), and on reaching g again finishes the glass pixel
+// over that colour and goes on at the pixel itself. One loop with a single `apply_layer` call keeps
+// the shader small enough for FXC (the DX12 compiler) to compile in reasonable time.
 @compute @workgroup_size(8, 8)
 fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = D[0];
@@ -869,13 +866,32 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = i32(gid.x);
     let py = i32(gid.y);
     var c = vec4<f32>(0.0);
-    for (var i = 0u; i < D[4]; i++) {
+    var at = vec2<i32>(px, py); // the point being composed: the pixel, or a lens' sample point
+    var g = NONE; // the glass layer whose lens is being looked through, NONE when none is
+    var i = 0u;
+    loop {
+        if (i >= D[4]) { break; }
         let b = D[5] + i * LW;
-        if (D[b] == 11u) {
-            c = glass_apply(b, i, px, py, c);
+        if (i == g) {
+            c = glass_apply(b, px, py, c);
+            at = vec2<i32>(px, py);
+            g = NONE;
+        } else if (D[b] == 11u) {
+            if (g == NONE) {
+                let s = glass_lens(b, px, py);
+                if (s.x >= 0) {
+                    g = i;
+                    at = s;
+                    c = vec4<f32>(0.0);
+                    i = 0u;
+                    continue;
+                }
+                c = glass_apply(b, px, py, c);
+            }
         } else {
-            c = apply_layer(b, i, px, py, c);
+            c = apply_layer(b, i, at.x, at.y, c);
         }
+        i++;
     }
     HDR[gid.y * w + gid.x] = c;
 }
