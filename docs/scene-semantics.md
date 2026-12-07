@@ -1269,7 +1269,8 @@ running server) and reports `preview.studio_url`. `zapframe draft <scene> --stop
 HyperFrames runs with its telemetry and update check off (`HYPERFRAMES_NO_TELEMETRY`, `DO_NOT_TRACK`,
 `HYPERFRAMES_NO_UPDATE_CHECK`). The JSON result has the paths, `start_s`/`end_s`, `frames` and
 `output_frames`, `timings` (`render_encode_s`, `contact_s`, `verify_s`, `preview_s`, `total_s`), the file
-checks in `verify`, `hook_variants`, `preview` (`state`, `studio_url`, `port`, `pid`) and `t3`.
+checks in `verify`, `audio` (the soundtrack report, see [Audio](#audio)), `hook_variants`, `preview` (`state`,
+`studio_url`, `port`, `pid`) and `t3`. `timings.audio_s` is the soundtrack build.
 
 **Inside T3 Code** (`T3CODE_THREAD_ID` is set) the result has `"t3": true`: the agent opens
 `preview.studio_url` in the side panel with T3's preview tool (zapframe cannot open the panel itself). Elsewhere
@@ -1278,6 +1279,74 @@ new files; reload the panel if it still shows the previous draft.
 
 The full clip of a 10 s scene drafts in about 3.5 s on an Apple M4 (render+encode 2.4 s), against about 20 s
 for `render --profile draft`, which also renders the overlays and runs QA. Use `render` for the deliverable.
+
+## Audio
+
+The optional `audio` block is the clip's soundtrack. A scene without it exports with no audio track, as
+before. Every part is optional; zapframe mixes them at their `gain_db`, fits the mix to the clip and
+normalizes it to **-15 LUFS integrated with true peaks at or below -1.5 dBTP** (EBU R128, look-ahead
+limiter on 4x-oversampled peaks). `gain_db` therefore only sets the balance between parts. `render` and
+`verify` then check the delivered file with ffmpeg's own meter: AAC-LC 48 kHz stereo (`audio`),
+-16…-14 LUFS (`loudness`) and at most -1 dBTP (`true_peak`); the AAC encode can add a few tenths of a dB of
+true peak, hence the 0.5 dB margin.
+
+```json
+"audio": {
+  "music": { "style": "ambient", "root": "D", "mode": "dorian", "tempo_bpm": 64, "gain_db": -10 },
+  "ambience": [{ "id": "forest", "want": "night forest with crickets", "gain_db": -20 }],
+  "cues": [{ "id": "thud", "want": "a heavy wooden door thud", "at_s": 3.2, "dur_s": 1 }],
+  "auto": { "enabled": true, "gain_db": -9 },
+  "voice": [{ "id": "line1", "file": "voice/line1.m4a", "at_s": 0.5, "preset": "deep" }]
+}
+```
+
+| Part | What it does | Defaults |
+|---|---|---|
+| `music` | Procedural, seeded by the scene `seed`. `ambient`: a drone (root, fifth, octave) under a moving filter, soft pads on a 4- or 8-bar progression, a sparse arpeggio with echo. `chiptune`: two band-limited pulse channels (melody and arpeggio), a triangle bass and a noise drum kit. `root` is a note name (`C`, `C#`, `Db` … `B`), `mode` is `major`, `minor`, `dorian` or `lydian`. | `ambient`, `A` `minor`, 72 bpm (ambient) or 120 (chiptune), -10 dB |
+| `ambience` | Beds made by earshot from the words in `want`, over `start_s..end_s`, tiled with crossfades and faded in and out (a full-clip bed in a looping scene wraps instead). | whole clip, -14 dB |
+| `cues` | One-shot sounds made by earshot from `want`, started at `at_s` (earshot's detected onset lands there). `dur_s` 0.05–10. | 1 s, -6 dB |
+| `auto` | Sounds the scene's own events trigger: a plop at every water drop `t_impact` (its peak on the impact, pitch varied, panned by x), crackles under `sparks` particles (about 0.4 per spark birth, at most 14 per second, procedural), a crackle bed under each `fire` layer (scaled by `source.strength`) and a rain bed under `rain` particles (scaled by `rate_per_s`). Deeper layers are quieter. `embers` and `snow` are silent. | on, -9 dB |
+| `voice` | The user's own recorded clips (zapframe never records or synthesizes a voice): `file` is relative to the scene file's folder, any format ffmpeg reads. `preset`: `none` (de-noise gate and an 80 Hz high-pass only), `deep`, `high`, `radio`, `monster`, `robot`. A clip running past the clip end is cut with a short fade. | `none`, 0 dB (range -40…12) |
+
+Ids of ambience, cues and voice clips are unique among themselves. The gains range from -40 to 0 dB (voice
+up to 12). Validation codes: `scene.audio.duplicate_id`, `scene.audio.music.root`, `scene.audio.music.tempo`
+(40–200), `scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
+`scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
+`audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing` and
+`audio.earshot_failed`.
+
+**Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
+report gives the snapped `tempo_bpm`), drones hold whole cycles, and every sound that rings past the end is
+folded back onto the start, so the audio loops with the picture.
+
+**earshot.** Ambience, cues and the auto plop and beds come from [earshot](https://github.com/Leonxlnx/earshot)
+(`zapframe doctor` installs the pinned 1.0.0 in its own venv), run as `earshot make "<want>" --dur D --seed S`,
+several at once. Results are cached in `<zapframe data dir>/cache/earshot/` by a hash of the earshot version,
+the words, the length and the seed, so a redraft reuses them. Without earshot (or when a request fails) each
+sound falls back to a procedural one picked from the words (fire, rain, water, wind or a room tone; a dark hit
+for thuds and knocks, a bright one otherwise) and the result carries the warning. `ZAPFRAME_EARSHOT` points
+to a specific binary, or to a missing path to force the fallback.
+
+**Voice presets.** Every preset starts with a de-noise gate (threshold from the clip's own noise floor) and
+an 80 Hz high-pass. Pitch moves with TD-PSOLA on YIN-tracked pitch marks (consonants pass through); formants
+move independently by resampling and PSOLA back to the target pitch and length.
+
+| Preset | Chain |
+|---|---|
+| `deep` | -4 semitones, formants x0.88, low shelf +3 dB, small room |
+| `high` | 150 Hz high-pass, +5 semitones, formants x1.15, high shelf +2 dB |
+| `radio` | 300–3400 Hz band, +5 dB at 1.8 kHz, saturation, faint hiss |
+| `monster` | -9 semitones, formants x0.75, 32 Hz growl, saturation, dark 2 s reverb |
+| `robot` | monotone 120 Hz, 150 Hz ring modulation, metallic comb, light bitcrush |
+
+**Commands.** `zapframe audio <scene> [--out out]` builds the soundtrack alone into `<out>/<name>.wav` and
+reports its `parts` (`id`, `kind`, `source`: `procedural`, `earshot`, `earshot_cache` or `file`, and a
+detail such as earshot's design id), `loudness` and `tempo_bpm`. `zapframe audio --ab <clip> [--out out]`
+runs one recorded clip through every preset into `<out>/<clip>-<preset>.wav`, each normalized to -15 LUFS so
+they compare fairly. `render` and `draft` mux the soundtrack (AAC-LC 48 kHz stereo: 320 kbps master,
+256 kbps social, 128 kbps draft); a draft carries its window's part of the full mix and, in Studio, the draft
+video plays with sound (`data-has-audio`). A draft does not check loudness, since a window of the clip need
+not sit at -15 LUFS.
 
 ## Simulation buffer and cost
 
