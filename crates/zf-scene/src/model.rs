@@ -37,6 +37,10 @@ pub struct Scene {
     /// Text overlays drawn by HyperFrames above the pixel art (1080x1920 output coordinates).
     #[serde(default)]
     pub overlays: Vec<Overlay>,
+    /// The soundtrack: music, ambience, cues, event sounds and voice. A scene without it exports
+    /// with no audio track.
+    #[serde(default)]
+    pub audio: Option<crate::audio::Audio>,
 }
 
 /// Atmospheric perspective: a colour that deep layers fade toward, mixed in linear light.

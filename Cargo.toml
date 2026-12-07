@@ -22,6 +22,7 @@ zf-doctor = { path = "crates/zf-doctor" }
 zf-render = { path = "crates/zf-render" }
 zf-export = { path = "crates/zf-export" }
 zf-hyperframes = { path = "crates/zf-hyperframes" }
+zf-audio = { path = "crates/zf-audio" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

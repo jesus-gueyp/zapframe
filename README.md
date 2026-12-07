@@ -4,7 +4,9 @@ Turn a human message into a short vertical pixel-art video for Reels, Shorts and
 Your AI agent (Claude Code, Codex, OpenCode, Pi) orchestrates; zapframe is the engine:
 rendering, simulation, audio, HyperFrames composition, export and the social package.
 
-Status: M4 HyperFrames bridge (`zapframe draft`: a 60 fps draft in seconds, served in HyperFrames Studio
+Status: M5 audio (seeded ambient and chiptune music, earshot ambience and cues, sounds triggered by the
+scene's drops, sparks, fire and rain, voice FX presets for the user's own recordings, and a mix normalized to
+-15 LUFS with a -1.5 dBTP limiter, muxed into `render` and `draft`). Built on M4 HyperFrames bridge (`zapframe draft`: a 60 fps draft in seconds, served in HyperFrames Studio
 and opened in the T3 Code side panel; `hook` titles with four entrances; safe-zone warnings and guides for
 TikTok, Instagram Reels, YouTube Shorts and Facebook Reels). Built on M3 sprites (agent-authorable sprite DSL, bone rig with keyframes, variants and secondary
 motion, import from reference images and videos), with a character library seed in
@@ -16,6 +18,7 @@ See [docs/PLAN.md](docs/PLAN.md) and [docs/adr/](docs/adr/).
 ## Usage
 
 Requires Rust 1.88+, ffmpeg/ffprobe 7.1+, Node 22 and HyperFrames (only for scenes with text overlays).
+earshot is optional: without it, scene sounds are procedural.
 
 ```sh
 cargo run -p zapframe -- doctor                      # check the toolchain and GPU adapter
@@ -23,6 +26,8 @@ cargo run -p zapframe -- validate examples/scenes/m1-skeleton.json
 cargo run -p zapframe -- render examples/scenes/m1-skeleton.json --out out --profile master
 cargo run -p zapframe -- draft examples/scenes/m1-skeleton.json --out out   # fast review: 540x960 60 fps draft, contact sheet, HyperFrames Studio preview with live text and safe-zone guides
 cargo run -p zapframe -- draft examples/scenes/m1-skeleton.json --out out --stop   # stop that preview server
+cargo run -p zapframe -- audio examples/scenes/north-star/campfire-knight.json --out out   # the soundtrack alone: out/campfire-knight.wav plus its parts and loudness
+cargo run -p zapframe -- audio --ab my-line.m4a --out out/ab   # one recorded voice clip through every preset (none, deep, high, radio, monster, robot)
 cargo run -p zapframe -- verify out/m1-skeleton-master.mp4 --profile master
 cargo run -p zapframe -- frame examples/scenes/m1-skeleton.json --at 2 --out frame.png   # one pixel-layer frame as PNG, no draft render needed
 cargo run -p zapframe -- render examples/scenes/test/cat-rig.json --out out   # rigged cat: bones, sway, follow-through, ear twitch, breath
@@ -43,6 +48,7 @@ fails `render` and, through that report, `verify`.
 
 `draft` reports `preview.studio_url`; inside T3 Code (`"t3": true`) the agent opens it in the side
 panel. Text overlays and `hook` titles, the safe zones and the draft project are described in
-[docs/scene-semantics.md](docs/scene-semantics.md#overlays-and-the-draft-preview).
+[docs/scene-semantics.md](docs/scene-semantics.md#overlays-and-the-draft-preview); the `audio` block,
+the voice presets and the loudness checks in [docs/scene-semantics.md](docs/scene-semantics.md#audio).
 
 License: MIT.

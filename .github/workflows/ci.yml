@@ -159,6 +159,20 @@ jobs:
           target/release/zapframe render examples/scenes/north-star/lake-drop.json --out out-ns
           PY=$(command -v python3 || command -v python)
           $PY -c "import json; r=json.load(open('out-ns/lake-drop-master.report.json')); q=r['qa']; print('adapter', r['adapter']); print('qa.flicker', q['flicker']['value'], 'threshold', q['flicker']['threshold']); print('qa.loop_seam', q['loop_seam']['value'], 'threshold', q['loop_seam']['threshold']); print('internal_fps', r['timings']['internal_fps']); assert q['passed']"
+      # The soundtrack without earshot (the runner has none): procedural ambience fallback, mixed
+      # to -16..-14 LUFS with a true peak <= -1 dBTP (M5 exit criterion).
+      - name: build the campfire soundtrack without earshot (loudness)
+        if: runner.os != 'Windows'
+        timeout-minutes: 10
+        shell: bash
+        env:
+          ZAPFRAME_EARSHOT: /nonexistent/earshot
+        run: |
+          cargo build --release -p zapframe
+          target/release/zapframe --json audio examples/scenes/north-star/campfire-knight.json --out out-au > audio.json
+          PY=$(command -v python3 || command -v python)
+          $PY -c "import json; d=json.load(open('audio.json')); assert d['ok'], d; l=d['data']['soundtrack']['loudness']; print(l); assert -16 <= l['integrated_lufs'] <= -14 and l['true_peak_dbtp'] <= -1"
+          test -s out-au/campfire-knight.wav
       - uses: actions/upload-artifact@v4
         if: always()
         with:

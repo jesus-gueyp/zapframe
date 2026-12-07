@@ -25,6 +25,8 @@ const TILES: u32 = 6;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DraftTimings {
+    /// Soundtrack build (earshot sounds come from the cache after the first run).
+    pub audio_s: f64,
     /// Rendering and encoding overlap (frames stream into ffmpeg).
     pub render_encode_s: f64,
     pub contact_s: f64,
@@ -51,6 +53,9 @@ pub struct DraftReport {
     pub encode: EncodeReport,
     pub timings: DraftTimings,
     pub verify: VerifyReport,
+    /// The soundtrack muxed into the draft (the window's part of the full mix), when the scene has
+    /// an `audio` block.
+    pub audio: Option<zf_audio::soundtrack::Soundtrack>,
     /// When the scene has a hook: one composition per entrance (`hook-pop.html`, ...) in the
     /// project, listed in the Studio's Compositions panel to compare them.
     pub hook_variants: Vec<String>,
@@ -165,6 +170,25 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
     let contact = dir.join(CONTACT);
     let _ = std::fs::remove_file(&partial);
 
+    // 0. The full mix, cut to the window.
+    let t_audio = Instant::now();
+    let wav = dir.join("soundtrack.wav");
+    let _ = std::fs::remove_file(&wav);
+    let sound = match crate::audio_cmd::mix(&scene, args.scene)? {
+        None => None,
+        Some(r) => {
+            warnings.extend(r.warnings);
+            let (mut mix, report) = r.data;
+            let at = |f: u32| zf_audio::samples(f64::from(f) / f64::from(c.fps));
+            let (a, b) = (at(range.start), at(range.end).min(mix.len()));
+            mix.l = mix.l[a..b].to_vec();
+            mix.r = mix.r[a..b].to_vec();
+            crate::audio_cmd::write(&wav, &mix)?;
+            Some(report)
+        }
+    };
+    let audio_s = t_audio.elapsed().as_secs_f64();
+
     // 1. Pixel layer only, streamed into ffmpeg at the draft size and 60 fps.
     let t_render = Instant::now();
     let mut renderer = Renderer::new(&scene)?;
@@ -175,6 +199,7 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
             fps: c.fps,
             frames,
             overlay: None,
+            audio: sound.as_ref().map(|_| wav.clone()),
             out: partial.clone(),
         })?;
         renderer.render_frames(range.clone(), &mut |_, rgba| encoder.push_frame(rgba))?;
@@ -196,7 +221,9 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
     let t_verify = Instant::now();
     let verify = zf_export::run_checks(
         &video,
-        &Expect::with_output_frames(Profile::Draft, output_frames),
+        &Expect::with_output_frames(Profile::Draft, output_frames)
+            .with_audio(sound.is_some())
+            .with_loudness(false),
     )?;
     let verify_s = t_verify.elapsed().as_secs_f64();
     if !verify.passed {
@@ -242,6 +269,7 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
             adapter: renderer.adapter(),
             encode,
             timings: DraftTimings {
+                audio_s,
                 render_encode_s,
                 contact_s,
                 verify_s,
@@ -249,6 +277,7 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
                 total_s: t0.elapsed().as_secs_f64(),
             },
             verify,
+            audio: sound,
             hook_variants,
             preview,
             t3: std::env::var_os("T3CODE_THREAD_ID").is_some(),

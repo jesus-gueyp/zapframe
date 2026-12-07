@@ -2141,5 +2141,7 @@
     "FFFF............................."
    ]
   }
- ]
+ ],
+  "audio": { "music": { "style": "ambient", "root": "D", "mode": "dorian", "tempo_bpm": 64 },
+    "ambience": [{ "id": "forest", "want": "night forest with crickets", "gain_db": -20 }] }
 }

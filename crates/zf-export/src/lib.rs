@@ -13,7 +13,8 @@ pub use encode::{
     EncodeReport, EncodeSpec, Encoder, OverlaySeq, Profile, build_args, find_ffmpeg, install_hint,
 };
 pub use verify::{
-    Check, Expect, VerifyReport, find_ffprobe, output_frame_count, run_checks, verify,
+    Check, Expect, LOUDNESS_LUFS, TRUE_PEAK_MAX_DBTP, VerifyReport, find_ffprobe, measure_loudness,
+    output_frame_count, run_checks, verify,
 };
 
 /// Output frame width of the pixel layer, in pixels.

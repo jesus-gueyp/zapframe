@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
+mod audio_cmd;
 mod draft_cmd;
 mod frame_cmd;
 mod reference_cmd;
@@ -82,6 +83,19 @@ enum Command {
         /// Stop the preview server of this scene's draft instead of drafting.
         #[arg(long)]
         stop: bool,
+    },
+    /// Build a scene's soundtrack alone (music, ambience, cues, event sounds, voice; normalized to
+    /// -15 LUFS, true peak <= -1.5 dBTP) into `<out>/<name>.wav`. With `--ab <clip>`, run one
+    /// recorded voice clip through every voice preset instead, as loudness-matched WAVs to compare.
+    Audio {
+        /// The scene (not needed with `--ab`).
+        #[arg(required_unless_present = "ab")]
+        scene: Option<PathBuf>,
+        #[arg(long, default_value = "out")]
+        out: PathBuf,
+        /// A recorded voice clip to put through every preset (none, deep, high, radio, monster, robot).
+        #[arg(long, conflicts_with = "scene")]
+        ab: Option<PathBuf>,
     },
     /// Render one frame of the pixel layer (no text overlays, no encode) to a PNG, through the same
     /// renderer path as `render` (simulations replay, loop crossfade included). Use it to check a
@@ -422,6 +436,17 @@ fn main() -> ExitCode {
             }));
             emit(cli.json, &env, draft_cmd::human)
         }
+        Command::Audio { scene, out, ab } => match (ab, scene) {
+            (Some(clip), _) => {
+                let env = Envelope::from_outcome(audio_cmd::ab(&clip, &out));
+                emit(cli.json, &env, audio_cmd::human_ab)
+            }
+            (None, Some(scene)) => {
+                let env = Envelope::from_outcome(audio_cmd::audio(&scene, &out));
+                emit(cli.json, &env, audio_cmd::human)
+            }
+            (None, None) => unreachable!("clap requires a scene without --ab"),
+        },
         Command::Frame {
             scene,
             at,
