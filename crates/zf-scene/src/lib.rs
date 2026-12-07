@@ -4,6 +4,7 @@
 //! JSON-pointer paths. `validate` then checks the rules JSON Schema cannot express and collects every
 //! error with an actionable hint.
 
+mod audio;
 mod fx;
 mod model;
 mod parse;
@@ -11,6 +12,7 @@ pub mod safe_zones;
 mod timing;
 mod validate;
 
+pub use audio::*;
 pub use fx::{
     CLOTH_MAX_SIDE, FIRE_GRID, FIRE_STEPS_PER_FRAME, GLASS_DROP_ASPECT, GLASS_DROP_GROWTH,
     GLASS_FADE_S, MAX_BOKEH, MAX_GLASS_CELLS, MAX_GLASS_DROPS, MAX_PARTICLES, ParticleParams,

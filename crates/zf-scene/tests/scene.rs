@@ -958,3 +958,70 @@ fn only_the_first_water_layer_is_simulated() {
     let w = warnings(&v);
     find(&w, "scene.water.extra_layer", "/layers/5");
 }
+
+fn with_audio(audio: Value) -> Value {
+    let mut v = fixture();
+    v["audio"] = audio;
+    v
+}
+
+#[test]
+fn audio_block_parses_with_defaults_and_validates() {
+    let v = with_audio(json!({
+        "music": { "style": "chiptune", "root": "F#", "mode": "dorian" },
+        "ambience": [{ "id": "night", "want": "night forest with crickets" }],
+        "cues": [{ "id": "thud", "want": "a wooden thud", "at_s": 2 }],
+        "voice": [{ "id": "line", "file": "voice/line.wav", "at_s": 0.5, "preset": "monster" }]
+    }));
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+    let a = parse_str(&v.to_string()).unwrap().data.audio.unwrap();
+    let m = a.music.unwrap();
+    assert_eq!(m.style, zf_scene::MusicStyle::Chiptune);
+    assert_eq!((m.tempo_bpm, m.gain_db), (None, -10.0));
+    assert_eq!(a.ambience[0].gain_db, -14.0);
+    assert_eq!((a.cues[0].dur_s, a.cues[0].gain_db), (1.0, -6.0));
+    assert!(a.auto.enabled);
+    assert_eq!(a.voice[0].preset, zf_scene::VoicePreset::Monster);
+    // Without an audio block the scene has no soundtrack.
+    assert!(
+        parse_str(&fixture().to_string())
+            .unwrap()
+            .data
+            .audio
+            .is_none()
+    );
+}
+
+#[test]
+fn audio_rules_report_code_and_path() {
+    let v = with_audio(json!({
+        "music": { "root": "H", "tempo_bpm": 300, "gain_db": 3 },
+        "ambience": [{ "id": "a", "want": " ", "start_s": 5, "end_s": 4 }],
+        "cues": [
+            { "id": "a", "want": "pop", "at_s": 9, "dur_s": 20 }
+        ],
+        "auto": { "gain_db": -50 },
+        "voice": [{ "id": "v", "file": "", "at_s": -1, "gain_db": 13 }]
+    }));
+    let e = errors(&v);
+    find(&e, "scene.audio.music.root", "/audio/music/root");
+    find(&e, "scene.audio.music.tempo", "/audio/music/tempo_bpm");
+    find(&e, "scene.audio.gain", "/audio/music/gain_db");
+    find(&e, "scene.audio.want_empty", "/audio/ambience/0/want");
+    find(&e, "scene.audio.time", "/audio/ambience/0/end_s");
+    find(&e, "scene.audio.duplicate_id", "/audio/cues/0/id");
+    find(&e, "scene.audio.time", "/audio/cues/0/at_s");
+    find(&e, "scene.audio.cue.dur", "/audio/cues/0/dur_s");
+    find(&e, "scene.audio.gain", "/audio/auto/gain_db");
+    find(&e, "scene.audio.voice.file", "/audio/voice/0/file");
+    find(&e, "scene.audio.time", "/audio/voice/0/at_s");
+    find(&e, "scene.audio.gain", "/audio/voice/0/gain_db");
+}
+
+#[test]
+fn audio_unknown_preset_is_an_unknown_value() {
+    let v = with_audio(json!({
+        "voice": [{ "id": "v", "file": "a.wav", "at_s": 0, "preset": "chipmunk" }]
+    }));
+    find(&errors(&v), "scene.unknown_value", "/audio/voice/0/preset");
+}

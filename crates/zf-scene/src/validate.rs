@@ -82,6 +82,7 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.effects();
     v.looping();
     v.overlays();
+    v.audio();
     if !v.errors.is_empty() {
         return Err(v.errors);
     }
@@ -1627,6 +1628,126 @@ impl Validator<'_> {
                     "Keep text inside x 120-780, y 288-1248 (free on TikTok, Instagram Reels, YouTube Shorts and Facebook Reels): move `y_px`, shorten the text or lower `size_px`. `zapframe draft` shows the zones as guides.",
                 );
             }
+        }
+    }
+
+    fn audio(&mut self) {
+        let Some(a) = &self.scene.audio else {
+            return;
+        };
+        let duration = self.scene.canvas.duration_s;
+        let mut gains: Vec<(String, f64, f64)> = Vec::new();
+        let mut ids = HashSet::new();
+        let mut id = |v: &mut Self, path: String, id: &str| {
+            if !ids.insert(id.to_string()) {
+                v.err(
+                    "scene.audio.duplicate_id",
+                    path,
+                    format!("sound id `{id}` is used more than once"),
+                    "Give every ambience, cue and voice clip a unique `id`.",
+                );
+            }
+        };
+        if let Some(m) = &a.music {
+            if crate::audio::root_semitone(&m.root).is_none() {
+                self.err(
+                    "scene.audio.music.root",
+                    "/audio/music/root",
+                    format!("`{}` is not a note name", m.root),
+                    "Use one of C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B.",
+                );
+            }
+            if let Some(bpm) = m.tempo_bpm
+                && !(40.0..=200.0).contains(&bpm)
+            {
+                self.err(
+                    "scene.audio.music.tempo",
+                    "/audio/music/tempo_bpm",
+                    format!("tempo_bpm {bpm} is outside 40..200"),
+                    "Set `tempo_bpm` between 40 and 200, or leave it out for the style's default.",
+                );
+            }
+            gains.push(("/audio/music/gain_db".into(), m.gain_db, 0.0));
+        }
+        for (i, b) in a.ambience.iter().enumerate() {
+            let at = |f: &str| format!("/audio/ambience/{i}/{f}");
+            id(self, at("id"), &b.id);
+            self.want(at("want"), &b.want);
+            let end = b.end_s.unwrap_or(duration);
+            if !(b.start_s >= 0.0 && b.start_s < end && end <= duration) {
+                self.err(
+                    "scene.audio.time",
+                    at("end_s"),
+                    format!(
+                        "times {}..{end} s do not satisfy 0 <= start_s < end_s <= {duration}",
+                        b.start_s
+                    ),
+                    format!("Set `start_s` and `end_s` so that 0 <= start_s < end_s <= {duration} (the scene duration)."),
+                );
+            }
+            gains.push((at("gain_db"), b.gain_db, 0.0));
+        }
+        for (i, c) in a.cues.iter().enumerate() {
+            let at = |f: &str| format!("/audio/cues/{i}/{f}");
+            id(self, at("id"), &c.id);
+            self.want(at("want"), &c.want);
+            self.start(at("at_s"), c.at_s, duration);
+            if !(0.05..=10.0).contains(&c.dur_s) {
+                self.err(
+                    "scene.audio.cue.dur",
+                    at("dur_s"),
+                    format!("dur_s {} is outside 0.05..10", c.dur_s),
+                    "Set `dur_s` between 0.05 and 10 seconds.",
+                );
+            }
+            gains.push((at("gain_db"), c.gain_db, 0.0));
+        }
+        gains.push(("/audio/auto/gain_db".into(), a.auto.gain_db, 0.0));
+        for (i, v) in a.voice.iter().enumerate() {
+            let at = |f: &str| format!("/audio/voice/{i}/{f}");
+            id(self, at("id"), &v.id);
+            if v.file.trim().is_empty() {
+                self.err(
+                    "scene.audio.voice.file",
+                    at("file"),
+                    "voice clip file is empty",
+                    "Set `file` to the user's recording, relative to the scene file's folder.",
+                );
+            }
+            self.start(at("at_s"), v.at_s, duration);
+            gains.push((at("gain_db"), v.gain_db, 12.0));
+        }
+        for (path, db, max) in gains {
+            if !(db >= -40.0 && db <= max) {
+                self.err(
+                    "scene.audio.gain",
+                    path,
+                    format!("gain_db {db} is outside -40..{max}"),
+                    format!("Set `gain_db` between -40 and {max}; the mix is normalized to -15 LUFS, so gains only set the balance."),
+                );
+            }
+        }
+    }
+
+    fn want(&mut self, path: String, want: &str) {
+        if want.trim().is_empty() {
+            self.err(
+                "scene.audio.want_empty",
+                path,
+                "the sound description is empty",
+                "Describe the sound in words, e.g. \"rain on a tin roof\".",
+            );
+        }
+    }
+
+    fn start(&mut self, path: String, at_s: f64, duration: f64) {
+        if !(at_s >= 0.0 && at_s < duration) {
+            self.err(
+                "scene.audio.time",
+                path,
+                format!("at_s {at_s} is outside 0..{duration}"),
+                format!("Set `at_s` between 0 and {duration} (the scene duration)."),
+            );
         }
     }
 }
