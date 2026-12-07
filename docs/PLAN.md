@@ -78,7 +78,7 @@ Every phase writes to `.zapframe/project.json`, so any agent or session can resu
    - the hook;
    - **sound: ambience, music and/or voice** (if voice: who records it, the dialogue script, the FX preset);
    - ending and call to action.
-4. **Drafts in the loop.** After each block of answers: `zapframe draft` → a 540×960, 30 fps, few-seconds preview plus a contact sheet. It is opened in the **T3 side panel** when the `t3-code` MCP is present (the skill calls `preview_open` on the HyperFrames preview URL); otherwise the URL and file path are printed. The user confirms the interpretation before the next block.
+4. **Drafts in the loop.** After each block of answers: `zapframe draft` → a 540×960, 60 fps preview (the whole clip, or a `--start`/`--end` window) plus a contact sheet, in a HyperFrames project served by `hyperframes preview`. It is opened in the **T3 side panel** when the `t3-code` MCP is present (the skill calls `preview_open` on the HyperFrames preview URL); otherwise the URL and file path are printed. The user confirms the interpretation before the next block.
 5. **Build.** Subagents per tier:
    - scene author (balanced), sprite artist (deep), animator (balanced), sound designer (balanced);
    - QA validator (fast for metrics, deep for judgement).
@@ -128,7 +128,7 @@ All profiles are 1080×1920 at 60 fps, H.264 High, yuv420p, BT.709 tags, closed 
 |---|---|---|---|
 | `master` | 16 Mbps VBR (max 20 Mbps) | 320 kbps | Archive and YouTube. |
 | `social` | 12 Mbps VBR (max 16 Mbps) | 256 kbps | Fits the Instagram limit (≤ 25 Mbps VBR, ≤ 300 MB), the TikTok limit (23–60 fps, ≤ 4 GB) and Facebook Reels (24–60 fps). |
-| `draft` | 540×960, 30 fps, CRF 28 | 128 kbps | Review loops. |
+| `draft` | 540×960, 60 fps, CRF 28 | 128 kbps | Review loops (60 fps like the final export, decided 2026-12-06). |
 
 Pixel art compresses very well, so the target bitrate is enforced through `nal-hrd`/VBV and the high-frequency palette edges survive platform re-encodes.
 

@@ -107,8 +107,9 @@ fn wrong_expectation_fails_with_coded_issues() {
     encode(Profile::Draft, 60, None, &out);
     let errs = verify(&out, &Expect::for_profile(Profile::Master, 60)).unwrap_err();
     let codes: Vec<_> = errs.iter().map(|i| i.code.as_str()).collect();
+    // Draft and master are both 60 fps; only the size differs.
     assert!(codes.contains(&"verify.size"), "{codes:?}");
-    assert!(codes.contains(&"verify.fps"), "{codes:?}");
+    assert!(!codes.contains(&"verify.fps"), "{codes:?}");
     assert!(errs.iter().all(|i| !i.hint.is_empty()));
 }
 
