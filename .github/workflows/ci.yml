@@ -116,6 +116,21 @@ jobs:
           PY=$(command -v python3 || command -v python)
           $PY -c "import json; a=json.load(open('out-a/m1-skeleton-master.report.json')); b=json.load(open('out-b/m1-skeleton-master.report.json')); print(a['adapter'], a['timings']); assert a['frames_blake3']==b['frames_blake3'], 'pixel frames differ between runs'; assert a['overlay_sha256']==b['overlay_sha256'], 'overlay frames differ between runs'"
           ffmpeg -v error -ss 5 -i out-a/m1-skeleton-master.mp4 -frames:v 1 -vf "crop=iw:ih*0.72:0:0" -f rawvideo -pix_fmt gray - | $PY -c "import sys, statistics; v=statistics.pstdev(sys.stdin.buffer.read()); print('luma stdev', v); assert v > 5, 'the pixel layer is blank'"
+      # The draft loop: pixel layer only at 540x960 and 60 fps, a HyperFrames project with the live
+      # overlays, and its preview server started and stopped. Timing is printed, not asserted: the
+      # runner renders on a software adapter.
+      - name: draft the M1 skeleton and serve its preview
+        if: runner.os != 'Windows'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          bin=target/release/zapframe
+          $bin --json draft examples/scenes/m1-skeleton.json --out out-d > draft.json
+          PY=$(command -v python3 || command -v python)
+          url=$($PY -c "import json; d=json.load(open('draft.json')); assert d['ok'], d; r=d['data']; print(r['timings'], file=__import__('sys').stderr); assert r['output_frames']==600 and r['verify']['passed']; print(r['preview']['server_url'])")
+          curl -sf "$url" > /dev/null
+          test -f out-d/m1-skeleton-draft/contact.png
+          $bin draft examples/scenes/m1-skeleton.json --out out-d --stop
       # The runner has no GPU: Windows renders on WARP (the DX12 software adapter), real but slow,
       # so it renders a 5 s, 30 fps cut of the skeleton once. Its pixel hash is pinned: the same on
       # Metal, a GTX 1650 (Vulkan and DX12) and WARP, so one run checks both determinism and that

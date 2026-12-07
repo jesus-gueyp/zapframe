@@ -4,7 +4,9 @@ Turn a human message into a short vertical pixel-art video for Reels, Shorts and
 Your AI agent (Claude Code, Codex, OpenCode, Pi) orchestrates; zapframe is the engine:
 rendering, simulation, audio, HyperFrames composition, export and the social package.
 
-Status: M3 sprites (agent-authorable sprite DSL, bone rig with keyframes, variants and secondary
+Status: M4 HyperFrames bridge (`zapframe draft`: a 60 fps draft in seconds, served in HyperFrames Studio
+and opened in the T3 Code side panel; `hook` titles with four entrances; safe-zone warnings and guides for
+TikTok, Instagram Reels, YouTube Shorts and Facebook Reels). Built on M3 sprites (agent-authorable sprite DSL, bone rig with keyframes, variants and secondary
 motion, import from reference images and videos), with a character library seed in
 `examples/scenes/test/`: `cat-lick`, `macaws`, `seated` and `walking`. Built on the M2 render core
 (lights, shadows, palette dither, water, fire, smoke, cloth, rain on glass, perfect loops) and its
@@ -19,6 +21,8 @@ Requires Rust 1.88+, ffmpeg/ffprobe 7.1+, Node 22 and HyperFrames (only for scen
 cargo run -p zapframe -- doctor                      # check the toolchain and GPU adapter
 cargo run -p zapframe -- validate examples/scenes/m1-skeleton.json
 cargo run -p zapframe -- render examples/scenes/m1-skeleton.json --out out --profile master
+cargo run -p zapframe -- draft examples/scenes/m1-skeleton.json --out out   # fast review: 540x960 60 fps draft, contact sheet, HyperFrames Studio preview with live text and safe-zone guides
+cargo run -p zapframe -- draft examples/scenes/m1-skeleton.json --out out --stop   # stop that preview server
 cargo run -p zapframe -- verify out/m1-skeleton-master.mp4 --profile master
 cargo run -p zapframe -- frame examples/scenes/m1-skeleton.json --at 2 --out frame.png   # one pixel-layer frame as PNG, no draft render needed
 cargo run -p zapframe -- render examples/scenes/test/cat-rig.json --out out   # rigged cat: bones, sway, follow-through, ear twitch, breath
@@ -36,5 +40,9 @@ the render QA: `qa.flicker` (share of static cells whose palette colour changes,
 and, for a looping scene, `qa.loop_seam` (the wrap change over the larger of the median frame step and the steps next to the wrap, threshold 2.0),
 plus `timings.internal_fps` (render throughput without the encoder). A QA value over its threshold
 fails `render` and, through that report, `verify`.
+
+`draft` reports `preview.studio_url`; inside T3 Code (`"t3": true`) the agent opens it in the side
+panel. Text overlays and `hook` titles, the safe zones and the draft project are described in
+[docs/scene-semantics.md](docs/scene-semantics.md#overlays-and-the-draft-preview).
 
 License: MIT.
