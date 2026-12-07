@@ -1613,6 +1613,20 @@ impl Validator<'_> {
                     );
                 }
             }
+            let hits = crate::safe_zones::covered_by(o);
+            if !hits.is_empty() {
+                let list = hits
+                    .iter()
+                    .map(|(z, c)| format!("{} ({})", z.name, c.what))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.warn(
+                    "scene.overlay.safe_zone",
+                    at("y_px"),
+                    format!("the text may be covered by the app UI on {list}"),
+                    "Keep text inside x 120-780, y 288-1248 (free on TikTok, Instagram Reels, YouTube Shorts and Facebook Reels): move `y_px`, shorten the text or lower `size_px`. `zapframe draft` shows the zones as guides.",
+                );
+            }
         }
     }
 }

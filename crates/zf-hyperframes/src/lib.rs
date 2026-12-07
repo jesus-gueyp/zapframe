@@ -49,8 +49,9 @@ pub fn write_project(scene: &Scene, dir: &Path) -> Result<(), Issue> {
 
 /// Write a draft preview project into `dir` (created if needed): `video` (a file name inside
 /// `dir`, 60 fps) plays scene time `start_s..end_s` under the live overlays. When the scene has a
-/// `hook`, one more composition per entrance (`hook-pop.html`, ...) shows every hook with that
-/// entrance, to compare them in the Studio; their file names are returned.
+/// `hook`, one more composition per entrance (`variants/hook-pop.html`, ...) shows every hook
+/// with that entrance, to compare them in the Studio; their paths inside `dir` are returned. The
+/// draft compositions also carry the app UI zones of each network as guide tracks.
 pub fn write_draft_project(
     scene: &Scene,
     dir: &Path,
@@ -63,6 +64,7 @@ pub fn write_draft_project(
         video: &'a str,
         (start_s, end_s): (f64, f64),
         entrance: Option<Entrance>,
+        root: &'a str,
     ) -> composition::Layout<'a> {
         composition::Layout {
             id,
@@ -71,26 +73,29 @@ pub fn write_draft_project(
             end_s,
             fps: 60,
             entrance,
+            zones: true,
+            root,
         }
     }
     let window = (start_s, end_s);
-    write_files(scene, dir, &layout("draft", video, window, None))?;
-    // Variants of an earlier draft must not outlive the hook.
-    for e in Entrance::ALL {
-        let _ = fs::remove_file(dir.join(format!("hook-{}.html", e.name())));
-    }
+    write_files(scene, dir, &layout("draft", video, window, None, ""))?;
+    // Variants of an earlier draft must not outlive the hook. They sit in a folder: the root may
+    // hold only one composition.
+    let variants = dir.join("variants");
+    let _ = fs::remove_dir_all(&variants);
     let has_hook = scene.overlays.iter().any(|o| matches!(o, Overlay::Hook(_)));
     if !has_hook {
         return Ok(Vec::new());
     }
+    fs::create_dir_all(&variants).map_err(|err| io_issue(&variants, "create", &err))?;
     let mut files = Vec::new();
     for e in Entrance::ALL {
         let id = format!("hook-{}", e.name());
-        let file = format!("{id}.html");
+        let file = format!("variants/{id}.html");
         let path = dir.join(&file);
         fs::write(
             &path,
-            composition::html(scene, &layout(&id, video, window, Some(e))),
+            composition::html(scene, &layout(&id, video, window, Some(e), "../")),
         )
         .map_err(|err| io_issue(&path, "write", &err))?;
         files.push(file);
@@ -457,6 +462,8 @@ mod tests {
             end_s: 5.0,
             fps: 60,
             entrance: None,
+            zones: false,
+            root: "",
         };
         let h = composition::html(&s, &l);
         for needle in [
@@ -555,6 +562,8 @@ mod tests {
             h.contains("tl.to('#ov0 .hk-box', { x: 0, duration: 0.05, ease: 'none' }, 0.83);"),
             "{h}"
         );
+        // The rendered overlay carries no zone guides.
+        assert!(!h.contains("class=\"clip zone\""));
         // Typewriter: one span per letter.
         let s = hook_scene("typewriter");
         let h = composition::html(&s, &composition::Layout::overlay(&s));
@@ -571,13 +580,22 @@ mod tests {
         assert_eq!(
             files,
             [
-                "hook-pop.html",
-                "hook-slam.html",
-                "hook-typewriter.html",
-                "hook-slide.html"
+                "variants/hook-pop.html",
+                "variants/hook-slam.html",
+                "variants/hook-typewriter.html",
+                "variants/hook-slide.html"
             ]
         );
-        let slide = std::fs::read_to_string(dir.path().join("hook-slide.html")).unwrap();
+        let slide = std::fs::read_to_string(dir.path().join("variants/hook-slide.html")).unwrap();
+        // Assets resolve from the folder; the zones ride along as guide tracks.
+        for n in [
+            "src=\"../pixel.mp4\"",
+            "src=\"../gsap.min.js\"",
+            "url('../fonts/PixelifySans.ttf')",
+            "id=\"zone-tiktok\" class=\"clip zone\"",
+        ] {
+            assert!(slide.contains(n), "missing `{n}`");
+        }
         assert!(slide.contains("data-composition-id=\"hook-slide\""));
         assert!(slide.contains("window.__timelines['hook-slide'] = tl;"));
         assert!(slide.contains("data-entrance=\"slide\""));
@@ -588,6 +606,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(!dir.path().join("hook-slide.html").exists());
+        assert!(!dir.path().join("variants").exists());
     }
 }

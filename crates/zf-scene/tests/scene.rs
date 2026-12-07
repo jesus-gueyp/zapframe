@@ -533,6 +533,38 @@ fn overlay_id_unique_across_layers_and_overlays() {
     find(&errors(&v), "scene.overlay.duplicate_id", "/overlays/1/id");
 }
 
+#[test]
+fn overlay_in_an_app_ui_zone_warns_and_stays_valid() {
+    let scene = parse_str(&with_overlay(json!({})).to_string())
+        .unwrap()
+        .data;
+    let w = validate(&scene).expect("still valid").warnings;
+    let i = w
+        .iter()
+        .find(|i| i.code == "scene.overlay.safe_zone")
+        .expect("a safe-zone warning");
+    assert_eq!(i.path, "/overlays/0/y_px");
+    for n in [
+        "TikTok",
+        "Instagram Reels",
+        "YouTube Shorts",
+        "Facebook Reels",
+    ] {
+        assert!(i.message.contains(n), "{}", i.message);
+    }
+    assert!(i.hint.contains("x 120-780, y 288-1248"));
+    let clear = parse_str(&with_overlay(json!({"y_px": 700})).to_string())
+        .unwrap()
+        .data;
+    assert!(
+        validate(&clear)
+            .unwrap()
+            .warnings
+            .iter()
+            .all(|i| i.code != "scene.overlay.safe_zone")
+    );
+}
+
 fn with_hook(patch: Value) -> Value {
     let mut v = fixture();
     let mut o = json!({

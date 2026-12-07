@@ -7,6 +7,7 @@
 mod fx;
 mod model;
 mod parse;
+pub mod safe_zones;
 mod timing;
 mod validate;
 

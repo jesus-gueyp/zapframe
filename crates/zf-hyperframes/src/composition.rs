@@ -1,5 +1,6 @@
 //! The HyperFrames project: one self-contained `index.html` plus its font and GSAP copy.
 
+use zf_scene::safe_zones::{COMMON_SAFE, SAFE_ZONES};
 use zf_scene::{Entrance, HookOverlay, Overlay, Scene, TextOverlay};
 
 /// Fade in and out, in seconds.
@@ -63,6 +64,10 @@ pub(crate) struct Layout<'a> {
     pub fps: u32,
     /// Overrides every hook's entrance (draft variants that compare hooks).
     pub entrance: Option<Entrance>,
+    /// Show the app UI zones of each network as guides (draft preview only).
+    pub zones: bool,
+    /// Path from the composition file to the project root ("" or "../"), for its assets.
+    pub root: &'a str,
 }
 
 impl Layout<'_> {
@@ -75,6 +80,8 @@ impl Layout<'_> {
             end_s: scene.canvas.duration_s,
             fps: scene.canvas.fps,
             entrance: None,
+            zones: false,
+            root: "",
         }
     }
 }
@@ -273,6 +280,57 @@ fn hook_tweens(i: usize, h: &HookOverlay, entrance: Entrance, l: &Layout<'_>) ->
     Some(out)
 }
 
+/// Guide colour of each network, by `SafeZone::id`.
+fn zone_color(id: &str) -> &'static str {
+    match id {
+        "tiktok" => "#25f4ee",
+        "instagram_reels" => "#e1306c",
+        "youtube_shorts" => "#ff3d3d",
+        _ => "#1877f2",
+    }
+}
+
+/// One clip per network (and one for the area free on all four), each a track the Studio can hide:
+/// the covered regions tinted and dashed in the network's colour, with its name in the corner.
+fn zone_divs(dur: &str) -> String {
+    let mut out = String::new();
+    let label_h = 34;
+    for (k, z) in SAFE_ZONES.iter().enumerate() {
+        let col = zone_color(z.id);
+        let mut rects = String::new();
+        for c in z.covered {
+            let r = c.rect;
+            rects.push_str(&format!(
+                "<i style=\"left: {}px; top: {}px; width: {}px; height: {}px; border-color: {col}; background: {};\" title=\"{}\"></i>",
+                num(r.x0),
+                num(r.y0),
+                num(r.x1 - r.x0),
+                num(r.y1 - r.y0),
+                rgba(col, 0.1),
+                escape(c.what),
+            ));
+        }
+        out.push_str(&format!(
+            "      <div id=\"zone-{id}\" class=\"clip zone\" data-start=\"0\" data-duration=\"{dur}\" data-track-index=\"{track}\">{rects}<b style=\"top: {top}px; color: {col};\">{name} UI (checked {checked})</b></div>\n",
+            id = z.id,
+            track = 10 + k,
+            top = 8 + k * label_h,
+            name = escape(z.name),
+            checked = z.checked,
+        ));
+    }
+    let r = COMMON_SAFE;
+    out.push_str(&format!(
+        "      <div id=\"zone-common\" class=\"clip zone\" data-start=\"0\" data-duration=\"{dur}\" data-track-index=\"{track}\"><i class=\"safe\" style=\"left: {}px; top: {}px; width: {}px; height: {}px;\"></i></div>\n",
+        num(r.x0),
+        num(r.y0),
+        num(r.x1 - r.x0),
+        num(r.y1 - r.y0),
+        track = 10 + SAFE_ZONES.len(),
+    ));
+    out
+}
+
 /// The `index.html` of a project for `scene` laid out as `layout`.
 pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
     let (fps, dur) = (layout.fps, num(layout.end_s - layout.start_s));
@@ -292,12 +350,15 @@ pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
             tl.push_str(&tw);
         }
     }
+    if layout.zones {
+        divs.push_str(&zone_divs(&dur));
+    }
     let (page_bg, video) = match layout.video {
         Some(src) => (
             "#000",
             format!(
                 "      <video id=\"px\" class=\"clip\" src=\"{src}\" data-start=\"0\" data-duration=\"{dur}\" data-track-index=\"0\" muted playsinline></video>\n",
-                src = escape(src)
+                src = escape(&format!("{}{src}", layout.root))
             ),
         ),
         None => ("transparent", String::new()),
@@ -308,9 +369,9 @@ pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width={W}, height={H}" />
-    <script src="gsap.min.js"></script>
+    <script src="{root}gsap.min.js"></script>
     <style>
-      @font-face {{ font-family: 'Pixelify Sans'; src: url('fonts/{FONT_FILE}') format('truetype'); font-weight: 400 700; }}
+      @font-face {{ font-family: 'Pixelify Sans'; src: url('{root}fonts/{FONT_FILE}') format('truetype'); font-weight: 400 700; }}
       * {{ margin: 0; padding: 0; box-sizing: border-box; }}
       html, body {{ width: {W}px; height: {H}px; overflow: hidden; background: {page_bg}; }}
       #root {{ position: relative; width: {W}px; height: {H}px; background: {page_bg}; }}
@@ -319,6 +380,10 @@ pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
       .hk {{ font-weight: 700; line-height: 1.15; }}
       .hk-box {{ display: inline-block; padding: 0.2em 0.4em; transform-origin: 50% 50%; }}
       .hk .ch {{ opacity: 0; }}
+      .zone {{ position: absolute; left: 0; top: 0; width: {W}px; height: {H}px; pointer-events: none; }}
+      .zone i {{ position: absolute; border: 3px dashed; }}
+      .zone i.safe {{ border: 3px dashed #7CFC00; }}
+      .zone b {{ position: absolute; left: 12px; font: 700 26px monospace; text-shadow: #000 0 0 4px; }}
     </style>
   </head>
   <body>
@@ -334,5 +399,6 @@ pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
 </html>
 "#,
         width = W - 2 * MARGIN_PX,
+        root = layout.root,
     )
 }
