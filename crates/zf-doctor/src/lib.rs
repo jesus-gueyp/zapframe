@@ -553,6 +553,25 @@ pub fn find_hyperframes() -> Option<PathBuf> {
     }
 }
 
+/// zapframe's data directory (`$ZAPFRAME_HOME`, or the platform data dir + `zapframe`).
+pub fn data_dir() -> PathBuf {
+    Env::from_system().data_dir
+}
+
+/// A runnable earshot binary, or `None` (zapframe then uses its procedural sounds).
+/// `$ZAPFRAME_EARSHOT` overrides the lookup: a path to use, or a missing path to turn earshot off.
+pub fn find_earshot() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("ZAPFRAME_EARSHOT").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let c = check_earshot(&SystemRunner, &Env::from_system());
+    match c.status {
+        Status::Ok | Status::Warn => c.path.map(PathBuf::from).filter(|p| p.is_file()),
+        _ => None,
+    }
+}
+
 fn check_hyperframes(r: &dyn Runner, env: &Env) -> Check {
     let pinned = HYPERFRAMES_VERSION.to_string();
     let hint = install_hint(&env.os, "hyperframes", &env.data_dir);
