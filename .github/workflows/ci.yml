@@ -96,6 +96,13 @@ jobs:
           test "$code" = 0 -o "$code" = 1
           PY=$(command -v python3 || command -v python)
           "$PY" -c "import json; d=json.load(open('doctor.json')); assert {'ok','data','errors','warnings'} <= d.keys(); ids=[c['id'] for c in d['data']['checks']]; need=['node','hyperframes','ffmpeg','ffprobe','python3','uv','earshot','gpu']; assert len(ids)==len(set(ids)), ids; assert sorted(ids)==sorted(need), ids"
+      - name: character library scenes validate and lint
+        shell: bash
+        run: |
+          for s in cat-lick macaws seated walking; do
+            cargo run -q -p zapframe -- validate "examples/scenes/test/$s.json"
+            cargo run -q -p zapframe -- sprite check "examples/scenes/test/$s.json"
+          done
       - name: render the M1 skeleton twice (verify + determinism)
         if: runner.os != 'Windows'
         timeout-minutes: 20
