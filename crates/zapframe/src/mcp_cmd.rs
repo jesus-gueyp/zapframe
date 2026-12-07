@@ -18,8 +18,10 @@ to check the dependencies. Every tool returns the CLI result envelope {ok, data,
 when ok is false, fix the input using each error's `hint` and call again. JSON Schemas of the \
 formats are available from `zapframe_schema` and as resources zapframe://schema/<name>.";
 
-/// Subcommands that are not tools: `mcp` itself would nest a server inside a tool call.
-const EXCLUDED: &[&str] = &["mcp"];
+/// Subcommands that are not tools: `mcp` itself would nest a server inside a tool call; `agents`
+/// edits the user's global runtime configuration and `delegate` launches another agent headlessly,
+/// both of which stay explicit CLI actions the person runs, never something a model calls.
+const EXCLUDED: &[&str] = &["mcp", "agents", "delegate"];
 
 /// One tool per leaf subcommand of the CLI.
 pub fn tools() -> Vec<ToolDef> {

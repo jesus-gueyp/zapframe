@@ -204,13 +204,8 @@ pub fn examples(name: Option<&str>, out: Option<&Path>) -> Outcome<Examples> {
     let path = out
         .map(Path::to_path_buf)
         .unwrap_or_else(|| Path::new(&format!("{n}.json")).to_path_buf());
-    if path.exists() {
-        return Err(vec![Issue::new(
-            "examples.exists",
-            path.display().to_string(),
-            "the output file already exists".to_string(),
-            "pass another --out path; zapframe never overwrites a scene",
-        )]);
+    if path.symlink_metadata().is_ok() {
+        return Err(vec![exists(&path)]);
     }
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| {
@@ -222,7 +217,26 @@ pub fn examples(name: Option<&str>, out: Option<&Path>) -> Outcome<Examples> {
             )]
         })?;
     }
-    std::fs::write(&path, json).map_err(|e| {
+    // `create_new` refuses an existing file or symlink, without a check-then-write race.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+    let mut file = match file {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(vec![exists(&path)]);
+        }
+        Err(e) => {
+            return Err(vec![Issue::new(
+                "examples.io",
+                path.display().to_string(),
+                e.to_string(),
+                "check the directory is writable",
+            )]);
+        }
+    };
+    std::io::Write::write_all(&mut file, json.as_bytes()).map_err(|e| {
         vec![Issue::new(
             "examples.io",
             path.display().to_string(),
@@ -234,6 +248,15 @@ pub fn examples(name: Option<&str>, out: Option<&Path>) -> Outcome<Examples> {
         examples: list,
         written: Some(path.display().to_string()),
     }))
+}
+
+fn exists(path: &Path) -> Issue {
+    Issue::new(
+        "examples.exists",
+        path.display().to_string(),
+        "the output file already exists".to_string(),
+        "pass another --out path; zapframe never overwrites a scene",
+    )
 }
 
 pub fn human_examples(e: &Examples) -> String {

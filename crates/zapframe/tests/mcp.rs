@@ -100,6 +100,16 @@ fn mcp_serves_cli_operations_as_tools() {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
     assert!(!names.contains(&"zapframe_mcp"), "{names:?}");
+    for hidden in [
+        "zapframe_agents_install",
+        "zapframe_agents_uninstall",
+        "zapframe_delegate",
+    ] {
+        assert!(
+            !names.contains(&hidden),
+            "{hidden} must not be a tool: {names:?}"
+        );
+    }
     let validate = tools
         .iter()
         .find(|t| t["name"] == "zapframe_validate")
