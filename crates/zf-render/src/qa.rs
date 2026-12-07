@@ -12,10 +12,14 @@
 //! is exactly unchanged can never flicker; the metric catches tiny drifts that cross a dither
 //! threshold (a fine palette ramp under a barely moving light, for example).
 //!
-//! **Loop seam** compares the change across the wrap pair with the typical change between
-//! consecutive frames (their median). Both changes are the mean absolute RGB difference of the
-//! delivered palette colours over every internal pixel, from 0 to 1 (`frame_change` at internal
-//! resolution). A seamless loop has a ratio around 1 or less.
+//! **Loop seam** compares the change across the wrap pair with the change a loop may have there:
+//! the larger of the typical change between consecutive frames (their median) and the two steps
+//! next to the wrap (first frame to second, second-to-last to last). The neighbours matter for a
+//! clip that is still most of the time: its median is near 0, yet motion that flows across the
+//! wrap changes as much as the steps beside it. A cut still stands out against both. Every change
+//! is the mean absolute RGB difference of the delivered palette colours over every internal pixel,
+//! from 0 to 1 (`frame_change` at internal resolution). A seamless loop has a ratio around 1 or
+//! less.
 
 use serde::Serialize;
 
@@ -26,7 +30,8 @@ pub const FLICKER_STATIC_TOLERANCE: f32 = 1.0 / 255.0;
 /// water's ramp dither), 0.0076 (campfire) and 0.0003 (rain) over whole clips on an Apple M4; this
 /// is about 1.8 times the worst. A world-unstable dither or a crawling ramp scores 0.05 and more.
 pub const FLICKER_MAX: f64 = 0.015;
-/// Highest loop-seam ratio (wrap change over the median frame-to-frame change) a loop may have.
+/// Highest loop-seam ratio (wrap change over the larger of the median frame-to-frame change and
+/// the steps next to the wrap) a loop may have.
 /// The north-star clips measure 0.76 (lake), 1.15 (campfire) and 0.86 (rain) over whole clips;
 /// this is about 1.75 times the worst. A loop that cuts instead of flowing scores 10 and more.
 pub const LOOP_SEAM_MAX: f64 = 2.0;
@@ -55,12 +60,14 @@ pub struct FlickerQa {
 /// The loop-seam check of a loop.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoopSeamQa {
-    /// `seam / typical` (`typical` floored at 1e-6).
+    /// `seam / max(typical, neighbours)` (floored at 1e-6).
     pub value: f64,
     /// Change from the last frame to the first, 0 to 1.
     pub seam: f64,
     /// Median change between consecutive frames, 0 to 1.
     pub typical: f64,
+    /// Larger of the first and the last consecutive-frame steps (the steps next to the wrap).
+    pub neighbours: f64,
     /// `LOOP_SEAM_MAX`.
     pub threshold: f64,
     pub passed: bool,
@@ -181,12 +188,17 @@ impl QaMeter {
             passed: value <= FLICKER_MAX,
         };
         let loop_seam = seam.map(|seam| {
+            let neighbours = match (self.steps.first(), self.steps.last()) {
+                (Some(a), Some(b)) => a.max(*b),
+                _ => 0.0,
+            };
             let typical = median(&mut self.steps);
-            let value = seam / typical.max(MIN_TYPICAL);
+            let value = seam / typical.max(neighbours).max(MIN_TYPICAL);
             LoopSeamQa {
                 value,
                 seam,
                 typical,
+                neighbours,
                 threshold: LOOP_SEAM_MAX,
                 passed: value <= LOOP_SEAM_MAX,
             }
@@ -284,6 +296,32 @@ mod tests {
         // Steps of 10 on one channel triple of two cells; the wrap jumps 40.
         assert!((seam.typical - 30.0 / (6.0 * 255.0)).abs() < 1e-12);
         assert!((seam.value - 4.0).abs() < 1e-9, "{seam:?}");
+        assert!(!seam.passed);
+    }
+
+    #[test]
+    fn a_mostly_still_loop_that_moves_across_the_wrap_passes() {
+        // Still for most of the clip (median step 0), moving at both ends and across the wrap
+        // with the same step: a seamless loop.
+        let mut m = QaMeter::new(2, 1, 1);
+        for v in [30u8, 40, 40, 40, 40, 40, 40, 40, 30, 20] {
+            push(&mut m, [f32::from(v) / 255.0, 0.0], [v, 0]);
+        }
+        let seam = m.finish(true).loop_seam.expect("seam");
+        assert_eq!(seam.typical, 0.0);
+        assert!((seam.value - 1.0).abs() < 1e-9, "{seam:?}");
+        assert!(seam.passed);
+    }
+
+    #[test]
+    fn a_still_loop_that_cuts_at_the_wrap_fails() {
+        // Still next to the wrap on both sides, but the last frame differs from the first.
+        let mut m = QaMeter::new(2, 1, 1);
+        for v in [0u8, 0, 60, 60, 60, 60] {
+            push(&mut m, [f32::from(v) / 255.0, 0.0], [v, 0]);
+        }
+        let seam = m.finish(true).loop_seam.expect("seam");
+        assert!(seam.value > 100.0, "{seam:?}");
         assert!(!seam.passed);
     }
 

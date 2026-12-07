@@ -1,0 +1,1197 @@
+{
+ "version": 0,
+ "name": "cat-lick",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10,
+  "loop": true
+ },
+ "seed": 2026,
+ "palette": [
+  "#0c0b1c",
+  "#16142c",
+  "#221d3e",
+  "#30274f",
+  "#43325e",
+  "#5c4069",
+  "#7a5070",
+  "#9c6274",
+  "#c27e7a",
+  "#e8e6f0",
+  "#fffbe9",
+  "#120f22",
+  "#1e1a2c",
+  "#2b2538",
+  "#3a3246",
+  "#4c4254",
+  "#605262",
+  "#7a6670",
+  "#9a8078",
+  "#bc9c84",
+  "#33343f",
+  "#4f5262",
+  "#6e7280",
+  "#9498a6",
+  "#c4c6cc",
+  "#b4b8c2",
+  "#d6d8de",
+  "#f2ebe0",
+  "#fff6e2",
+  "#ffe9c4",
+  "#f6d7a8",
+  "#2e2a36",
+  "#46404e",
+  "#5e5866",
+  "#78727e",
+  "#948e98",
+  "#2f5c94",
+  "#5a92cc",
+  "#9cc8ee",
+  "#a86470",
+  "#d48e98",
+  "#f0b4b8",
+  "#ffd27a",
+  "#f0a849",
+  "#8a5a2e",
+  "#fff1c4",
+  "#5a64a0",
+  "#9fb0d8",
+  "#b2acb4",
+  "#ecebe8"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "sky",
+   "y0": 0,
+   "y1": 360,
+   "dither": "bayer4",
+   "gradient": [
+    {
+     "y": 0,
+     "color": 0
+    },
+    {
+     "y": 110,
+     "color": 1
+    },
+    {
+     "y": 200,
+     "color": 3
+    },
+    {
+     "y": 290,
+     "color": 5
+    },
+    {
+     "y": 340,
+     "color": 7
+    },
+    {
+     "y": 360,
+     "color": 8
+    }
+   ]
+  },
+  {
+   "type": "stars",
+   "id": "stars",
+   "count": 90,
+   "x_range": [
+    2,
+    268
+   ],
+   "y_range": [
+    4,
+    220
+   ],
+   "twinkle_hz_range": [
+    0.3,
+    0.9
+   ],
+   "min_level": 0.35,
+   "color": 9
+  },
+  {
+   "type": "disc",
+   "id": "moon",
+   "x": 212,
+   "y": 78,
+   "r": 9,
+   "color": 9,
+   "halo": {
+    "r": 30,
+    "color": 47,
+    "strength": 0.3
+   }
+  },
+  {
+   "type": "silhouette",
+   "id": "roofs",
+   "color": 11,
+   "base_y": 360,
+   "seed": 11,
+   "min_h": 8,
+   "max_h": 34,
+   "segment_w": 7,
+   "depth": 0.5
+  },
+  {
+   "type": "rect",
+   "id": "far-lamp-post",
+   "x0": 214,
+   "y0": 318,
+   "x1": 215,
+   "y1": 352,
+   "color": 12,
+   "depth": 0.7
+  },
+  {
+   "type": "rect",
+   "id": "far-lamp-head",
+   "x0": 212,
+   "y0": 313,
+   "x1": 217,
+   "y1": 315,
+   "color": 12,
+   "depth": 0.7
+  },
+  {
+   "type": "disc",
+   "id": "far-lamp-glow",
+   "x": 214,
+   "y": 316,
+   "r": 1,
+   "color": 42,
+   "depth": 0.4,
+   "halo": {
+    "r": 9,
+    "color": 42,
+    "strength": 0.22
+   }
+  },
+  {
+   "type": "rect",
+   "id": "wall-cap",
+   "x0": 0,
+   "y0": 352,
+   "x1": 270,
+   "y1": 357,
+   "color": 16,
+   "edge_color": 17,
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "rect",
+   "id": "wall",
+   "x0": 0,
+   "y0": 357,
+   "x1": 270,
+   "y1": 392,
+   "color": 14,
+   "gaps": {
+    "every_px": 17,
+    "color": 12
+   },
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "rect",
+   "id": "ground",
+   "x0": 0,
+   "y0": 392,
+   "x1": 270,
+   "y1": 480,
+   "color": 13,
+   "edge_color": 12,
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "sprite_instance",
+   "id": "cat",
+   "sprite": "cat",
+   "x": 104,
+   "y": 414,
+   "anchor": "bottom_left",
+   "lit": true,
+   "normals": "bevel",
+   "rim": {
+    "color": 45,
+    "strength": 0.35
+   },
+   "breath": {
+    "rows": [
+     0,
+     56
+    ],
+    "amplitude_px": 1,
+    "period_s": 5
+   },
+   "motions": [
+    {
+     "type": "sway",
+     "bone": "tail_a",
+     "amplitude_deg": 6,
+     "period_s": 5
+    },
+    {
+     "type": "follow",
+     "bone": "tail_b",
+     "lag_s": 0.3,
+     "damping": 0.45,
+     "gain": 1.5
+    },
+    {
+     "type": "follow",
+     "bone": "tail_c",
+     "lag_s": 0.3,
+     "damping": 0.45,
+     "gain": 1.5
+    },
+    {
+     "type": "sway",
+     "bone": "head",
+     "amplitude_deg": 1.5,
+     "period_s": 10
+    },
+    {
+     "type": "bob",
+     "bone": "head",
+     "amplitude_px": 0.6,
+     "period_s": 10,
+     "axis": "y"
+    },
+    {
+     "type": "twitch",
+     "bone": "ear_l",
+     "amplitude_deg": -16,
+     "every_s": 5,
+     "duration_s": 0.3,
+     "seed": 3
+    },
+    {
+     "type": "twitch",
+     "bone": "ear_r",
+     "amplitude_deg": 16,
+     "every_s": 10,
+     "duration_s": 0.3,
+     "seed": 7
+    }
+   ],
+   "keyframes": [
+    {
+     "bone": "leg_f",
+     "keys": [
+      {
+       "t": 0.0
+      },
+      {
+       "t": 2.7167
+      },
+      {
+       "t": 2.7333,
+       "dy": 1
+      },
+      {
+       "t": 2.75,
+       "dy": 1
+      },
+      {
+       "t": 2.7667
+      },
+      {
+       "t": 2.95
+      },
+      {
+       "t": 2.9667,
+       "dy": -1
+      },
+      {
+       "t": 2.9833,
+       "dy": -1,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.05
+      },
+      {
+       "t": 3.1
+      },
+      {
+       "t": 3.25,
+       "dy": -1
+      },
+      {
+       "t": 3.4
+      },
+      {
+       "t": 3.65,
+       "dy": -1
+      },
+      {
+       "t": 3.8
+      },
+      {
+       "t": 4.05,
+       "dy": -1
+      },
+      {
+       "t": 4.2
+      },
+      {
+       "t": 4.45,
+       "dy": -1
+      },
+      {
+       "t": 4.6
+      }
+     ]
+    },
+    {
+     "bone": "head",
+     "keys": [
+      {
+       "t": 0.0
+      },
+      {
+       "t": 2.7167,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.0,
+       "deg": -8.43,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.1,
+       "deg": -8.39,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.2,
+       "deg": -8.36,
+       "dy": 4,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.35,
+       "deg": -9.79,
+       "dy": 2,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.4167,
+       "deg": -9.56,
+       "dy": 2,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.4333,
+       "deg": -9.45,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.5,
+       "deg": -8.21,
+       "dy": 4,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.6,
+       "deg": -8.16,
+       "dy": 5,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.75,
+       "deg": -9.56,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 3.9,
+       "deg": -7.96,
+       "dy": 4,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.0,
+       "deg": -7.88,
+       "dy": 5,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.15,
+       "deg": -9.26,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.3,
+       "deg": -7.64,
+       "dy": 4,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.4,
+       "deg": -7.55,
+       "dy": 5,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.55,
+       "deg": -8.92,
+       "dy": 3,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 4.7,
+       "deg": -7.28,
+       "dy": 4,
+       "ease": "ease_in_out"
+      },
+      {
+       "t": 5.2
+      }
+     ]
+    }
+   ],
+   "variant_tracks": [
+    {
+     "part": "head",
+     "keys": [
+      {
+       "t": 2.95,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 3.1833,
+       "variant": "lick"
+      },
+      {
+       "t": 3.4,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 3.5833,
+       "variant": "lick"
+      },
+      {
+       "t": 3.8,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 3.9833,
+       "variant": "lick"
+      },
+      {
+       "t": 4.2,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 4.3833,
+       "variant": "lick"
+      },
+      {
+       "t": 4.6,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 4.85,
+       "variant": null
+      },
+      {
+       "t": 7.6,
+       "variant": "eyes_closed"
+      },
+      {
+       "t": 7.7,
+       "variant": null
+      }
+     ]
+    },
+    {
+     "part": "leg_f",
+     "keys": [
+      {
+       "t": 2.7667,
+       "variant": "lift_0"
+      },
+      {
+       "t": 2.8167,
+       "variant": "lift_a"
+      },
+      {
+       "t": 2.8667,
+       "variant": "lift_ab"
+      },
+      {
+       "t": 2.9,
+       "variant": "lift_b"
+      },
+      {
+       "t": 2.9333,
+       "variant": "lift_c"
+      },
+      {
+       "t": 2.9667,
+       "variant": "raised"
+      },
+      {
+       "t": 4.85,
+       "variant": "lift_c"
+      },
+      {
+       "t": 4.9,
+       "variant": "lift_b"
+      },
+      {
+       "t": 4.9667,
+       "variant": "lift_ab"
+      },
+      {
+       "t": 5.0333,
+       "variant": "lift_a"
+      },
+      {
+       "t": 5.1167,
+       "variant": "lift_0"
+      },
+      {
+       "t": 5.2167,
+       "variant": null
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "sprites": [
+  {
+   "id": "cat",
+   "materials": {
+    "fur": {
+     "ramp": [
+      21,
+      23,
+      25,
+      49,
+      27,
+      28
+     ]
+    },
+    "pt": {
+     "ramp": [
+      33,
+      34,
+      35,
+      48
+     ]
+    },
+    "eye": {
+     "ramp": [
+      36,
+      37,
+      38
+     ]
+    },
+    "nose": {
+     "ramp": [
+      40
+     ]
+    }
+   },
+   "legend": {
+    ".": null,
+    "d": "fur.0",
+    "s": "fur.1",
+    "m": "fur.2",
+    "b": "fur.3",
+    "c": "fur.4",
+    "h": "fur.5",
+    "g": "pt.0",
+    "p": "pt.1",
+    "q": "pt.2",
+    "r": "pt.3",
+    "k": 32,
+    "w": 28,
+    "e": "eye.0",
+    "E": "eye.1",
+    "l": "eye.2",
+    "n": "nose.0"
+   },
+   "outline": {
+    "color": 20
+   },
+   "details": [
+    "n",
+    "k",
+    "w"
+   ],
+   "anchors": {
+    "eye": [
+     26,
+     12
+    ],
+    "nose": [
+     30,
+     16
+    ],
+    "head": [
+     30,
+     6
+    ],
+    "tail_tip": [
+     42,
+     70
+    ],
+    "ground": [
+     22,
+     66
+    ]
+   },
+   "parts": [
+    {
+     "id": "body",
+     "at": [
+      0,
+      17
+     ],
+     "grid": [
+      "....................cbbbbbbbbbbbbbbbbm......",
+      "...................chbbbbbbbbbbbbbbbbbbm....",
+      "..................chhbbbbbbbbbbbbbbbbbbms...",
+      "................chhcccbbbbbmmmmmmbbbbmss....",
+      "..............chhhccccbbbbbbbbbbbbbmmsss....",
+      "............chhhhcccccbbbbbbbbbbbbmmmsss....",
+      "..........chhhhhccccccbbbbbbbbbbbmmmmsss....",
+      "........chhhhhcccccccbbbbbbbbbbbmmmmsss.....",
+      ".......chhhhccccccccbbbbbbbbbbbmmmmmsss.....",
+      "......chhhcccccccccbbbbbbbbbbbmmmmmmsss.....",
+      ".....chhhccccccccbbbbbbbbbbbbmmmmmmsss......",
+      "....chhcccccccccbbbbbbbbbbbbmmmmmmmsss......",
+      "....chhccccccccbbbbbbbbbbbbbmmmmmmssss......",
+      "...chhccccccccbbbbbbbbbbbbbmmmmmmssss.......",
+      "...chccccccccbbbbbbbbbbbbbbmmmmmmssss.......",
+      "..cchcccccccbbbbbbbbbbbbbbbmmmmmssss........",
+      "..cchcccccccbbbbbbbbbbbbbbbmmmmmssss........",
+      "..cccccccccbbbbbbbbbbbbbbbmmmmmmssss........",
+      ".ccbbbbbbbbbbbbbbbbbbbbmmmmmmmsssss.........",
+      ".cbbbbbccccccbbbbbbbbbbbmmmmmmmssss.........",
+      ".cbbcccccchhhcccbbbbbbbbmmmmmmsssss.........",
+      ".cccccchhhhhcccmbbbbbbmmmmmmssssss..........",
+      "ccccchhhhhhccccbbbmbbbbmmmmmssssss..........",
+      "cccchhhhhhcccccbbbbmbbbmmmmmssssss..........",
+      "ccchhhhhhccccccbbbbbmbmmmmmsssssss..........",
+      "cchhhhhcccccccbbbbmssbbbbmmmsssss...........",
+      "cchhhhcccccccbbbbbmmssbbbmmmsssss...........",
+      "cchhhcccccccbbbbbbmmssbbbmmmmssss...........",
+      "cchhhccccccbbbbbbbmmssbbbmmmsssss...........",
+      "cchhcccccccbbbbbbbmmssbbmmmmssss............",
+      "cchhccccccbbbbbbbbmmssbmmmmmssss............",
+      "cchccccccbbbbbbbbbmmssbmmmmmssss............",
+      "cchcccccbbbbbbbbbmmmssmmmmmsssss............",
+      "ccccccccbbbbbbbbbmmmssmmmmmsssss............",
+      "cccccccbbbbbbbbbmmmmssmmmmssssss............",
+      "ccccccbbbbbbbbbbmmmmssmmmmssssss............",
+      "cccccbbbbbbbbbbbmmmmssmmmsssssss............",
+      "ccccbbbbbbbbbbbmmmmmsmmmmsssssss............",
+      ".cccbbbbbbbbbbbmmmmmsmmmmsssssss............",
+      ".cccbbbbbbbbbbmmmmmssmmmssssssss............",
+      ".ccbbbbbbbbbbmmmmmmssmmmssssssss............",
+      ".ccbbbbbbbbbmmmmmmmssmmssssssmmmbbm.........",
+      "..cbbbbbbbbbmmmmmmmssmssssssmbbbbms.........",
+      "..cbbbbbbbbmmmmmmmmsssssssddmbbbmms.........",
+      "..cbbbbbbbmmmmmmmmsss.........mmsms.........",
+      "..cbbbbbbmmmmmmmmssss.........ssss..........",
+      "..cbbbbbmmmmmssccbbms.......................",
+      "..cbbbbmmmmmssdcbbmms.......................",
+      "...bbbbmmmmmsssbsbmmm.......................",
+      "....mmmmmmsssssmmmmss......................."
+     ]
+    },
+    {
+     "id": "leg_f",
+     "at": [
+      21,
+      45
+     ],
+     "z": 1,
+     "grid": [
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      ".cbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "cbbbbmd..",
+      "ccbbbbmmd",
+      "ccbbbbbmd",
+      "ccbbbbbmm",
+      "cbbbbbmms",
+      "bbsbbsbms",
+      "mmmsssss."
+     ],
+     "variants": [
+      {
+       "id": "lift_0",
+       "at": [
+        0,
+        0
+       ],
+       "grid": [
+        ".scbbmd..",
+        ".scbbmd..",
+        ".scbbmd..",
+        ".scbbmd..",
+        ".scbbmd..",
+        ".scbbmd..",
+        ".scbbmd..",
+        "scbbbbmd.",
+        "scbbbbmd.",
+        "scbbbbmmd",
+        "scbbbbmmd",
+        "scbbbbbmd",
+        ".scbbbbmd",
+        ".sbsbbsbd",
+        "..ssbssd.",
+        "...dddd.."
+       ]
+      },
+      {
+       "id": "lift_a",
+       "at": [
+        0,
+        -1
+       ],
+       "grid": [
+        ".scbbbms.....",
+        ".scbbbmms....",
+        ".scbbbbms....",
+        "..scbbbms....",
+        ".schbbbbms...",
+        ".schbbbbbms..",
+        ".dcbbbbbbms..",
+        ".dcbsbbsbms..",
+        "..dsbssbsd...",
+        "...ddddss...."
+       ]
+      },
+      {
+       "id": "lift_ab",
+       "at": [
+        -1,
+        -5
+       ],
+       "grid": [
+        "........cmms..",
+        ".......chbbbms",
+        "......mchbsbms",
+        ".....scbbsbbms",
+        "....scbbbbbms.",
+        "...scbbbbbmms.",
+        "..schbbbbbms..",
+        ".dchbbbbbmms..",
+        ".dcbbbbbbms...",
+        ".dcbbbbbmms...",
+        "..dcbbbbmdd...",
+        "...ddddsss...."
+       ]
+      },
+      {
+       "id": "lift_b",
+       "at": [
+        -1,
+        -10
+       ],
+       "grid": [
+        ".......cmms...",
+        "......cchbbms.",
+        ".....mchbsbbms",
+        ".....scbbsbbms",
+        "......sbbbmms.",
+        ".....scbbbms..",
+        "....scbbbmms..",
+        "...scbbbbms...",
+        "..dcbbbbmms...",
+        ".dchbbbbbms...",
+        ".dcbbbbbmms...",
+        "..dcbbbbmdd...",
+        "...dddddsss..."
+       ]
+      },
+      {
+       "id": "lift_c",
+       "at": [
+        -1,
+        -14
+       ],
+       "grid": [
+        ".......cmms...",
+        "......chbbbms.",
+        ".....mchbsbbms",
+        ".....ccbnnsbms",
+        ".....scbbbbmms",
+        "......scbbbms.",
+        "......scbbbms.",
+        ".....scbbbmms.",
+        ".....scbbbbms.",
+        "....scbbbbmms.",
+        "....dcbbbbms..",
+        "...dcbbbbbms..",
+        "..dcbbbbbmms..",
+        ".dchbbbbbmms..",
+        ".dcbbbbbbmmd..",
+        "..dcbbbbbmdd..",
+        "...ddddsss...."
+       ]
+      },
+      {
+       "id": "raised",
+       "at": [
+        -1,
+        -19
+       ],
+       "grid": [
+        ".......cmms...",
+        "......chbbbms.",
+        ".....mhbbsbms.",
+        "....cchbbbsbms",
+        "....mcbbnnbbms",
+        "....scbbnnbmms",
+        ".....sbbbbmms.",
+        "......sbbmms..",
+        ".....scbbbms..",
+        ".....scbbbmms.",
+        "....scbbbbmms.",
+        "....scbbbbmms.",
+        "...scbbbbmms..",
+        "...dcbbbbmms..",
+        "..dcbbbbmms...",
+        "..dcbbbbmms...",
+        ".dchbbbbbmms..",
+        ".dchbbbbbmms..",
+        ".dcbbbbbbmmd..",
+        "..dcbbbbbmdd..",
+        "...dssmmmdd...",
+        ".....dddss...."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "head",
+     "at": [
+      18,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      "..........................",
+      "..........................",
+      "..........................",
+      "..........................",
+      "..........................",
+      ".........cchhccbb.........",
+      ".gqrrqpmcchhcccbbbmqrrqpg.",
+      ".gqrqmcchhhccccbbbbmqrqpg.",
+      ".gqqmcchhcccrrcbbbbmmmqqg.",
+      "gqmcchhcccccrrbbbbbmmmmqg.",
+      "cchccccbbbbqrrqbbbbmmmmsss",
+      "ccccbbppppbqrrqbppppmmmsss",
+      "cccbbmewlEmrqqrmewlEmmssss",
+      "ccbbbmeEkEmrqqrmeEkEmmssss",
+      "bbbbbbmmmmbrqqrbmmmmmsssss",
+      "cbbbbbbbmrrqppqrrmmmmmssss",
+      "mbbbbbbmrrqqnnqqrrmmmmsss.",
+      ".mbbbbbmrqqpppqqrmmmmssss.",
+      "..mbbbbbmrrqpqrrmmmmssss..",
+      "...mbbbbbmmprrpmmmmmsss...",
+      "....mbbbbbbbbmmmmmssss....",
+      "......mbbbbbbmmmmsss......",
+      "........mmbbbmmsss........"
+     ],
+     "variants": [
+      {
+       "id": "eyes_closed",
+       "grid": [
+        "..........................",
+        "..........................",
+        "..........................",
+        "..........................",
+        "..........................",
+        ".........cchhccbb.........",
+        ".gqrrqpmcchhcccbbbmqrrqpg.",
+        ".gqrqmcchhhccccbbbbmqrqpg.",
+        ".gqqmcchhcccrrcbbbbmmmqqg.",
+        "gqmcchhcccccrrbbbbbmmmmqg.",
+        "cchccccbbbbqrrqbbbbmmmmsss",
+        "ccccbbppppbqrrqbppppmmmsss",
+        "cccbbmmmmmmrqqrmmmmmmmssss",
+        "ccbbbmpggpmrqqrmpggpmmssss",
+        "bbbbbbmmmmbrqqrbmmmmmsssss",
+        "cbbbbbbbmrrqppqrrmmmmmssss",
+        "mbbbbbbmrrqqnnqqrrmmmmsss.",
+        ".mbbbbbmrqqpppqqrmmmmssss.",
+        "..mbbbbbmrrqpqrrmmmmssss..",
+        "...mbbbbbmmprrpmmmmmsss...",
+        "....mbbbbbbbbmmmmmssss....",
+        "......mbbbbbbmmmmsss......",
+        "........mmbbbmmsss........"
+       ]
+      },
+      {
+       "id": "lick",
+       "grid": [
+        "..........................",
+        "..........................",
+        "..........................",
+        "..........................",
+        "..........................",
+        ".........cchhccbb.........",
+        ".gqrrqpmcchhcccbbbmqrrqpg.",
+        ".gqrqmcchhhccccbbbbmqrqpg.",
+        ".gqqmcchhcccrrcbbbbmmmqqg.",
+        "gqmcchhcccccrrbbbbbmmmmqg.",
+        "cchccccbbbbqrrqbbbbmmmmsss",
+        "ccccbbppppbqrrqbppppmmmsss",
+        "cccbbmmmmmmrqqrmmmmmmmssss",
+        "ccbbbmpggpmrqqrmpggpmmssss",
+        "bbbbbbmmmmbrqqrbmmmmmsssss",
+        "cbbbbbbbmrrqppqrrmmmmmssss",
+        "mbbbbbbmrrqqnnqqrrmmmmsss.",
+        ".mbbbbbmrqqpppqqrmmmmssss.",
+        "..mbbbbbmrrgnngrmmmmssss..",
+        "...mbbbbbmmgnngmmmmmsss...",
+        "....mbbbbbbbnnmmmmssss....",
+        "......mbbbbbnnmmmsss......",
+        "........mmbbnnmsss........"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ear_l",
+     "at": [
+      18,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      ".........",
+      "...g.....",
+      "..gpg....",
+      "..gqpg...",
+      "..gqrpg..",
+      ".gqrrqpq."
+     ]
+    },
+    {
+     "id": "ear_r",
+     "at": [
+      35,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      ".......g.",
+      "......pg.",
+      ".....qpg.",
+      "....qrpg.",
+      "...qrrpg.",
+      "..qrrqpg."
+     ]
+    },
+    {
+     "id": "tail_a",
+     "at": [
+      0,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      ".rr...........",
+      ".qqr..........",
+      ".qqqrr........",
+      ".qqqqqrp......",
+      ".ppqqqqgpr....",
+      "...pqqqggqrrr.",
+      "....ppqggqqqqp",
+      "......gggqqqqg",
+      "........gpppgg",
+      ".............g",
+      ".............."
+     ]
+    },
+    {
+     "id": "tail_b",
+     "at": [
+      14,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "prr............",
+      "gqqrrrppprrrrrp",
+      "gqqqqqgggqqqqqg",
+      "gppqqqgggqqqqqg",
+      "...ppggggpppppg"
+     ]
+    },
+    {
+     "id": "tail_c",
+     "at": [
+      29,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      ".........rpppp.",
+      "...rppprrqgggg.",
+      "prrqgggqqpggg..",
+      "gqqqgggqp......",
+      "gqqpgggp.......",
+      "gpp............"
+     ]
+    }
+   ],
+   "bones": [
+    {
+     "part": "body",
+     "pivot": [
+      22,
+      66
+     ]
+    },
+    {
+     "part": "leg_f",
+     "pivot": [
+      24.5,
+      44.5
+     ],
+     "parent": "body"
+    },
+    {
+     "part": "head",
+     "pivot": [
+      31,
+      21
+     ],
+     "parent": "body"
+    },
+    {
+     "part": "ear_l",
+     "pivot": [
+      22,
+      6
+     ],
+     "parent": "head"
+    },
+    {
+     "part": "ear_r",
+     "pivot": [
+      39,
+      6
+     ],
+     "parent": "head"
+    },
+    {
+     "part": "tail_a",
+     "pivot": [
+      2.5,
+      66.5
+     ],
+     "parent": "body"
+    },
+    {
+     "part": "tail_b",
+     "pivot": [
+      14,
+      73.0
+     ],
+     "parent": "tail_a"
+    },
+    {
+     "part": "tail_c",
+     "pivot": [
+      29,
+      74.0
+     ],
+     "parent": "tail_b"
+    }
+   ]
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "ambient",
+   "color": 9,
+   "strength": 0.5
+  },
+  {
+   "type": "directional",
+   "id": "moon-fill",
+   "dir": [
+    0.6,
+    -0.4,
+    0.7
+   ],
+   "color": 47,
+   "strength": 0.25
+  },
+  {
+   "type": "point",
+   "id": "window-key",
+   "x": 0,
+   "y": 330,
+   "color": 45,
+   "radius": 260,
+   "intensity": 6.0,
+   "height_px": 60
+  },
+  {
+   "type": "point",
+   "id": "far-lamp",
+   "x": 215,
+   "y": 317,
+   "color": 42,
+   "radius": 40,
+   "intensity": 0.9,
+   "height_px": 16
+  }
+ ],
+ "atmosphere": {
+  "color": 6,
+  "strength": 0.6
+ }
+}

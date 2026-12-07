@@ -140,6 +140,21 @@ pub fn loop_snaps(scene: &Scene) -> Vec<Snap> {
                         snap_period(b.period_s, t),
                     );
                 }
+                for (j, m) in s.motions.iter().enumerate() {
+                    if let Some((field, p)) = m.period() {
+                        push(
+                            format!("/layers/{i}/motions/{j}/{field}"),
+                            if field == "every_s" {
+                                "twitch interval"
+                            } else {
+                                "motion period"
+                            },
+                            "s",
+                            p,
+                            snap_period(p, t),
+                        );
+                    }
+                }
             }
             _ => {}
         }
@@ -158,4 +173,23 @@ pub fn loop_snaps(scene: &Scene) -> Vec<Snap> {
         }
     }
     out
+}
+
+/// The motions of a sprite instance with their periods snapped onto the loop (`canvas.loop`), the
+/// form the rig evaluates. Unchanged when the clip does not loop.
+pub fn snapped_motions(
+    motions: &[crate::Motion],
+    looped: bool,
+    duration_s: f64,
+) -> Vec<crate::Motion> {
+    motions
+        .iter()
+        .map(|m| {
+            if looped {
+                m.map_period(|p| snap_period(p, duration_s))
+            } else {
+                m.clone()
+            }
+        })
+        .collect()
 }

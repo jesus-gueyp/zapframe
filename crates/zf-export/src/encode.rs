@@ -74,7 +74,8 @@ pub struct EncodeReport {
     pub argv: Vec<String>,
 }
 
-pub(crate) fn install_hint() -> &'static str {
+/// How to install ffmpeg on this OS.
+pub fn install_hint() -> &'static str {
     if cfg!(target_os = "macos") {
         "install ffmpeg with `brew install ffmpeg`, or set ZAPFRAME_FFMPEG to its path"
     } else if cfg!(target_os = "windows") {
@@ -143,7 +144,8 @@ pub fn scrub_remux(path: &Path) -> Result<(), Issue> {
         .map_err(|e| ffmpeg_failure(&format!("cannot replace the encoded file: {e}"), &[]))
 }
 
-pub(crate) fn find_ffmpeg() -> Result<PathBuf, Issue> {
+/// Locate ffmpeg: `$ZAPFRAME_FFMPEG`, then PATH.
+pub fn find_ffmpeg() -> Result<PathBuf, Issue> {
     find_tool("ZAPFRAME_FFMPEG", "ffmpeg").ok_or_else(|| {
         Issue::new(
             "export.ffmpeg_missing",

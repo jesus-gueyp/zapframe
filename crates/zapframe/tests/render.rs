@@ -242,3 +242,92 @@ fn a_flickering_render_fails_qa_and_verify_reports_it() {
         .collect();
     assert_eq!(codes, ["qa.flicker"], "{v}");
 }
+
+/// Decode an RGB PNG: (width, height, pixels).
+fn read_png(p: &Path) -> (u32, u32, Vec<u8>) {
+    let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(p).unwrap()));
+    let mut r = d.read_info().unwrap();
+    let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
+    let info = r.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+#[test]
+fn frame_writes_the_renderers_frame_as_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene_path = scene_file(dir.path(), 30, 5.0);
+    let out = dir.path().join("f.png");
+    let (code, v) = run(
+        &[
+            "frame".as_ref(),
+            scene_path.as_os_str(),
+            "--at".as_ref(),
+            "2.5".as_ref(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ],
+        &[],
+    );
+    if code != 0 {
+        if skip(&v) {
+            return;
+        }
+        panic!("frame failed: {v}");
+    }
+    assert_eq!(v["data"]["frame"], 75);
+    assert_eq!(v["data"]["size"], serde_json::json!([1080, 1920]));
+    let (w, h, px) = read_png(&out);
+    assert_eq!((w, h), (1080, 1920));
+    assert!(px.iter().any(|&b| b != px[0]), "frame is blank");
+
+    // Same bytes as the renderer's frame 75, which is what `render` encodes.
+    let scene = zf_scene::parse_str(&std::fs::read_to_string(&scene_path).unwrap())
+        .unwrap()
+        .data;
+    let mut r = zf_render::Renderer::new(&scene).unwrap();
+    let mut rgba = vec![0u8; zf_render::FRAME_BYTES];
+    r.render_frame(75, &mut rgba).unwrap();
+    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    assert!(rgb == px, "PNG differs from the renderer's frame");
+
+    // `--scale 1` is one pixel per scene cell: the default frame sampled every `scale` pixels.
+    let small = dir.path().join("s.png");
+    let (code, v) = run(
+        &[
+            "frame".as_ref(),
+            scene_path.as_os_str(),
+            "--at".as_ref(),
+            "2.5".as_ref(),
+            "--out".as_ref(),
+            small.as_os_str(),
+            "--scale".as_ref(),
+            "1".as_ref(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{v}");
+    let (sw, sh, spx) = read_png(&small);
+    assert_eq!((sw, sh), (270, 480));
+    let s = 4usize;
+    for (x, y) in [(0usize, 0usize), (100, 200), (269, 479)] {
+        let a = (y * sw as usize + x) * 3;
+        let b = (y * s * 1080 + x * s) * 3;
+        assert_eq!(spx[a..a + 3], px[b..b + 3]);
+    }
+
+    // Out of the clip is a usage error with a hint.
+    let (code, v) = run(
+        &[
+            "frame".as_ref(),
+            scene_path.as_os_str(),
+            "--at".as_ref(),
+            "5".as_ref(),
+            "--out".as_ref(),
+            small.as_os_str(),
+        ],
+        &[],
+    );
+    assert_eq!(code, 1);
+    assert_eq!(v["errors"][0]["code"], "frame.at");
+}

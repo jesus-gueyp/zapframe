@@ -29,7 +29,8 @@ canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
 - Analytic signals are periodic over the duration `T`: star twinkle and light flicker frequencies
   snap to the nearest `k / T`, breath periods to `T / k` and the gust frequency of every wind
   (particles, cloth) to the nearest `k / T`, and bokeh twinkle frequencies, bokeh drift periods and
-  glass cycles to `k / T` and `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
+  glass cycles to `k / T` and `T / k`, and rig motion periods (`sway`, `bob`, `weight_shift` `period_s`, `twitch`
+  `every_s`) to `T / k`. Each snap is a `scene.loop.snapped` warning; a scene
   that already sits on the grid has no warnings.
 - Events repeat every `T`: a drop at `t_impact` also acts at `t_impact - T`, so frame 0 already carries
   the ripples and splash of an impact late in the previous period.
@@ -477,6 +478,736 @@ steps, warm 6 steps, a ramp per material only where it matters). Palette entries
 light result at once, which is how the campfire-knight scene fits 47 colours. Backdrops that no point light
 should reach (castle, far forest) are baked at their final colour with `lit: false`.
 
+## Sprite DSL
+
+A sprite is a text grid (or several layered ones, `parts`): each character of `grid` is a cell, and the sprite's `legend` says what colour each
+character is. This section is enough to author a character from a text brief. `zapframe schema scene` lists
+every field; `examples/scenes/test/sprite-dsl.json` is a complete small example.
+
+### Format
+
+```json
+{
+  "id": "robot",
+  "materials": {
+    "steel": { "ramp": [2, 3, "#b8c8f0"] },
+    "gold":  { "ramp": [5, 6, 7] }
+  },
+  "legend": { ".": null, "d": "steel.0", "s": "steel.1", "h": "steel.2", "g": "gold.1", "e": "gold.2" },
+  "mirror": "x_centre",
+  "outline": { "color": "steel.0" },
+  "anchors": { "head": [4, 1], "foot": [4, 7] },
+  "grid": ["...ss", "..shh", ".shhh", ".sgeg", ".shhh", ".sshh", "..sss", ".dd.."]
+}
+```
+
+- `id`, `legend`, `grid`, `occludes_light`: as before. Rows have equal width; every character is a legend key
+  (exactly one character per key). A sprite that uses none of the fields below behaves exactly as it always did.
+- A legend value (and `outline.color`) is one of: a palette index (`3`); a hex colour that exists in the scene
+  palette (`"#b8c8f0"`, case-insensitive); `"<material>.<shade>"` (`"steel.1"`); or `null` for transparent.
+  Outline colours cannot be `null`.
+- `materials`: a name (no `.`, no whitespace) mapped to `{ "ramp": [...] }`: one or more palette colours (index or
+  hex in the palette, no material references), darkest first. Shade `n` is entry `n` of the ramp, 0 = darkest.
+- `anchors`: a name mapped to `[x, y]`, a cell of the composite sprite counted from the top-left `[0, 0]`, after
+  `mirror` and before the outline's growth (the outline shifts anchors for you; the tools report the final
+  coordinates). Anchors are names for attachment points (head, hand, foot) that rigs and instances use later; they
+  do not draw anything.
+- `mirror` draws only the left half; the grid is mirrored to the full width. `"x"`: the grid is exactly the left
+  half, the final width is `2 * w` (even, no centre column). `"x_centre"`: the grid is the left half plus the centre
+  column, whose last column is the axis and is not repeated, so the final width is `2 * w - 1` (odd). Pick by the
+  width you want: a 9 px wide figure is `x_centre` with a 5 column grid, a 10 px wide one is `x` with 5. The mirrored
+  width is at most 512.
+- `outline: { "color": ... }` adds a 1 px outline: every transparent cell that is 4-adjacent (up, down, left,
+  right) to an opaque cell takes the colour. The sprite grows by 1 px on every side (2 px wider and taller) so the
+  outline is never clipped; with an instance `anchor` of `bottom_left` or `center` the drawing therefore shifts by 1
+  px, so place instances by looking at the preview. Diagonal-only neighbours get no outline, which keeps corners
+  round. Use the material's darkest shade (`"steel.0"`) so the outline belongs to the figure.
+
+Expansion happens in one place (`zf-sprite`): materials, hex, mirror, parts and outline resolve to a plain
+palette-index grid, which the renderer, `sprite preview` and `sprite check` all use, so what the tools show is what
+renders. Lighting works on the expanded grid: `normals`, `rim`, `lit_dither` and `breath` of a `sprite_instance` apply
+to it.
+
+`breath.rows` is `[first, last]` in the rows **you wrote** (row 0 is the first row of your `grid`, or of the
+composite of your `parts`), whatever the outline does: the outline's extra top row is not counted, the tools shift
+the range for you. A range that starts at row 0 also moves the outline row above it, and one that ends at your last
+row also moves the outline row below it, so the outline stays attached to the moving edge. (Scenes made before this
+rule have no outline on a breathing sprite, so their rows are unchanged.)
+
+### Parts and details (DSL v1.1)
+
+A sprite is either one `grid` or a list of `parts`, never both (`scene.sprite.grid_and_parts`, and neither is
+`scene.sprite.empty`). Parts are named sub-grids that share the sprite's `legend` and `materials`, so a tail drawn over
+the body, a near leg over a far leg or an arm over the torso are each their own small grid:
+
+```json
+"parts": [
+  { "id": "body", "at": [5, 6], "grid": ["...ooooo...", "..oooooooo."] },
+  { "id": "head", "at": [8, 0], "z": 1, "grid": ["d.....d..", "ooeoooeoo"] },
+  { "id": "tail", "at": [0, 13], "z": 2, "mirror": "x", "grid": ["..oo", ".ooo"] }
+]
+```
+
+- `at` is the part's top-left cell in the composite (not negative); the composite is the bounding box of all parts.
+  `z` (default 0) orders layers, higher on top; equal `z` keeps the order of the list, later on top. A transparent
+  cell (a legend `null`) of a part never covers what is below it, so parts can be any rectangle.
+- Each part may have its own `mirror` (`x` or `x_centre`, as for a grid). The sprite's top-level `mirror` cannot be
+  combined with `parts` (`scene.sprite.mirror_with_parts`).
+- `outline` wraps the silhouette of the whole composite, anchors count composite cells, and `sprite check` and
+  `sprite preview` see the composite, so draw overlaps freely: only the outside edge gets an outline. Overlap
+  edges between parts are not outlined; give a part a dark edge of its own where a limb must separate from the body.
+- Parts stay named in the expanded result (cells, placement and `z` per part id), which the rig moves (see Rig and
+  motion); a sprite without `bones` renders them composited. Use short stable ids: `body`, `head`, `tail`, `arm_l`, `leg_near`.
+- `details`: a list of legend keys whose cells are intentional single pixels (a pupil, a highlight, a nose). The
+  orphan lint of `sprite check` skips them; every other lone pixel is still reported. Each key must be a one-character
+  legend key (`scene.sprite.detail_key`).
+
+Validation codes (errors, with the path of the offending field and a hint): `scene.sprite.unknown_material`,
+`scene.sprite.shade_range`, `scene.sprite.hex_not_in_palette`, `scene.sprite.legend_index`,
+`scene.sprite.legend_value` (not an index, hex or `material.shade`), `scene.sprite.ramp_empty`,
+`scene.sprite.ramp_entry`, `scene.sprite.material_name`, `scene.sprite.anchor_range`, `scene.sprite.mirror_width`,
+plus the older `legend_key`, `unknown_char`, `row_width` and `empty`. Parts and details add
+`scene.sprite.grid_and_parts`, `scene.sprite.part_duplicate_id`, `scene.sprite.part_bounds` (negative `at`, or the
+composite larger than 512 cells), `scene.sprite.mirror_with_parts` and `scene.sprite.detail_key`; row and legend
+errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
+
+### Rig and motion (DSL v1.2)
+
+A character moves by a **bone rig** over its `parts`, plus procedural **motions** and optional **keyframes** on the
+`sprite_instance`; parts can also swap pictures over time (**variants**, below). The rig is additive: a sprite without `bones` renders as before, and a rigged sprite with no
+`motions` or `keyframes` (or with every amplitude 0) renders exactly like the same sprite without `bones`.
+
+**Bones** (on the sprite). One bone per part that moves; parts without a bone are static, attached to the root:
+
+```json
+"bones": [
+  { "part": "body", "pivot": [22, 66] },
+  { "part": "head", "pivot": [31, 21], "parent": "body" },
+  { "part": "tail_a", "pivot": [2.5, 66.5], "parent": "body" },
+  { "part": "tail_b", "pivot": [14, 73], "parent": "tail_a" }
+]
+```
+
+- A bone is named by its part id. `pivot` is `[x, y]` in the composite's coordinates (the same as `at` and `anchors`,
+  before the outline's growth; may be fractional; `[0, 0]` is the top-left **corner** of the top-left cell). Put it on
+  the joint: the neck for a head, the root of a tail, the shoulder for an arm. The pivot must lie inside the composite.
+- `parent` is the part id of another bone. A child moves with its parent: the pose of a bone is a rotation about its
+  pivot plus a translation, composed down the chain (`world = parent world . local`, pivots being rest-pose
+  coordinates). Chain a tail root to tip (`tail_a` -> `tail_b` -> `tail_c`), a head to a body, an ear to a head.
+- To bend a limb or tail naturally, split it into 2 or 3 parts by cutting the grid between rows or columns (move the
+  cells, do not redraw them), one bone each, root to tip. Cut where the shape is narrow or the joint is.
+- Positive degrees turn **clockwise** on screen (y points down).
+
+Validation codes: `scene.sprite.rig_needs_parts` (`bones` on a sprite with a plain `grid`), `rig_unknown_part`,
+`rig_duplicate_bone` (a part with two bones), `rig_unknown_parent` (the parent has no bone), `rig_cycle` and
+`rig_pivot` (outside the composite).
+
+**Motions** (on the instance, a list; the motions on one bone add up). `bone` is always a part id that has a bone.
+
+| `type` | Fields | Effect |
+|---|---|---|
+| `sway` | `bone`, `amplitude_deg`, `period_s`, `phase` | rotation `amplitude_deg * sin(2 pi (t / period_s + phase))` |
+| `bob` | `bone`, `amplitude_px`, `period_s`, `phase`, `axis` (`y` default, or `x`) | translation `round(amplitude_px * sin(..))` on one axis |
+| `twitch` | `bone`, `amplitude_deg`, `every_s`, `duration_s`, `seed` | a half-sine flick of `amplitude_deg` lasting `duration_s`, at random times |
+| `follow` | `bone`, `lag_s`, `damping` (0.5), `gain` (1) | follow-through: the bone trails its parent's rotation like a spring |
+| `weight_shift` | `body`, `head`?, `amplitude_px`, `period_s`, `phase`, `counter_deg` (2) | the body bone slides sideways, the head bone leans the other way |
+
+`phase` is a fraction of a cycle (0.25 starts at the positive peak). Details:
+
+- `twitch`: the clip holds `round(duration / every_s)` flicks (at least one), one at a random time inside each equal
+  slot of the clip, drawn from `mulberry32` seeded by `seed` and the slot number. The schedule is a function of the
+  seed only, so it repeats exactly when the clip loops; use a different `seed` for each bone. `duration_s` is at most
+  `every_s`; 0.15 to 0.4 s reads as a twitch. A negative `amplitude_deg` flicks the other way (left ear outward is
+  negative, right ear outward positive).
+- `follow`: the bone needs a `parent` bone that moves (by `sway`, `twitch`, keyframes or another `follow`). A damped
+  spring with natural frequency `1 / lag_s` and damping ratio `damping` tracks the parent's local rotation `x`, and the
+  bone is rotated by `gain * (spring - x)`: its direction in the world follows the parent's with a delay of about
+  `2 * damping * lag_s` and, with `damping` under 0.7, overshoots a little. Chain it down a tail
+  (`tail_b` follows `tail_a`, `tail_c` follows `tail_b`) and the tip whips after the root. `lag_s` is 0.02 to 10
+  (0.1 snappy, 0.3 to 0.5 a heavy tail), `damping` 0.05 to 1.5 (0.3 to 0.6 springy, 1 critically damped); `gain` above
+  1 exaggerates. The spring is replayed at build time over enough loops to settle, so it is deterministic and loops.
+- `weight_shift`: put `body` on the root bone so everything above it moves along; the head leans by
+  `-counter_deg * sin(..)` (the opposite way). Slow periods (4 to 10 s) read as a shift of weight, fast ones as a
+  shuffle. Use it only for standing or walking figures: the root moves in whole sprite pixels, so on a scaled-up
+  sprite each step reads as the whole body jumping sideways, and a seated or lying character does not shift weight.
+- Translations are **whole pixels**: `bob`, `weight_shift` and keyframe `dx`/`dy` are rounded (so an amplitude below 0.5
+  never moves; 0.6 moves 1 px only near the peak of the sine). The sub-pixel part of a motion is rotation, which is
+  rasterised without blur (below); a silhouette therefore moves in clean 1 px steps, never smeared.
+- With `canvas.loop`, `period_s` and `every_s` snap to the clip (`T / k`) with the usual `scene.loop.snapped` warning,
+  so frame 0 follows the last frame. Without `canvas.loop` the periods are used as written.
+
+**Keyframes** (on the instance): per-bone tracks added to the motions.
+
+```json
+"keyframes": [
+  { "bone": "arm_r", "keys": [
+      { "t": 0, "deg": 0 },
+      { "t": 1.2, "deg": -40, "dx": 1, "ease": "ease_in_out" },
+      { "t": 2.4, "deg": 0 } ] }
+]
+```
+
+Each key is `{ t, deg, dx, dy, ease }` (all but `t` default to 0 / `linear`); `ease` shapes the segment that starts at the
+key (`linear` or `ease_in_out`, a smoothstep). Keys are sorted by `t`, strictly increasing, within the clip. With
+`canvas.loop` the track wraps from its last key back to its first (over the clip's end), so give the first key the pose
+you want at frame 0; without it the pose is held before the first and after the last key.
+
+Validation codes on the layer (`scene.layer.motion_*`): `motion_unknown_bone` (a motion or track names a part without
+a bone; the hint lists the bones or says the sprite has none), `motion_period` (a period, `every_s`, `duration_s` or
+`lag_s` out of range), `motion_follow_root` (`follow` on a bone without a parent), `motion_keyframes` (empty,
+unsorted, or a `t` outside the clip) and `motion_value` (non-finite number, `damping` out of range).
+
+**Variants** (frame-swap animation: blink, mouth open, tongue out, a paw swapped for a licking paw). A part can carry
+alternate grids, and the instance switches between them over time:
+
+```json
+"parts": [
+  { "id": "head", "at": [8, 0], "grid": ["...", "..."],
+    "variants": [
+      { "id": "eyes_closed", "grid": ["...", "..."] },
+      { "id": "lick", "at": [0, 0], "grid": ["...", "...", ".tt"] }
+    ] }
+]
+```
+```json
+"variant_tracks": [
+  { "part": "head", "keys": [
+      { "t": 2.0, "variant": "eyes_closed" },
+      { "t": 3.5, "variant": null } ] }
+]
+```
+
+- `variants` (on a part): `id` (unique within the part, not empty), `grid`, `at` (default `[0, 0]`) and `mirror`. A
+  variant has the sprite's `legend`, `materials`, `details` and `outline`, and the part's `z` and bone. While it is active
+  it **replaces** the part's `grid` entirely (it does not overlay it), so a variant repeats the rows that do not change.
+  It may have another size than the part; `at` is the cell offset of its top-left cell **relative to the part's `at`**
+  (negative allowed, as long as `part.at + at` is not negative). It does not inherit the part's `mirror`: set `mirror` on
+  the variant if its rows hold only the left half. A rotation pivot stays where the bone says, in the composite.
+- The composite is the bounding box of every part and every variant, so a variant that sticks out (a tongue below the
+  chin) makes the composite larger; anchors, pivots and `breath` rows are counted in that composite. A variant that fits
+  inside the parts changes nothing about the composite.
+- `variant_tracks` (on the instance, one track per part; `keys` are `{ t, variant }`): from `t` on, the part shows
+  `variant`, or its own grid when `variant` is `null`. Switching is **step-wise**, there is no interpolation: a key
+  holds until the next one, and a key at `t` is already in force on the frame whose time is `t` (frame `t * fps`).
+  Keys are sorted by `t`, strictly increasing, within the clip. Before the first key the part shows its own grid. With
+  `canvas.loop` the last key holds across the clip's end and into the start until the first key, so the track loops:
+  end a blink track with `null` (as above) so frame 0 shows the open eyes, or start it at `t: 0`. A part without a bone can
+  switch variants; a part with a bone keeps its pose (rotation, translation) while it switches.
+- Without a track nothing changes: a sprite whose variants no track uses renders exactly like the same sprite
+  without the variants (as long as they fit inside the composite the parts already make), and a part with `variants` costs nothing in a scene that has no `variant_tracks`. The outline is
+  redrawn around the active picture; `dome` and `bevel` normals work on the active cells as on any posed frame.
+- `sprite check` lints the grid of the composite (the part grids): variants are not checked for orphan pixels, but their
+  legend keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
+  (`<part>.<variant>`, listed in `variant_panels` of its JSON), the whole sprite with that part swapped, so the author
+  sees every picture before animating.
+
+Validation codes. On the sprite: `scene.sprite.variant_duplicate_id` (empty or repeated variant id within a part),
+`scene.sprite.variant_bounds` (`part.at + at` negative); the grid checks of a part (`row_width`, `unknown_char`, `empty`)
+apply to variant grids with paths `/parts/<i>/variants/<j>/grid/<row>`. On the layer: `scene.layer.variant_unknown_part`
+(a track names a part that does not exist; the hint lists the parts with variants), `scene.layer.variant_unknown` (a key
+names a variant the part does not have; the hint lists them), `scene.layer.variant_keyframes` (no keys, unsorted or equal
+times, a `t` outside the clip) and `scene.layer.variant_track_duplicate` (two tracks for one part).
+
+Example, **blinking and licking** for a sitting cat in a 12 s loop. The head has `eyes_closed` (also used for the lick, the
+cat closes its eyes while it licks) and `lick` (eyes closed, mouth open, tongue out); the near front paw is its own part
+with a `raised` variant (paw at the mouth), lifted by a keyframe while the head dips:
+
+```json
+"parts": [
+  { "id": "head", "at": [8, 0], "grid": ["..."],
+    "variants": [
+      { "id": "eyes_closed", "grid": ["..."] },
+      { "id": "lick",        "grid": ["..."] } ] },
+  { "id": "paw_l", "at": [14, 30], "grid": ["..."],
+    "variants": [ { "id": "raised", "at": [-2, -6], "grid": ["..."] } ] }
+],
+"bones": [
+  { "part": "body", "pivot": [22, 66] },
+  { "part": "head", "pivot": [31, 21], "parent": "body" }
+]
+```
+```json
+"keyframes": [
+  { "bone": "head", "keys": [
+      { "t": 0, "dy": 0 }, { "t": 7.0, "dy": 0 },
+      { "t": 7.4, "dy": 1, "ease": "ease_in_out" }, { "t": 10.6, "dy": 1 },
+      { "t": 11.0, "dy": 0, "ease": "ease_in_out" } ] }
+],
+"variant_tracks": [
+  { "part": "head", "keys": [
+      { "t": 2.0,  "variant": "eyes_closed" }, { "t": 2.15, "variant": null },
+      { "t": 7.3,  "variant": "eyes_closed" },
+      { "t": 8.0,  "variant": "lick" },        { "t": 8.4,  "variant": "eyes_closed" },
+      { "t": 8.8,  "variant": "lick" },        { "t": 9.2,  "variant": "eyes_closed" },
+      { "t": 9.6,  "variant": "lick" },        { "t": 10.0, "variant": "eyes_closed" },
+      { "t": 10.8, "variant": null } ] },
+  { "part": "paw_l", "keys": [ { "t": 7.2, "variant": "raised" }, { "t": 10.9, "variant": null } ] }
+]
+```
+
+A blink is 2 to 5 frames (0.1 to 0.2 s) of closed eyes every 3 to 6 s; a lick alternates the two mouth pictures every
+0.3 to 0.5 s. Keep a variant's key times on frames (`t * fps` close to a whole number) or the switch lands on the next
+frame. Each variant is a whole picture of the part, so author them together (copy the part's rows, change the few cells)
+and check each one in `sprite preview`.
+
+**How it renders.** Each frame the posed sprite is rasterised on the CPU into palette indices and uploaded like the
+particle and glass maps, so lights, `normals` (`flat`, `bevel`, `dome`), `rim`, `lit_dither`, occlusion and
+reflections all work on the posed silhouette. A part that does not rotate is copied cell by cell at a whole-pixel
+offset. When any part rotates the frame is built RotSprite style: each part is enlarged 8x with the edge-aware
+Scale2x filter applied three times, rotated and placed at 1/8 pixel precision with nearest neighbour, layered by `z`,
+and every 8x8 block is reduced to the colour that fills most of it (transparent when under half is opaque). Straight
+edges rotate without jagged noise, no new colours appear, and nothing is blurred. The outline is redrawn around the
+posed silhouette. `dome` normals keep the ellipsoid of the rest pose, so the shading does not swim. `breath` still
+works and composes with the rig: it shifts the rows of the posed sprite, the same rows as without a rig (counted in
+the composite, see above). The sprite's canvas grows to hold every pose, and the sprite stays anchored by its rest
+pose; the renderer works out the bounds from the motion, so nothing is clipped.
+
+**Recommended amplitudes** (for a sprite 60 to 80 px tall; smaller figures take smaller values, and move less than
+you think: 1 px is a large motion at this size):
+
+| Character | Motion | Starting values |
+|---|---|---|
+| Cat (sitting) | tail root `sway` | 5 to 8 deg, period 4 to 6 s; `follow` on each further segment, `lag_s` 0.3, `damping` 0.45, `gain` 1.5 |
+| | ear `twitch` | 12 to 18 deg (left negative, right positive), `every_s` 5 to 10, `duration_s` 0.3, different seeds |
+| | head `sway` + `bob` | 1 to 2 deg over 8 to 12 s; `bob` 0.6 so it dips 1 px now and then |
+| | `weight_shift` | 1 px, 8 to 12 s, `counter_deg` 1.5 |
+| | `breath` | rows 0 to the last body row, 1 px, 4 to 5 s |
+| Human (standing) | torso `sway` | 1 to 2 deg, 4 to 6 s; head `sway` opposite, 1 deg |
+| | arms `sway` | 2 to 4 deg idle, phase offset between the two arms; forearm `follow`, `lag_s` 0.15 |
+| | `weight_shift` | 1 px, 5 to 8 s, `counter_deg` 2 |
+| | `breath` | 1 px, 3 to 4 s |
+| Bird (perched) | head `bob` | 1 px, 2 to 3 s; `twitch` of the head 10 to 20 deg every 3 to 6 s |
+| | tail `sway` | 3 to 6 deg, 3 to 5 s, `follow` on the tip |
+| | wing `twitch` | 8 to 15 deg every 8 to 15 s |
+| | `breath` | 1 px, 1.5 to 2.5 s (faster than a mammal) |
+
+Authoring workflow: draw the parts at rest first (the rest pose is what `sprite preview` shows), add `bones`, then add
+`motions` one at a time and look at `zapframe frame <scene> --at <s>` for several times (the extremes of each
+motion), checking that joints do not open (a pivot off the joint tears the part away from its parent) and that
+nothing reads as jitter. Combine two or three slow motions of different periods instead of one big one.
+
+### Sizes
+
+Sprites are never scaled: the renderer draws one grid cell as one internal pixel, so size is something you author,
+not something you set on the instance. On the 270x480 canvas (a portrait frame):
+
+- a character in its environment (a cat on a windowsill, a knight by a fire) is 60 to 90 px tall, about 13 to 19 % of
+  the frame height: it shares the frame with a room, a sky or a landscape;
+- a close-up focal subject (the character is the whole picture) is 120 to 160 px, about 25 to 35 % of the frame height;
+  a hero at 30 px reads as a speck either way;
+- secondary characters (a pet next to the hero, a person far back) are 30 to 50 px; props and tiny animals 12 to 30;
+- a head of a focal human is 14 to 22 px across at 60 to 90 px tall; a detail you want visible (an eye) is at least
+  2x2 px, and a cat of 70 px has eyes about 3 px wide.
+
+Pick the height first (say which of the two cases applies), write the proportions below as pixel counts, and only then
+start drawing. Fewer than 16 distinct palette colours per sprite.
+
+### Hand-authoring (read this before drawing)
+
+**Author the grid rows by hand, pixel by pixel, like a pixel artist.** Decide every cell yourself, row by row, looking
+at the neighbours above and to the left. **Do not generate shapes or shading from math** (ellipse equations,
+distance-from-centre gradients, noise, loops that fill a region and shade it by a formula) with a script: it gives a
+geometric, CG, "virtualised" look (perfect curves, smooth even gradients, regular patterns, stiff legs), which is the
+failure a test agent produced. Scripts may only help with bookkeeping: mirroring a half, counting rows and columns,
+checking that every row has the same width, validating that legend characters exist. They never decide which cell has
+which colour. Hand-drawn means irregular in the right places: a curve is a few steps of 3, 2, 2, 1, 1 px that you chose,
+not `sqrt` rounded.
+
+### Pixel-art principles
+
+- **Silhouette first.** The shape alone (the silhouette panel of `sprite preview`) must say what it is. Pose, ears, tail,
+  haunch, neck dip; shading cannot rescue a bad silhouette.
+- **Clusters, not noise.** Colours come in groups of touching same-colour pixels (2 to 10 px). Scattered single pixels
+  and speckle read as dirt. `sprite check` flags orphans.
+- **Hue-shifted ramps.** Shadows shift toward cool (purple, blue-violet), lights toward warm (yellow, orange); do not
+  make a shadow by taking the same hue darker, and avoid pure dark greys and near-black navies. A fur ramp might run
+  deep purple-brown, brown, tan, warm cream.
+- **No pillow shading.** Pillow shading is light-to-dark that follows the outline evenly, as if the form were a cushion
+  lit from the middle. Put the light on one side (top-left) and the shadow on the opposite one:
+
+  ```text
+  pillow (wrong)    directional (right)
+  d d d d d d       h h h m m d
+  d m m m m d       h h m m m d
+  d m h h m d       h m m m d d
+  d m h h m d       m m m d d d
+  d m m m m d       m m d d d d
+  d d d d d d       d d d d d d
+  ```
+
+  (`h` highlight, `m` base, `d` shadow.)
+- **No banding.** Banding is parallel steps of adjacent shades, each the same length, stacked like stripes along a
+  contour. Vary the length of each band and let a shade end inside the form.
+- **No jaggies.** A line or curve is made of runs of consistent length: use 1-2-3 step patterns (runs of 1, then 2, then
+  3 px, or the reverse) so a curve flows; avoid a random 1, 4, 1, 3 pattern.
+- **Selective outline.** Do not outline in black everywhere: use a darker, slightly hue-shifted version of the local
+  colour, and let lit edges be lighter or open. A solid dark outline on the shadowed side and a fur-coloured one on the
+  lit side keeps the form from looking cut out.
+- **Stylise, do not model.** Suggest fur with a few stripe clusters of irregular size and spacing, never a checkerboard
+  or regular bands (a checkered tail is the typical failure). A few well placed marks beat full coverage.
+- **Anatomy that reads at small size** (cat): paws are small rounded ovals 2 to 4 px wide with a toe hint (one darker
+  pixel or a notch); a hind paw is visible tucked under the haunch; the tail tapers toward its tip and carries 2 to 3
+  stripe clusters; front legs are slightly angled, a little wider at the top and not perfect columns.
+
+### Starting from a reference image
+
+Text-only drawing gives poor anatomy, so a character can start from a reference image the user provides (with usage
+rights) and be corrected by hand. `sprite import` is the first step of that workflow, not a finished sprite.
+
+```sh
+zapframe sprite import cat.png --scene scene.json --height 60 --materials --colors 8 \
+  --outline auto --facing right --out cat.sprite.json --preview cat.cmp.png
+```
+
+It writes one sprite object (`id`, `legend`, `grid`, `materials` with `--materials`, `outline`) to paste into the scene's
+`sprites`, prints a short summary (size, colours, materials) and, with `--json`, the usual envelope. It is
+deterministic: the same image, scene palette and options give the same file.
+
+What it does, in order:
+
+1. **Background.** With alpha (any pixel below 255) the alpha channel is the subject (>= 50 %). Otherwise `--bg auto`
+   flood-fills from the image border over every pixel within OKLab distance 0.08 of the dominant border colour, so a
+   plain white, grey or flat-colour ground goes, while a ground-coloured area inside the subject that the border cannot
+   reach stays. `--bg #rrggbb` removes that colour everywhere (same 0.08 tolerance, holes included); `--bg none` keeps every
+   opaque pixel. A gradient or photographic background does not flood cleanly: cut it out first or use alpha.
+2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 256, the outline adds 2),
+   keeping the aspect. Each cell is the area average of the source pixels under it in linear light, subject pixels only;
+   the cell is opaque when at least half of its area is subject. No dithering anywhere.
+3. **Colours.** `--colors N` first reduces the subject to at most N colours (deterministic k-means in OKLab), which gives clean
+   clusters; every colour then maps to the nearest scene-palette colour in OKLab. The result can use fewer colours than N
+   (two clusters may land on one palette entry). `--facing left` mirrors the result; the reference is assumed to face right.
+4. **Cleanup** (conservative): a cell with no opaque 8-neighbour is removed; a transparent cell with 4 opaque neighbours
+   is filled; an opaque cell whose 4 neighbours are all opaque and none of its colour takes their majority colour.
+   Cells on the silhouette edge are never touched, so 1 px ears, whiskers and toes survive. It does remove a 1 px eye or
+   highlight surrounded by another colour: add those back by hand as `details`.
+5. **Outline.** `--outline auto` picks the palette colour that is darker than the subject's darkest colour and closest
+   to it in hue (the darkest used colour when nothing is darker); `none`, `#rrggbb` (nearest palette colour) or a
+   palette index also work.
+6. **Materials.** With `--materials` the used colours are grouped by hue (hue gaps over 25 degrees split; near-neutrals
+   form `grey`) into materials named after their hue (`brown`, `blue`, `grey`), each ramp sorted dark to light, and the legend holds
+   `"material.shade"`. Without it the legend holds palette indices. Legend characters are digits then letters in
+   a fixed order, `.` is transparent.
+
+`--preview <png>` writes the cropped reference next to the result at the same height, for comparing by eye.
+
+**Choosing a reference.** A clean side view (or the exact view the scene needs), plain background, the subject
+filling the frame and fully visible (no cropped paws or tail), even lighting, no motion blur. Stylised illustrations
+with flat colours import far better than photographs: for a photo, use `--colors 6` to `10`. Illustrations or photos with
+a cast shadow on the ground leave the shadow in the subject; crop or paint it out first.
+
+**Heights.** Use the ranges of Sizes: 60 to 90 px for a character in its environment, 120 to 160 for a close-up
+focal subject, 30 to 50 for secondary characters. Import at the final height, not larger: scaling by hand later
+loses the clean clusters. Below about 24 px expect to redraw most of the silhouette.
+
+**Correction workflow after import.**
+
+1. `sprite preview` and look at the silhouette panel: fix the shape first (ears, tail, legs, neck), editing the grid
+   rows; import almost never gets paws and thin limbs right.
+2. Simplify clusters: merge stray cells into their neighbours, remove noise, make bands 1 to 2 px wide.
+3. Re-shade with ramps: import keeps the lighting of the photo. Re-assign cells to the shades of each material so
+   highlights sit toward the scene lights and shadows away from them (see Lighting guide).
+4. Split into `parts` where forms overlap (tail over body, near leg over far leg), then add `details` (eyes, nose),
+   anchors, and `mirror` for symmetric forms.
+5. `sprite check` until only intended warnings remain, `sprite preview` for the lit panel and `frame` to see it in the
+   scene.
+
+### Starting from a reference video
+
+A reference can also be a video (a single-file container: mp4, mov, webm, mkv, gif, avi, ts, flv, ogg or apng; playlists are refused). It gives two things a still image
+cannot: **key poses** and the **real timing** of the motion, so the animation copies cadence instead of guessing it.
+`sprite reference` needs ffmpeg and ffprobe (`zapframe doctor`; `ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE` override the lookup).
+
+```sh
+zapframe sprite reference wave.mp4 --scene scene.json --out ref/ --fps 12 --height 60 --poses 6 --id girl
+```
+
+It writes into `--out`: `timing.json`, one sprite JSON per key pose (`girl_01.json`, `girl_02.json`, ...), `contact.png`
+and `motion.png`, and prints the segments and poses (with `--json`, the usual envelope with the same data). It is
+deterministic: the same video, scene palette and options give the same files.
+
+What it does, in order:
+
+1. **Sampling.** ffmpeg decodes `--start` to `--end` (seconds, default the whole video) at `--fps` (0.5 to 60, default 12;
+   at most 360 samples per run, so a 30 s clip fits at 12 fps) at a reduced size (longest side 480 px, rotation metadata
+   applied). Sample `i` is at time `start + i / fps`: times in every output are on the video's own clock.
+2. **Subject.** `--bg auto` (the default) flood-fills the background from the frame borders on every sample, as in
+   `sprite import`: it needs a plain background and works whatever the subject does. When the flood leaves more than
+   60% of the frame as subject on average (a textured background, GIF dithering, heavy compression noise), `auto` uses
+   the median plate below instead, reports `background: "median"` and warns `sprite.reference.bg_fallback`. `--bg #rrggbb` makes that colour
+   background everywhere; `--bg none` keeps every pixel. `--bg median` is for a textured background: it builds a plate
+   from the per-pixel median of up to 64 evenly spaced samples and calls the pixels that differ clearly from it the
+   subject. That needs a **static camera** and a subject that leaves each pixel for well over half of the sampled frames;
+   a subject that sits in place, or returns to where it started, ends up partly in the plate and leaves a ghost or a
+   hole in the poses. No subject at all is the error `sprite.reference.no_subject`.
+3. **Metrics per sample** (all in `timing.json` under `frames`): `bbox` `[x0, y0, x1, y1]` and `centroid` `[x, y]` in analysis
+   pixels (the analysis size is `analysis_size`), `area` (share of the frame), `energy` (masked frame difference to the
+   previous sample: the mean colour change over the subject of either frame, 0 = nothing changed, 1 = the whole footprint
+   changed) and `speed` (centroid travel in frame heights per second). Sample 0 has no energy: it describes the interval
+   from the previous sample.
+4. **Segments.** The timeline is split into alternating `hold` and `move` segments by hysteresis on the energy: a move
+   starts when it reaches `enter` (a quarter of the maximum, at least 0.04) and ends when it falls below `exit` (half of
+   `enter`); both are in `thresholds`. Moves shorter than 0.1 s are noise and become holds; a hold shorter than
+   0.15 s between two moves is not a hold and the moves merge. Segments tile the timeline: each has `t_start`, `t_end`,
+   `duration`, `first_sample` and `last_sample` (neighbours share the boundary sample). A move also has `motion`:
+   `peak_time` (the fastest part: the centre of the stretch within 5 % of the peak of `speed` when the subject travels
+   at least 5 % of the frame height, otherwise of `energy`), `accel_fraction` and `decel_fraction` (the share of the
+   move before and after the peak), `ease` (`linear`, `ease-in`: slow start and abrupt stop, `ease-out`: fast start
+   and slow stop, or `ease-in-out`), a `description`, `mean_energy`, `peak_energy`, `from`, `to` and `distance_px`.
+   Timing resolution is one sample: use a higher `--fps` for fast moves.
+5. **Key poses.** The midpoint of every hold, the end frames of a video that starts or ends mid-move (`edge`), and the
+   frame inside a move whose silhouette differs most from both ends of the move (`extreme`, for example the apex of a
+   swing; only when it differs clearly). With more candidates than `--poses` (default 6, at most 32), the most redundant
+   one goes first (silhouette distance after aligning bounding-box centres, so a pure translation counts as the same pose).
+   `poses` in `timing.json` lists each with its `t`, `sample`, `role`, `segment`, `sprite` and `file`.
+6. **Import.** Each pose is imported with the same pipeline as `sprite import` (`--outline`, `--materials`, `--colors`
+   and `--facing` mean the same), at one common scale: the tallest pose gets `--height` cells and the others keep the
+   same cells per source pixel, so a crouch is shorter than a stand. All poses share **one legend, one set of
+   materials and one outline colour**: every file lists the union of the colours the poses use, with the same characters,
+   so any pose can become a `variant` of the same part and `legend`/`materials` of the base sprite still apply. A
+   pose that does not use a colour or material of the set therefore carries it unused: `sprite check` may warn about an unused
+   material then; that is expected for a variant. `palette.colors` in `timing.json` is the shared set.
+
+`contact.png` shows the sampled frames in a grid with their timestamps; a stripe on top of each is blue for a hold and orange
+for a move, and key poses are framed in magenta and labelled `P1`, `P2`, ... in time order. `motion.png` plots the energy of
+every sample as a bar, with the segments shaded (blue hold, orange move), the `enter` / `exit` thresholds as dotted lines,
+the peak of each move in yellow, the key poses as magenta lines and a time axis in seconds. Look at both before using the
+numbers: a wrong subject mask shows up as poses that are not the character.
+
+**Turning `timing.json` into animation.** Frame counts come from times: `frames = duration * canvas.fps`.
+
+- A **move** becomes a bone track. A 0.2 s raise of an arm at 60 fps is about 12 frames: keys `{ "t": 1.5, "deg": 0 }`
+  and `{ "t": 1.7, "deg": -40, "ease": "ease_in_out" }` for a move whose `t_start` is 1.5 and `t_end` 1.7 (shift by the
+  time the action starts in the scene). Use `ease_in_out` when `ease` is `ease-in-out`; `linear` for `linear`; for
+  `ease-in` or `ease-out`, split the move into two keys at `peak_time` (a longer, gentler segment on the slow side, a short
+  fast one on the other) or accept the closest of the two. Read the angle or offset from the poses at either end of the move.
+- A **hold** is the time between two keys with the same value (or no key change): hold durations set the pauses.
+  A reference hold is a still pose: keep procedural motion (`breath`, `sway`) small there so it does not contradict it.
+- A frame-swap move (a blink, a mouth) becomes `variant_tracks` keys: a `{ "t": ..., "variant": ... }` at `t_start` and the
+  next at `t_end`, since switching is step-wise.
+- **Poses become part `variants`.** Import the poses of one limb or head the same way, copy the grid of each pose file into a
+  `variants` entry of the part (the legend is the same), and switch with `variant_tracks` at the time of each hold.
+  Poses are cropped to the subject's bounding box: place each variant with `at` so the pose lines up (`bbox` and
+  `centroid` in `timing.json` give the offsets, divided by the pixels per cell: `analysis height / pose height in cells`).
+- Reference timing is real motion: adapt it to the scene's clip length (`canvas.duration_s`) and keep `canvas.loop` in mind
+  (end the track where it began).
+
+**Shooting advice.** A static camera (tripod or locked-off); a plain, evenly lit background that differs from the subject in
+colour; the subject fully in frame; no cuts, zooms or auto-exposure drift; with `--bg median`, a few seconds where the
+subject is elsewhere or the action travels across the frame; a frame rate of 24 fps or more so fast moves are not
+smeared. Compression noise on a flat background is fine; a moving camera or a busy background is not.
+
+**Moving camera.** `sprite reference` does not stabilise video. It compares the border ring of every sample (the outer
+`min(w, h) / 16` analysis pixels) with the median plate: a subject only covers part of that ring, while a pan, tilt, zoom
+or shake moves almost all of it. `camera_motion` in `timing.json` (and in `--json` data) is the share of samples whose ring
+differs from the plate in more than half its pixels; above 0.25 the command warns `sprite.reference.camera_motion`,
+because the segments, energy and timing then describe the camera, not the subject. Use such a video as a visual guide
+for poses, clothes and gestures and design the timing by hand, or film it again with the camera fixed.
+
+Errors (`--json` gives `errors[].code`, with a hint): `export.ffmpeg_missing` / `export.ffprobe_missing` (install ffmpeg or set
+`ZAPFRAME_FFMPEG` / `ZAPFRAME_FFPROBE`), `sprite.reference.unreadable` (missing file, no video stream or not decodable),
+`sprite.reference.range` (empty range, `--start` past the end, fewer than 2 samples, more than 360 samples),
+`sprite.reference.fps`, `sprite.reference.poses`, `sprite.reference.bg`, `sprite.reference.no_subject`,
+`sprite.reference.io`, plus the `sprite.import.*` codes of the shared pipeline. `sprite.reference.static` (no motion found) and `sprite.reference.camera_motion` (the camera moves) are warnings.
+
+### Workflow
+
+1. **Brief to numbers.** Height in px, pose, facing, the 3 to 5 features that make it recognisable (ears, tail,
+   hat, held item), and the palette ramps it needs.
+2. **Silhouette first.** Draw the whole figure in one material, no shading. Run `sprite preview` and look at the
+   silhouette panel (one dark colour on a light ground): the pose and the species must read from it alone. Fix the
+   outline of the shape (ears, tail curve, haunch, neck dip) now; it is cheap, shading later is not.
+3. **Big shapes per material.** By hand (see Hand-authoring). Fill each form with its material's base shade: fur, skin, cloth, metal. Split into
+   `parts` where forms overlap (tail over body and paws, near leg over far leg, arm over torso, wing over body, head over
+   neck). Put each part's own pixels in its own small grid instead of fighting one big grid.
+4. **Ramps and shading.** Add the shadow and highlight shades in bands 1 to 2 px wide that follow the form: highlight on
+   the top-left of every form, shadow on the bottom-right and under overhangs (chin, haunch, belly). Keep the
+   light direction on every material.
+5. **Details last.** Eyes, nose, stripes, buttons, a highlight dot. Single pixels go in `details` so the orphan lint
+   leaves them alone. Then `sprite check` until the only warnings left are intended.
+6. **Look at the lit panel** (below) before you call it done, and again after changing the palette.
+
+### Authoring tips
+
+- Check at 1x too: `sprite preview --scale 1` is the real size. Head, torso, limbs and the one prop that says who it is
+  must be recognisable as a flat shape.
+- One material per surface (skin, cloth, hair, metal, leather) and a ramp of 3 or 4 shades each: shadow, base,
+  highlight (and a specular accent). Take the ramp from palette entries that are neighbours in lightness. Use the base
+  shade for most of a surface, the shadow for 20 to 30 % and the highlight for the rest.
+- Light comes from the top-left: highlight on top and left edges of every form, shadow on the bottom and right,
+  and under overhangs (chin, hair, a cape's fold). Keep that direction on every material.
+- Shade in clean bands 1 to 2 px wide that follow the form, never single pixels of noise. A lone pixel with no
+  neighbour of its colour (an orphan) reads as dirt; `sprite check` finds them. Intentional single pixels (pupil,
+  highlight, nose) belong in `details`.
+- Outline the figure with the darkest shade of its main material or a dark palette entry; a 1 px outline keeps a
+  small figure readable on any ground. Leave it off for backdrop pieces that sit in a scene's own dark ground.
+- Draw symmetric forms (front-facing head, a standing figure seen from the front, a shield) with `mirror` and only the
+  left half; add the asymmetric detail (a weapon in one hand) with a part or a second sprite.
+- Name anchors for every point a later step attaches to: `head`, `hand_l`, `hand_r`, `foot`, `held_item`, `tail_root`.
+  Put them on cells inside the sprite; `sprite preview` marks them in magenta.
+- Stay inside the palette. Colours not in the palette cannot be used; if the figure needs a ramp the palette lacks,
+  add the colours to `palette` (lit scenes: see the lighting guide below) rather than approximating.
+
+### Anatomy and pose guide
+
+Build every character from simple shapes first (ovals, triangles, columns), place them to get the pose, and only
+then trim and shade. Count proportions in pixels from the height you chose. These are guides, not rules: exaggerate
+what makes the character (big head, long tail) and keep the rest honest.
+
+**Sitting cat** (side or three-quarter view, facing one way, about 60 to 80 px tall):
+
+- Head is about 1/4 to 1/3 of the total height (a 70 px cat has a 20 px head), roughly a wide oval. The ears are
+  triangles on top, set wide (the gap between them is about one ear width) and each about 1/3 of the head height;
+  an inner-ear shade or a darker rim sells them.
+- The neck dips: the silhouette narrows under the head, then the chest curves out below the chin. A straight cone from
+  ears to base is the classic mistake; the neck dip and the chest bulge are what make it a cat.
+- The haunch (hind thigh) is a large oval over the hind leg at the back-bottom, about 1/3 of the height, with its
+  own highlight band and a shadow under it; it is what makes the body read as seated instead of a triangle.
+- Front legs are two straight columns, 3 to 5 px wide at 70 px, running from the chest to the floor; paws are small
+  flat ovals. The back is a smooth curve from the neck to the haunch.
+- The tail is a separate part, `z` above the body, wrapping around the paws; draw it as a thick curved band with a
+  rounded tip, and give it its own anchor (`tail_root`) for the rig.
+- Eyes sit on the middle line of the head, a third of the head width from the front; give them 2 to 3 px with a
+  highlight (`details`), the nose a single pixel at the muzzle.
+
+**Standing or walking human** (heads-tall proportions at pixel scale):
+
+- Chibi: 2 to 3 heads tall, big head, short limbs, readable at 30 to 50 px. Stylised: 4 to 5 heads tall for a
+  60 to 90 px figure (head 14 to 20 px). Realistic 7 to 8 heads needs more than 90 px; avoid it.
+- Landmarks for a 5-heads figure: chin at 1 head, nipple line 2, navel 3, crotch about 2.5 to 3, knee 4, foot 5; shoulders
+  about 2 heads wide on a man, 1.5 on a woman; arms hang to mid-thigh.
+- Stand in contrapposto: weight on one leg, that hip a little higher and the shoulders tilted the other way, the free
+  knee slightly bent. A perfectly symmetric stance reads as stiff; mirror only for a front-facing statue.
+- Build from parts: torso, head, upper arm and forearm, thigh and shin (near and far legs), so the near arm and near
+  leg sit over the body (higher `z`) and the far limbs sit behind it in a slightly darker shade.
+- Walk cycle key poses (what a rig will interpolate): **contact** (both legs extended, heel of the front foot touching),
+  **down** (the body at its lowest, weight taking over on the front leg), **passing** (the back leg swings past the
+  supporting leg, knee bent) and **up** (the body at its highest, pushing off). Arms swing opposite to the legs.
+  Draw the standing pose first; each key pose is the same parts moved.
+
+**Perched or flying bird** (about 30 to 50 px for a small bird):
+
+- Body is a teardrop (rounded breast at the front, tapering to the tail), the head a circle about 1/3 of the body length,
+  set on a short neck that is almost invisible when perched; the beak is a 2 to 4 px triangle.
+- Perched: body tilted 30 to 45 degrees from the vertical, feet as two thin lines ending in the branch; the eye is a
+  single pixel (a `details` key) with one lighter pixel of highlight.
+- The wing is a part over the body (`z` above): a long rounded leaf shape folded along the side when perched, spread in
+  an arc with 3 to 4 stepped feather tips when flying. Tail feathers are a second small part.
+
+**Worked example.** `examples/scenes/test/sprite-parts.json` (19x20 px with outline, small on purpose; scale the same
+construction to 60 to 80 px) builds a sitting cat from three parts; legend `o` fur base, `m` mid-light, `l` highlight,
+`d` shadow, `e` eye and `n` nose (both `details`):
+
+```text
+body  at [5, 6]      head  at [8, 0], z 1    tail  at [0, 13], z 2
+...ooooo...          d.....d..               ..oo...
+..oooooooo.          dd...dd..               .ooo...
+.ooommmooom          domoomod.               oomo...
+.oommmmmooo          ooeoooeoo               ooooooo
+ooommllmmoo          ooooonooo               .ddddd.
+ooommllmmoo          .ooooooo.
+oooommmmooo          ..ooooo..
+ooooommooo.
+ooooooooooo
+.dddddddddd
+```
+
+The head overlaps the top of the body (`z` 1 puts it on top), the tail overlaps the paws (`z` 2), the `l`/`m` oval is the
+haunch highlight, and the bottom row of `d` is the shadow under the cat. Compare it with the silhouette panel.
+
+### Lighting guide
+
+Read this before choosing colours for a sprite in a scene with `lights`. The renderer computes, per pixel,
+`lit = albedo * (ambient + directional + point falloff)` and then snaps the result to the **nearest palette colour**.
+Sprite colours are albedo, and the palette is also the table the lit result is picked from, so the palette must hold
+both.
+
+- **Albedos**: choose neutral, mid-value entries for the sprite's materials (a mid grey for fur, a mid brown for
+  leather), not night colours that are already dark: a dark albedo times a dim light has nowhere to go.
+- **Ramps**: add, for each material that matters, a ramp from shadow-cool to light-warm in the palette: 3 to 5 cool
+  dark entries for the shadowed side under cool ambient, the albedo, and 2 to 3 warm lighter entries for where a warm
+  key or a point light hits. Warm and cool lit variants of the same hue are what make the lit side look lit, not just
+  brighter. The `material` ramp in the sprite is for drawing (shadow, base, highlight); the palette ramp is for light.
+- **Strengths**: keep `ambient` at 0.3 to 0.5 and make the key light strong enough that the lit side lands 1 to 2 ramp
+  steps above the albedo (about `ambient + key` of 1.2 to 1.5). If the lit panel looks like the dark panel with
+  everything darker, the key is too weak; if the highlights clip to the lightest entry, it is too strong.
+- **Check the lit panel**: `sprite preview` renders the sprite through the real renderer on a mid-grey ground
+  (neither dark nor light, so dark and light ramps both show), at the same scale as the other panels, at its instance's
+  position and settings. When the instance has `breath`, a second row shows the lit sprite at 0, 1/4, 1/2 and 3/4 of the
+  breath period. Look for: muddy shadows (merge or lighten the shadow ramp), a lit side that matches the shadow side
+  (too flat: strengthen the key), and bands where the ramp skips (add the missing entry).
+- **Dark side against a dark background**: the shadowed side of a figure disappears in a dark scene. Give it a rim
+  light (`rim` on the instance, a warm or light palette colour, strength 0.3 to 0.5), or put a lighter backdrop band behind
+  it (a lit wall, fog, a window glow), or turn the key toward the camera side. Check with the lit panel and a real
+  frame, not the flat panels.
+- **`dome` darkens down-facing cells.** A `dome` normal tilts away from the centre of the sprite, so every cell in the
+  lower half faces downward; with lights from above, the whole bottom half (belly, legs, paws) lands on the darkest
+  palette entries. Counter it: add a **ground-bounce or fill light** from below and in front (a weak warm directional,
+  for example `dir [0, 0.6, 0.8]`, strength 0.2 to 0.3), raise `ambient` to 0.45 to 0.6, or use `bevel` or `flat`
+  normals for small characters (under about 100 px a dome gives more darkness than form).
+- **Hue-shifted dark entries.** Put the shadow colours in the palette on purpose: a cool purple-brown and a muted
+  blue-violet for the shadowed fur, not a darker version of the fur and not near-black navy. The lit result snaps to
+  the nearest palette entry, so a missing dark ramp lands on whatever is nearest, usually a muddy navy.
+- **Value separation from the backdrop.** The subject's value (lightness) must differ from what is behind it: a
+  lighter backdrop band (wall, window glow, fog) behind a dark side, or a rim light on the edge that faces away from the
+  key. A mid-value cat on a mid-value wall disappears however good the drawing; check with `zapframe frame`, because the
+  lit panel of `sprite preview` sits on mid grey, not on your backdrop.
+- **Starting numbers: night scene, warm lamp** (270x480, a 70 px cat about 40 px from the lamp). Derived from `lit =
+  albedo * (ambient + sum directional * max(0, n.dir) + point)`; treat them as a starting point and adjust with the
+  lit panel and a frame.
+  - `ambient`: cool blue (`#4a5f99`), strength 0.5. This is the floor: a cell facing away from every light gets
+    `albedo * 0.5`.
+  - moon, `directional`: pale blue (`#9fb0d8`), `dir [-0.6, -0.5, 0.6]`, strength 0.45. A flat front (`n = (0, 0, 1)`)
+    gets `0.45 * 0.61 = 0.27`; a cell facing the light directly gets about 0.45.
+  - lamp, `point`: warm (`#ffd27a`), `radius 120`, `intensity 1.6`, `height_px 30`. At `d = 40` px:
+    `(1 - 40/120)^2 = 0.44`; a flat front has `n.L = 30 / sqrt(40^2 + 30^2) = 0.6`, so `1.6 * 0.44 * 0.6 = 0.43`; a cell
+    facing the lamp (`n.L` near 1) gets about 0.7. At `d = 80` px: `0.11 * 0.35 * 1.6 = 0.06`, so the lamp reaches the
+    cat and little else; raise `radius` to 200 and `intensity` to 2 if the lamp should also wash the wall.
+  - ground bounce, `directional`: warm (`#c88a5a`), `dir [0, 0.6, 0.8]`, strength 0.25: about +0.2 on the underside and
+    the front, which keeps the bottom half off the darkest entries.
+  - Result: the lamp side is about 1.4 to 1.6 times the albedo, a flat front about 1.2, the far side and the underside
+    0.5 to 0.7. That is the 1.2 to 1.5 target of the Strengths rule with a shadow side a third as bright, readable if the
+    palette has the cool dark entries above.
+- The scene's `normals` mode shapes the light: `dome` for rounded forms (a cat, a person), `bevel` for blocky ones. A
+  light direction of about `[-0.6, -0.5, 0.6]` (`dir` points toward the light: from the upper left, in front of the canvas) matches the "light comes from the
+  top-left" shading above; paint the base shading in the sprite to agree with it so the lit result reinforces it.
+
+### QA loop
+
+```sh
+zapframe sprite preview scene.json --sprite hero --out hero.png   # look at the PNG
+zapframe sprite check scene.json --sprite hero --json             # fix warnings, then repeat
+zapframe frame scene.json --at 5 --out frame.png                  # the composition, instead of a draft render
+```
+
+- `sprite preview <scene> --sprite <id> --out <png> [--scale N]` writes one PNG (`--scale` 1 to 16, default fits about
+  480 px per panel; nearest neighbour) with, left to right in the first row: **silhouette** (every opaque cell in one
+  dark colour on the light ground: the shape alone), **dark** and **light** (palette colours on a dark and a light
+  ground, anchors marked in magenta) and, when the scene has `lights` and a GPU adapter is available, **lit** (the
+  sprite through the real renderer on a mid-grey ground (with a full 64-colour palette, the palette colour closest to
+  that grey), at the same scale, at its `sprite_instance`'s position and
+  settings; centred with `dome` normals when the scene has no instance of it). When that instance has a `breath`, a second
+  row holds four lit key frames at 0, 1/4, 1/2 and 3/4 of the breath period (the margin around every panel grows to hold
+  the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`
+  warning), the sheet has the first three panels. The JSON result lists `panels` and `breath_frames`. Panels are not
+  labelled; their order is fixed as above.
+- `frame <scene> --at <seconds> --out <png> [--scale N]` renders one frame of the pixel layer (no text overlays, no
+  encode) at time `at` (frame `round(at * fps)`) through the same renderer path as `render`: stateful simulations replay
+  and a perfect loop's crossfade applies, so the still is the video's frame before compression. It is upscaled by
+  nearest neighbour, by default at the scene's output scale (1080x1920); `--scale` 1 to 64 gives other sizes (1 is the
+  internal resolution). Use it to check composition, backdrop contrast and the lit result in place instead of a draft
+  render. The JSON result has `frame`, `size` and `scale`.
+- `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
+  `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
+  `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
+  material, any shade, or the same palette colour); `sprite.check.single_shade` for a material with 2 or more ramp
+  shades of which the grid draws only 1; `sprite.check.unused_material` for a material no legend character in the
+  grid and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours.
+  `data.sprites[]` also has size, `opaque_cells`, `colors` (palette indices), `orphans` as `[x, y]`, material use and
+  anchors in final coordinates.
+- Loop: write the sprite, run `preview`, look at the PNG against the brief (silhouette, proportions, light
+  direction, the prop), run `check`, fix every warning that is not intended, and repeat; two or three rounds is
+  normal.
+
 ## Simulation buffer and cost
 
 Water, fire and cloth keep their state in one `SIM` storage buffer (`f32` words): the lake's two
@@ -496,6 +1227,6 @@ additive halo `strength * (1 - d / halo_r)^2`, silhouette (columns `segment_w` w
 silhouette seed), water, then rects (posts, planks with 1 px gaps and a top edge row, lantern) and
 sprites; the effect layers (`particles`, `fire`, `cloth`, `bokeh`, `glass`) are drawn in layer order like any other.
 A lantern rests on the planks when its rect's bottom equals the planks' top; v1's scene left it
-8 px above. Sprite breath shifts the rows in `rows` up by
+8 px above. A sprite with a moving rig is rasterised per frame (see Rig and motion); sprite breath shifts the authored rows in `rows` (see the Sprite DSL) up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
 row above it.

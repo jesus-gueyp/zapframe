@@ -254,6 +254,22 @@ fn ffprobe_missing() -> Issue {
     )
 }
 
+/// Locate ffprobe: `$ZAPFRAME_FFPROBE`, then PATH, then next to an explicitly chosen
+/// `$ZAPFRAME_FFMPEG`.
+pub fn find_ffprobe() -> Result<std::path::PathBuf, Issue> {
+    find_tool("ZAPFRAME_FFPROBE", "ffprobe")
+        .or_else(|| {
+            let ff = std::env::var_os("ZAPFRAME_FFMPEG")?;
+            let p = Path::new(&ff).with_file_name(if cfg!(windows) {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            });
+            p.is_file().then_some(p)
+        })
+        .ok_or_else(ffprobe_missing)
+}
+
 fn parse_rate(v: &str) -> Option<f64> {
     match v.split_once('/') {
         Some((n, d)) => {
@@ -267,18 +283,7 @@ fn parse_rate(v: &str) -> Option<f64> {
 /// Run every S3 check. `Err` only when the tooling itself cannot run; failed checks are
 /// reported in the returned `VerifyReport`.
 pub fn run_checks(path: &Path, expect: &Expect) -> Result<VerifyReport, Vec<Issue>> {
-    let probe = find_tool("ZAPFRAME_FFPROBE", "ffprobe")
-        .or_else(|| {
-            // Next to an explicitly chosen ffmpeg.
-            let ff = std::env::var_os("ZAPFRAME_FFMPEG")?;
-            let p = Path::new(&ff).with_file_name(if cfg!(windows) {
-                "ffprobe.exe"
-            } else {
-                "ffprobe"
-            });
-            p.is_file().then_some(p)
-        })
-        .ok_or_else(|| vec![ffprobe_missing()])?;
+    let probe = find_ffprobe().map_err(|e| vec![e])?;
     let data = std::fs::read(path).map_err(|e| {
         vec![Issue::new(
             "verify.unreadable",

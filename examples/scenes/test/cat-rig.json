@@ -1,0 +1,664 @@
+{
+ "version": 0,
+ "name": "cat-rig",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10,
+  "loop": true
+ },
+ "seed": 2026,
+ "palette": [
+  "#0c0b1c",
+  "#16142c",
+  "#221d3e",
+  "#30274f",
+  "#43325e",
+  "#5c4069",
+  "#7a5070",
+  "#9c6274",
+  "#c27e7a",
+  "#e8e6f0",
+  "#fffbe9",
+  "#120f22",
+  "#1e1a2c",
+  "#2b2538",
+  "#3a3246",
+  "#4c4254",
+  "#605262",
+  "#7a6670",
+  "#9a8078",
+  "#bc9c84",
+  "#33343f",
+  "#4f5262",
+  "#6e7280",
+  "#9498a6",
+  "#c4c6cc",
+  "#b4b8c2",
+  "#d6d8de",
+  "#f2ebe0",
+  "#fff6e2",
+  "#ffe9c4",
+  "#f6d7a8",
+  "#2e2a36",
+  "#46404e",
+  "#5e5866",
+  "#78727e",
+  "#948e98",
+  "#2f5c94",
+  "#5a92cc",
+  "#9cc8ee",
+  "#a86470",
+  "#d48e98",
+  "#f0b4b8",
+  "#ffd27a",
+  "#f0a849",
+  "#8a5a2e",
+  "#fff1c4",
+  "#5a64a0",
+  "#9fb0d8",
+  "#b2acb4",
+  "#ecebe8"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "sky",
+   "y0": 0,
+   "y1": 360,
+   "dither": "bayer4",
+   "gradient": [
+    {
+     "y": 0,
+     "color": 0
+    },
+    {
+     "y": 110,
+     "color": 1
+    },
+    {
+     "y": 200,
+     "color": 3
+    },
+    {
+     "y": 290,
+     "color": 5
+    },
+    {
+     "y": 340,
+     "color": 7
+    },
+    {
+     "y": 360,
+     "color": 8
+    }
+   ]
+  },
+  {
+   "type": "stars",
+   "id": "stars",
+   "count": 90,
+   "x_range": [
+    2,
+    268
+   ],
+   "y_range": [
+    4,
+    220
+   ],
+   "twinkle_hz_range": [
+    0.3,
+    0.9
+   ],
+   "min_level": 0.35,
+   "color": 9
+  },
+  {
+   "type": "disc",
+   "id": "moon",
+   "x": 212,
+   "y": 78,
+   "r": 9,
+   "color": 9,
+   "halo": {
+    "r": 30,
+    "color": 47,
+    "strength": 0.3
+   }
+  },
+  {
+   "type": "silhouette",
+   "id": "roofs",
+   "color": 11,
+   "base_y": 360,
+   "seed": 11,
+   "min_h": 8,
+   "max_h": 34,
+   "segment_w": 7,
+   "depth": 0.5
+  },
+  {
+   "type": "rect",
+   "id": "far-lamp-post",
+   "x0": 214,
+   "y0": 318,
+   "x1": 215,
+   "y1": 352,
+   "color": 12,
+   "depth": 0.7
+  },
+  {
+   "type": "rect",
+   "id": "far-lamp-head",
+   "x0": 212,
+   "y0": 313,
+   "x1": 217,
+   "y1": 315,
+   "color": 12,
+   "depth": 0.7
+  },
+  {
+   "type": "disc",
+   "id": "far-lamp-glow",
+   "x": 214,
+   "y": 316,
+   "r": 1,
+   "color": 42,
+   "depth": 0.4,
+   "halo": {
+    "r": 9,
+    "color": 42,
+    "strength": 0.22
+   }
+  },
+  {
+   "type": "rect",
+   "id": "wall-cap",
+   "x0": 0,
+   "y0": 352,
+   "x1": 270,
+   "y1": 357,
+   "color": 16,
+   "edge_color": 17,
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "rect",
+   "id": "wall",
+   "x0": 0,
+   "y0": 357,
+   "x1": 270,
+   "y1": 392,
+   "color": 14,
+   "gaps": {
+    "every_px": 17,
+    "color": 12
+   },
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "rect",
+   "id": "ground",
+   "x0": 0,
+   "y0": 392,
+   "x1": 270,
+   "y1": 480,
+   "color": 13,
+   "edge_color": 12,
+   "lit": true,
+   "lit_dither": true
+  },
+  {
+   "type": "sprite_instance",
+   "id": "cat",
+   "sprite": "cat",
+   "x": 104,
+   "y": 414,
+   "anchor": "bottom_left",
+   "lit": true,
+   "normals": "bevel",
+   "rim": {
+    "color": 45,
+    "strength": 0.35
+   },
+   "breath": {
+    "rows": [
+     0,
+     56
+    ],
+    "amplitude_px": 1,
+    "period_s": 5
+   },
+   "motions": [
+    {
+     "type": "sway",
+     "bone": "tail_a",
+     "amplitude_deg": 6,
+     "period_s": 5
+    },
+    {
+     "type": "follow",
+     "bone": "tail_b",
+     "lag_s": 0.3,
+     "damping": 0.45,
+     "gain": 1.5
+    },
+    {
+     "type": "follow",
+     "bone": "tail_c",
+     "lag_s": 0.3,
+     "damping": 0.45,
+     "gain": 1.5
+    },
+    {
+     "type": "sway",
+     "bone": "head",
+     "amplitude_deg": 1.5,
+     "period_s": 10
+    },
+    {
+     "type": "bob",
+     "bone": "head",
+     "amplitude_px": 0.6,
+     "period_s": 10,
+     "axis": "y"
+    },
+    {
+     "type": "twitch",
+     "bone": "ear_l",
+     "amplitude_deg": -16,
+     "every_s": 5,
+     "duration_s": 0.3,
+     "seed": 3
+    },
+    {
+     "type": "twitch",
+     "bone": "ear_r",
+     "amplitude_deg": 16,
+     "every_s": 10,
+     "duration_s": 0.3,
+     "seed": 7
+    }
+   ]
+  }
+ ],
+ "sprites": [
+  {
+   "id": "cat",
+   "materials": {
+    "fur": {
+     "ramp": [
+      21,
+      23,
+      25,
+      49,
+      27,
+      28
+     ]
+    },
+    "pt": {
+     "ramp": [
+      33,
+      34,
+      35,
+      48
+     ]
+    },
+    "eye": {
+     "ramp": [
+      36,
+      37,
+      38
+     ]
+    },
+    "nose": {
+     "ramp": [
+      40
+     ]
+    }
+   },
+   "legend": {
+    ".": null,
+    "d": "fur.0",
+    "s": "fur.1",
+    "m": "fur.2",
+    "b": "fur.3",
+    "c": "fur.4",
+    "h": "fur.5",
+    "g": "pt.0",
+    "p": "pt.1",
+    "q": "pt.2",
+    "r": "pt.3",
+    "k": 32,
+    "w": 28,
+    "e": "eye.0",
+    "E": "eye.1",
+    "l": "eye.2",
+    "n": "nose.0"
+   },
+   "outline": {
+    "color": 20
+   },
+   "details": [
+    "n",
+    "k",
+    "w"
+   ],
+   "anchors": {
+    "eye": [
+     26,
+     12
+    ],
+    "nose": [
+     30,
+     16
+    ],
+    "head": [
+     30,
+     6
+    ],
+    "tail_tip": [
+     42,
+     70
+    ],
+    "ground": [
+     22,
+     66
+    ]
+   },
+   "parts": [
+    {
+     "id": "body",
+     "at": [
+      0,
+      17
+     ],
+     "grid": [
+      "....................cbbbbbbbbbbbbbbbbm......",
+      "...................chbbbbbbbbbbbbbbbbbbm....",
+      "..................chhbbbbbbbbbbbbbbbbbbms...",
+      "................chhcccbbbbbmmmmmmbbbbmss....",
+      "..............chhhccccbbbbbbbbbbbbbmmsss....",
+      "............chhhhcccccbbbbbbbbbbbbmmmsss....",
+      "..........chhhhhccccccbbbbbbbbbbbmmmmsss....",
+      "........chhhhhcccccccbbbbbbbbbbbmmmmsss.....",
+      ".......chhhhccccccccbbbbbbbbbbbmmmmmsss.....",
+      "......chhhcccccccccbbbbbbbbbbbmmmmmmsss.....",
+      ".....chhhccccccccbbbbbbbbbbbbmmmmmmsss......",
+      "....chhcccccccccbbbbbbbbbbbbmmmmmmmsss......",
+      "....chhccccccccbbbbbbbbbbbbbmmmmmmssss......",
+      "...chhccccccccbbbbbbbbbbbbbmmmmmmssss.......",
+      "...chccccccccbbbbbbbbbbbbbbmmmmmmssss.......",
+      "..cchcccccccbbbbbbbbbbbbbbbmmmmmssss........",
+      "..cchcccccccbbbbbbbbbbbbbbbmmmmmssss........",
+      "..cccccccccbbbbbbbbbbbbbbbmmmmmmssss........",
+      ".ccbbbbbbbbbbbbbbbbbbbbmmmmmmmsssss.........",
+      ".cbbbbbccccccbbbbbbbbbbbmmmmmmmssss.........",
+      ".cbbcccccchhhcccbbbbbbbbmmmmmmsssss.........",
+      ".cccccchhhhhcccmbbbbbbmmmmmmssssss..........",
+      "ccccchhhhhhccccbbbmbbbbmmmmmssssss..........",
+      "cccchhhhhhcccccbbbbmbbbmmmmmssssss..........",
+      "ccchhhhhhccccccbbbbbmbmmmmmsssssss..........",
+      "cchhhhhcccccccbbbbmssbbbbmmmsssss...........",
+      "cchhhhcccccccbbbbbmmssbbbmmmsssss...........",
+      "cchhhcccccccbbbbbbmmssbbbmmmmssss...........",
+      "cchhhccccccbbbbbbbmmsscbbbmdsssss...........",
+      "cchhcccccccbbbbbbbmmsscbbbmdssss............",
+      "cchhccccccbbbbbbbbmmsscbbbmdssss............",
+      "cchccccccbbbbbbbbbmmsscbbbmdssss............",
+      "cchcccccbbbbbbbbbmmmsscbbbmdssss............",
+      "ccccccccbbbbbbbbbmmmsscbbbmdssss............",
+      "cccccccbbbbbbbbbmmmmsscbbbmdssss............",
+      "ccccccbbbbbbbbbbmmmmsscbbbmdssss............",
+      "cccccbbbbbbbbbbbmmmmsscbbbmdssss............",
+      "ccccbbbbbbbbbbbmmmmmscbbbbmdssss............",
+      ".cccbbbbbbbbbbbmmmmmscbbbbmdssss............",
+      ".cccbbbbbbbbbbmmmmmsscbbbbmdssss............",
+      ".ccbbbbbbbbbbmmmmmmsscbbbbmdssss............",
+      ".ccbbbbbbbbbmmmmmmmsscbbbbmdsmmmbbm.........",
+      "..cbbbbbbbbbmmmmmmmsscbbbbmdmbbbbms.........",
+      "..cbbbbbbbbmmmmmmmmsscbbbbmdmbbbmms.........",
+      "..cbbbbbbbmmmmmmmmsssccbbbbmmdmmsms.........",
+      "..cbbbbbbmmmmmmmmssssccbbbbbmdssss..........",
+      "..cbbbbbmmmmmssccbbmsccbbbbbmm..............",
+      "..cbbbbmmmmmssdcbbmmscbbbbbmms..............",
+      "...bbbbmmmmmsssbsbmmmbbsbbsbms..............",
+      "....mmmmmmsssssmmmmssmmmsssss..............."
+     ]
+    },
+    {
+     "id": "head",
+     "at": [
+      18,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      "..........................",
+      "..........................",
+      "..........................",
+      "..........................",
+      "..........................",
+      ".........cchhccbb.........",
+      ".gqrrqpmcchhcccbbbmqrrqpg.",
+      ".gqrqmcchhhccccbbbbmqrqpg.",
+      ".gqqmcchhcccrrcbbbbmmmqqg.",
+      "gqmcchhcccccrrbbbbbmmmmqg.",
+      "cchccccbbbbqrrqbbbbmmmmsss",
+      "ccccbbppppbqrrqbppppmmmsss",
+      "cccbbmewlEmrqqrmewlEmmssss",
+      "ccbbbmeEkEmrqqrmeEkEmmssss",
+      "bbbbbbmmmmbrqqrbmmmmmsssss",
+      "cbbbbbbbmrrqppqrrmmmmmssss",
+      "mbbbbbbmrrqqnnqqrrmmmmsss.",
+      ".mbbbbbmrqqpppqqrmmmmssss.",
+      "..mbbbbbmrrqpqrrmmmmssss..",
+      "...mbbbbbmmprrpmmmmmsss...",
+      "....mbbbbbbbbmmmmmssss....",
+      "......mbbbbbbmmmmsss......",
+      "........mmbbbmmsss........"
+     ]
+    },
+    {
+     "id": "ear_l",
+     "at": [
+      18,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      ".........",
+      "...g.....",
+      "..gpg....",
+      "..gqpg...",
+      "..gqrpg..",
+      ".gqrrqpq."
+     ]
+    },
+    {
+     "id": "ear_r",
+     "at": [
+      35,
+      0
+     ],
+     "z": 1,
+     "grid": [
+      ".......g.",
+      "......pg.",
+      ".....qpg.",
+      "....qrpg.",
+      "...qrrpg.",
+      "..qrrqpg."
+     ]
+    },
+    {
+     "id": "tail_a",
+     "at": [
+      0,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      ".rr...........",
+      ".qqr..........",
+      ".qqqrr........",
+      ".qqqqqrp......",
+      ".ppqqqqgpr....",
+      "...pqqqggqrrr.",
+      "....ppqggqqqqp",
+      "......gggqqqqg",
+      "........gpppgg",
+      ".............g",
+      ".............."
+     ]
+    },
+    {
+     "id": "tail_b",
+     "at": [
+      14,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "prr............",
+      "gqqrrrppprrrrrp",
+      "gqqqqqgggqqqqqg",
+      "gppqqqgggqqqqqg",
+      "...ppggggpppppg"
+     ]
+    },
+    {
+     "id": "tail_c",
+     "at": [
+      29,
+      65
+     ],
+     "z": 2,
+     "grid": [
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      "...............",
+      ".........rpppp.",
+      "...rppprrqgggg.",
+      "prrqgggqqpggg..",
+      "gqqqgggqp......",
+      "gqqpgggp.......",
+      "gpp............"
+     ]
+    }
+   ],
+   "bones": [
+    {
+     "part": "body",
+     "pivot": [
+      22,
+      66
+     ]
+    },
+    {
+     "part": "head",
+     "pivot": [
+      31,
+      21
+     ],
+     "parent": "body"
+    },
+    {
+     "part": "ear_l",
+     "pivot": [
+      22,
+      6
+     ],
+     "parent": "head"
+    },
+    {
+     "part": "ear_r",
+     "pivot": [
+      39,
+      6
+     ],
+     "parent": "head"
+    },
+    {
+     "part": "tail_a",
+     "pivot": [
+      2.5,
+      66.5
+     ],
+     "parent": "body"
+    },
+    {
+     "part": "tail_b",
+     "pivot": [
+      14,
+      73.0
+     ],
+     "parent": "tail_a"
+    },
+    {
+     "part": "tail_c",
+     "pivot": [
+      29,
+      74.0
+     ],
+     "parent": "tail_b"
+    }
+   ]
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "ambient",
+   "color": 9,
+   "strength": 0.5
+  },
+  {
+   "type": "directional",
+   "id": "moon-fill",
+   "dir": [
+    0.6,
+    -0.4,
+    0.7
+   ],
+   "color": 47,
+   "strength": 0.25
+  },
+  {
+   "type": "point",
+   "id": "window-key",
+   "x": 0,
+   "y": 330,
+   "color": 45,
+   "radius": 260,
+   "intensity": 6.0,
+   "height_px": 60
+  },
+  {
+   "type": "point",
+   "id": "far-lamp",
+   "x": 215,
+   "y": 317,
+   "color": 42,
+   "radius": 40,
+   "intensity": 0.9,
+   "height_px": 16
+  }
+ ],
+ "atmosphere": {
+  "color": 6,
+  "strength": 0.6
+ }
+}

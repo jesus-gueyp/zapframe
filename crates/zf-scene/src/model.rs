@@ -2,7 +2,11 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+
+pub use zf_sprite::{
+    Axis, Bob, Bone, ColorRef, Ease, Follow, Key, Material, Mirror, Motion, Outline, Part, Sprite,
+    Sway, Track, Twitch, Variant, VariantKey, VariantTrack, WeightShift,
+};
 
 /// A complete scene: canvas, palette, layers drawn back to front, lights and sprites.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -478,7 +482,10 @@ pub enum Anchor {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Breath {
-    /// Inclusive `[first, last]` grid rows that move.
+    /// Inclusive `[first, last]` rows that move, counted in the rows the author wrote (the
+    /// sprite's `grid`, or the composite of its `parts`): an `outline`'s extra top row is not
+    /// counted, and a range touching the first or last authored row also moves the outline row
+    /// beyond it.
     pub rows: [u32; 2],
     /// Maximum displacement in pixels.
     pub amplitude_px: f64,
@@ -516,9 +523,23 @@ pub struct SpriteInstance {
     /// Which grid point sits on (x, y). Defaults to `bottom_left`.
     #[serde(default = "default_anchor")]
     pub anchor: Anchor,
-    /// Optional breathing animation.
+    /// Optional breathing animation. It composes with the rig: the rows of the posed sprite move.
     #[serde(default)]
     pub breath: Option<Breath>,
+    /// Procedural motions on the sprite's `bones` (sway, bob, twitch, follow, weight_shift); the
+    /// ones on the same bone add up. The sprite needs `bones`. With `canvas.loop` the periods
+    /// snap to the clip like `breath.period_s`. See "Rig and motion" in the scene semantics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<Motion>,
+    /// Keyframe tracks on the sprite's `bones`, added to the motions. With `canvas.loop` a track
+    /// wraps from its last key to its first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Track>,
+    /// Which variant of a part's `variants` is shown over time (blink, lick), one track per part.
+    /// Step-wise, no interpolation; the part needs no bone. With `canvas.loop` the last key holds
+    /// across the clip's end until the first key. See "Rig and motion" in the scene semantics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variant_tracks: Vec<VariantTrack>,
     /// Whether lights affect this sprite. Defaults to true when the scene has any light.
     #[serde(default)]
     pub lit: Option<bool>,
@@ -683,21 +704,6 @@ fn default_light_height() -> f64 {
 
 fn default_shadow_strength() -> f64 {
     0.15
-}
-
-/// A pixel-art sprite defined by a character grid.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Sprite {
-    /// Unique sprite id.
-    pub id: String,
-    /// Maps each grid character to a palette index, or `null` for transparent.
-    pub legend: BTreeMap<String, Option<u32>>,
-    /// Rows of equal width; every character must be a key of `legend`.
-    pub grid: Vec<String>,
-    /// Whether the sprite blocks shadow-casting lights. Defaults to false.
-    #[serde(default)]
-    pub occludes_light: bool,
 }
 
 /// One overlay, composited over the finished pixel art. The `type` field selects the variant.

@@ -9,8 +9,12 @@ mod encode;
 mod verify;
 
 pub use boxes::{BoxInfo, walk_boxes};
-pub use encode::{EncodeReport, EncodeSpec, Encoder, OverlaySeq, Profile, build_args};
-pub use verify::{Check, Expect, VerifyReport, output_frame_count, run_checks, verify};
+pub use encode::{
+    EncodeReport, EncodeSpec, Encoder, OverlaySeq, Profile, build_args, find_ffmpeg, install_hint,
+};
+pub use verify::{
+    Check, Expect, VerifyReport, find_ffprobe, output_frame_count, run_checks, verify,
+};
 
 /// Output frame width of the pixel layer, in pixels.
 pub const FRAME_W: usize = 1080;

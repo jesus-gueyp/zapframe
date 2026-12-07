@@ -16,6 +16,7 @@ schemars = "1"
 clap = { version = "4", features = ["derive"] }
 zf-core = { path = "crates/zf-core" }
 zf-scene = { path = "crates/zf-scene" }
+zf-sprite = { path = "crates/zf-sprite" }
 zf-project = { path = "crates/zf-project" }
 zf-doctor = { path = "crates/zf-doctor" }
 zf-render = { path = "crates/zf-render" }

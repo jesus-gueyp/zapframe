@@ -1,0 +1,52 @@
+{
+  "version": 0,
+  "name": "sprite-parts",
+  "canvas": { "internal_w": 270, "internal_h": 480, "scale": 4, "fps": 30, "duration_s": 6.0 },
+  "seed": 1,
+  "palette": ["#05060f", "#2e2a3a", "#5a566a", "#8c88a0", "#c4c0d4", "#e8a0a8", "#ffe070"],
+  "layers": [
+    { "type": "rect", "id": "ground", "x0": 0, "y0": 0, "x1": 270, "y1": 480, "color": "#05060f" },
+    { "type": "sprite_instance", "id": "cat", "sprite": "cat", "x": 120, "y": 300, "anchor": "bottom_left",
+      "breath": { "rows": [6, 14], "amplitude_px": 1, "period_s": 3.0 } }
+  ],
+  "sprites": [
+    {
+      "id": "cat",
+      "materials": { "fur": { "ramp": [1, 2, 3, 4] } },
+      "legend": { ".": null, "d": "fur.0", "o": "fur.1", "m": "fur.2", "l": "fur.3", "e": 6, "n": "#e8a0a8" },
+      "details": ["e", "n"],
+      "outline": { "color": 0 },
+      "anchors": { "head": [10, 4], "tail_root": [4, 15], "foot": [11, 15] },
+      "parts": [
+        { "id": "body", "at": [5, 6], "grid": [
+          "...ooooo...",
+          "..oooooooo.",
+          ".ooommmooom",
+          ".oommmmmooo",
+          "ooommllmmoo",
+          "ooommllmmoo",
+          "oooommmmooo",
+          "ooooommooo.",
+          "ooooooooooo",
+          ".dddddddddd"
+        ] },
+        { "id": "head", "at": [8, 0], "z": 1, "grid": [
+          "d.....d..",
+          "dd...dd..",
+          "domoomod.",
+          "ooeoooeoo",
+          "ooooonooo",
+          ".ooooooo.",
+          "..ooooo.."
+        ] },
+        { "id": "tail", "at": [0, 13], "z": 2, "grid": [
+          "..oo...",
+          ".ooo...",
+          "oomo...",
+          "ooooooo",
+          ".ddddd."
+        ] }
+      ]
+    }
+  ]
+}
