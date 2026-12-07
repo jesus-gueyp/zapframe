@@ -429,7 +429,9 @@ fn with_overlay(patch: Value) -> Value {
 fn overlay_parses_with_defaults_and_validates() {
     let v = with_overlay(json!({}));
     let scene = parse_str(&v.to_string()).expect("parses").data;
-    let zf_scene::Overlay::Text(t) = &scene.overlays[0];
+    let zf_scene::Overlay::Text(t) = &scene.overlays[0] else {
+        panic!("a text overlay");
+    };
     assert_eq!((t.opacity, t.shadow), (1.0, true));
     validate(&scene).expect("valid");
     assert!(
@@ -529,6 +531,77 @@ fn overlay_id_unique_across_layers_and_overlays() {
     let first = v["overlays"][0].clone();
     v["overlays"].as_array_mut().unwrap().push(first);
     find(&errors(&v), "scene.overlay.duplicate_id", "/overlays/1/id");
+}
+
+fn with_hook(patch: Value) -> Value {
+    let mut v = fixture();
+    let mut o = json!({
+        "type": "hook", "id": "hook", "text": "¿Sabías esto?", "y_px": 520, "size_px": 96,
+        "color": "#fff1dc", "start_s": 0.0, "end_s": 3.0
+    });
+    for (k, val) in patch.as_object().unwrap() {
+        o[k] = val.clone();
+    }
+    v["overlays"] = json!([o]);
+    v
+}
+
+#[test]
+fn hook_parses_with_defaults_and_validates() {
+    let scene = parse_str(&with_hook(json!({})).to_string())
+        .expect("parses")
+        .data;
+    let zf_scene::Overlay::Hook(h) = &scene.overlays[0] else {
+        panic!("a hook overlay");
+    };
+    assert_eq!(h.entrance, zf_scene::Entrance::Pop);
+    assert_eq!(h.outline, "#000000");
+    assert_eq!(h.backing.as_deref(), Some("#000000"));
+    assert_eq!(h.backing_opacity, 0.6);
+    validate(&scene).expect("valid");
+    for e in ["pop", "slam", "typewriter", "slide"] {
+        assert!(errors(&with_hook(json!({"entrance": e}))).is_empty(), "{e}");
+    }
+    assert!(errors(&with_hook(json!({"backing": null}))).is_empty());
+}
+
+#[test]
+fn hook_rejects_bad_fields_with_their_paths() {
+    find(
+        &errors(&with_hook(json!({"entrance": "spin"}))),
+        "scene.unknown_value",
+        "/overlays/0/entrance",
+    );
+    for s in [47, 161] {
+        find(
+            &errors(&with_hook(json!({"size_px": s}))),
+            "scene.overlay.size_px",
+            "/overlays/0/size_px",
+        );
+    }
+    assert!(errors(&with_hook(json!({"size_px": 160}))).is_empty());
+    for f in ["outline", "backing", "color"] {
+        find(
+            &errors(&with_hook(json!({f: "#fff"}))),
+            "scene.overlay.color",
+            &format!("/overlays/0/{f}"),
+        );
+    }
+    find(
+        &errors(&with_hook(json!({"backing_opacity": 1.5}))),
+        "scene.overlay.opacity",
+        "/overlays/0/backing_opacity",
+    );
+    find(
+        &errors(&with_hook(json!({"text": " "}))),
+        "scene.overlay.text_empty",
+        "/overlays/0/text",
+    );
+    find(
+        &errors(&with_hook(json!({"end_s": 9.0}))),
+        "scene.overlay.time",
+        "/overlays/0/end_s",
+    );
 }
 
 /// Like `mutated`, but also creates the key when it is absent (for new optional fields).

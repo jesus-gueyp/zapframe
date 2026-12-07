@@ -13,10 +13,11 @@ Delivery: ask-on-risk; one PR at the end (user granted commit/PR/merge permissio
 ## Tasks
 - T1 S1 S2 S6 `zapframe draft`: draft profile 540x960 at 60 fps, full clip or `--start/--end`, without the master's heavy passes, timing reported, contact sheet; draft loop measured against 15 s. Route: inline. Status: done (288e8c2 60 fps; draft command in the T1+T2 commit).
 - T2 S1 S3 preview: HyperFrames draft project embedding the draft video plus overlays, `hyperframes preview` in the background, URL and T3 detection in the envelope, stop command; preview opened in the T3 panel. Route: inline. Status: done (T1+T2 commit).
-- T3 S1 S5 `hook` overlay: pop, slam, typewriter, slide entrances, pixel font with outline and backing, draft variants to compare hooks. Route: inline. Status: pending.
+- T3 S1 S5 `hook` overlay: pop, slam, typewriter, slide entrances, pixel font with outline and backing, draft variants to compare hooks. Route: inline. Status: done (T3 commit).
 - T4 S1 S4 safe zones: researched, dated per-network UI zones; preview guides with toggles; `validate` warnings for text in a zone. Route: inline (research delegated). Status: pending.
 - T5 S1 close: docs, README/PLAN, CI, exit-criteria evidence. Route: inline. Status: pending.
 
 ## Log
 - L1 2026-12-06 User: "Adelante, arranca" (start M4 after M3 merged). Choices in S3-S6.
 - L2 2026-12-06 T1+T2 evidence: m1-skeleton full 10 s draft total 3.3 s (render+encode 2.3, contact 0.1, verify 0.2, preview 0.7) vs 19.7 s for `render --profile draft`; Studio opened in the T3 panel via preview_open showing the video track and the live text track. HF spawns set HYPERFRAMES_NO_TELEMETRY, DO_NOT_TRACK, HYPERFRAMES_NO_UPDATE_CHECK. Workspace tests 361 passed.
+- L3 2026-12-06 T3 evidence: `hook` overlay (pop/slam/typewriter/slide, 16-offset hard outline, rgba backing, sizes 48-160); draft writes hook-<entrance>.html variants listed by Studio; thumbnails of the 4 variants checked; final render of a hook scene verified 12/12 with the hook visible. Plain enum unknown values now report `scene.unknown_value` at the field path (was .../field/type). Workspace tests 365 passed.

@@ -59,6 +59,7 @@ fn refine(text: &str, path: &str, err: &serde_json::Error) -> Issue {
         ("lights", "directional") => variant!(Directional),
         ("lights", "point") => variant!(Point),
         ("overlays", "text") => variant!(TextOverlay),
+        ("overlays", "hook") => variant!(HookOverlay),
         _ => None,
     };
     match found {
@@ -135,6 +136,21 @@ fn convert(path: &str, err: &serde_json::Error) -> Issue {
     }
     if msg.starts_with("unknown variant `") {
         let allowed = &q[1.min(q.len())..];
+        let list = allowed
+            .iter()
+            .map(|a| format!("`{a}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // A plain enum field (`entrance`) names the field; a tagged element its `type`.
+        let field = path.rsplit('/').next().unwrap_or("");
+        if !field.is_empty() && field != "type" && field.parse::<usize>().is_err() {
+            return Issue::new(
+                "scene.unknown_value",
+                path.to_string(),
+                msg.clone(),
+                format!("Set `{field}` to one of: {list}."),
+            );
+        }
         return Issue::new(
             "scene.unknown_type",
             join(path, "type"),

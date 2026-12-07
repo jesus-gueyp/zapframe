@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use zf_core::{Issue, Outcome, Reported};
 use zf_export::OverlaySeq;
-use zf_scene::Scene;
+use zf_scene::{Entrance, Overlay, Scene};
 
 /// File name pattern HyperFrames writes (1-based).
 const PATTERN: &str = "frame_%06d.png";
@@ -48,22 +48,54 @@ pub fn write_project(scene: &Scene, dir: &Path) -> Result<(), Issue> {
 }
 
 /// Write a draft preview project into `dir` (created if needed): `video` (a file name inside
-/// `dir`, 60 fps) plays scene time `start_s..end_s` under the live text overlays.
+/// `dir`, 60 fps) plays scene time `start_s..end_s` under the live overlays. When the scene has a
+/// `hook`, one more composition per entrance (`hook-pop.html`, ...) shows every hook with that
+/// entrance, to compare them in the Studio; their file names are returned.
 pub fn write_draft_project(
     scene: &Scene,
     dir: &Path,
     video: &str,
     start_s: f64,
     end_s: f64,
-) -> Result<(), Issue> {
-    let layout = composition::Layout {
-        id: "draft",
-        video: Some(video),
-        start_s,
-        end_s,
-        fps: 60,
-    };
-    write_files(scene, dir, &layout)
+) -> Result<Vec<String>, Issue> {
+    fn layout<'a>(
+        id: &'a str,
+        video: &'a str,
+        (start_s, end_s): (f64, f64),
+        entrance: Option<Entrance>,
+    ) -> composition::Layout<'a> {
+        composition::Layout {
+            id,
+            video: Some(video),
+            start_s,
+            end_s,
+            fps: 60,
+            entrance,
+        }
+    }
+    let window = (start_s, end_s);
+    write_files(scene, dir, &layout("draft", video, window, None))?;
+    // Variants of an earlier draft must not outlive the hook.
+    for e in Entrance::ALL {
+        let _ = fs::remove_file(dir.join(format!("hook-{}.html", e.name())));
+    }
+    let has_hook = scene.overlays.iter().any(|o| matches!(o, Overlay::Hook(_)));
+    if !has_hook {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for e in Entrance::ALL {
+        let id = format!("hook-{}", e.name());
+        let file = format!("{id}.html");
+        let path = dir.join(&file);
+        fs::write(
+            &path,
+            composition::html(scene, &layout(&id, video, window, Some(e))),
+        )
+        .map_err(|err| io_issue(&path, "write", &err))?;
+        files.push(file);
+    }
+    Ok(files)
 }
 
 fn write_files(scene: &Scene, dir: &Path, layout: &composition::Layout<'_>) -> Result<(), Issue> {
@@ -424,6 +456,7 @@ mod tests {
             start_s: 2.0,
             end_s: 5.0,
             fps: 60,
+            entrance: None,
         };
         let h = composition::html(&s, &l);
         for needle in [
@@ -471,5 +504,90 @@ mod tests {
     fn missing_binary_fails_preview_with_a_code() {
         let e = start_preview(Path::new("/nonexistent/bin"), Path::new("/tmp"), None).unwrap_err();
         assert_eq!(e[0].code, "preview.hyperframes_missing");
+    }
+
+    fn hook_scene(entrance: &str) -> Scene {
+        scene(
+            serde_json::json!([{"type":"hook","id":"h","text":"Hi!","y_px":520,"size_px":96,"color":"#ffd166","entrance":entrance,"start_s":0.5,"end_s":3}]),
+            6.0,
+            60,
+        )
+    }
+
+    #[test]
+    fn hook_has_outline_backing_and_each_entrance() {
+        let cases = [
+            (
+                "pop",
+                "tl.fromTo('#ov0 .hk-box', { scale: 0 }, { scale: 1, duration: 0.35, ease: 'back.out(2.2)' }, 0.5);",
+            ),
+            (
+                "slam",
+                "tl.fromTo('#ov0 .hk-box', { scale: 2.2 }, { scale: 1, duration: 0.18, ease: 'power4.in' }, 0.5);",
+            ),
+            (
+                "typewriter",
+                "tl.set('#ov0 .ch:nth-child(3)', { opacity: 1 }, 0.625);",
+            ),
+            (
+                "slide",
+                "tl.fromTo('#ov0 .hk-box', { x: -1080 }, { x: 0, duration: 0.4, ease: 'power3.out' }, 0.5);",
+            ),
+        ];
+        for (e, needle) in cases {
+            let s = hook_scene(e);
+            let h = composition::html(&s, &composition::Layout::overlay(&s));
+            for n in [
+                needle,
+                "data-entrance=\"",
+                "background: rgba(0, 0, 0, 0.6)",
+                "6px 0px 0 #000000",
+                "tl.set('#ov0', { opacity: 1 }, 0.5);",
+                "tl.to('#ov0', { opacity: 0, duration: 0.15, ease: 'none' }, 2.85);",
+            ] {
+                assert!(h.contains(n), "{e}: missing `{n}` in:\n{h}");
+            }
+        }
+        // Slam lands with a shake that settles at x 0.
+        let s = hook_scene("slam");
+        let h = composition::html(&s, &composition::Layout::overlay(&s));
+        assert!(
+            h.contains("tl.to('#ov0 .hk-box', { x: 0, duration: 0.05, ease: 'none' }, 0.83);"),
+            "{h}"
+        );
+        // Typewriter: one span per letter.
+        let s = hook_scene("typewriter");
+        let h = composition::html(&s, &composition::Layout::overlay(&s));
+        assert!(h.contains(
+            "<span class=\"ch\">H</span><span class=\"ch\">i</span><span class=\"ch\">!</span>"
+        ));
+    }
+
+    #[test]
+    fn draft_project_writes_one_variant_per_entrance_only_with_a_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = hook_scene("pop");
+        let files = write_draft_project(&s, dir.path(), "pixel.mp4", 0.0, 6.0).unwrap();
+        assert_eq!(
+            files,
+            [
+                "hook-pop.html",
+                "hook-slam.html",
+                "hook-typewriter.html",
+                "hook-slide.html"
+            ]
+        );
+        let slide = std::fs::read_to_string(dir.path().join("hook-slide.html")).unwrap();
+        assert!(slide.contains("data-composition-id=\"hook-slide\""));
+        assert!(slide.contains("window.__timelines['hook-slide'] = tl;"));
+        assert!(slide.contains("data-entrance=\"slide\""));
+        // A scene without a hook clears stale variants.
+        let plain = scene(serde_json::json!([]), 6.0, 60);
+        assert!(
+            write_draft_project(&plain, dir.path(), "pixel.mp4", 0.0, 6.0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!dir.path().join("hook-slide.html").exists());
     }
 }

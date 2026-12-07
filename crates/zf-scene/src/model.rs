@@ -712,6 +712,8 @@ fn default_shadow_strength() -> f64 {
 pub enum Overlay {
     /// Wrapped, centred text in the bundled pixel font.
     Text(TextOverlay),
+    /// A hook title: big outlined text on a backing box that enters with an animation.
+    Hook(HookOverlay),
 }
 
 impl Overlay {
@@ -719,8 +721,88 @@ impl Overlay {
     pub fn id(&self) -> &str {
         match self {
             Overlay::Text(o) => &o.id,
+            Overlay::Hook(o) => &o.id,
         }
     }
+}
+
+/// How a `hook` overlay enters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Entrance {
+    /// Scales up from nothing with a small overshoot.
+    #[default]
+    Pop,
+    /// Drops in from twice its size and lands with a short shake.
+    Slam,
+    /// Letters appear one by one.
+    Typewriter,
+    /// Slides in from the left edge.
+    Slide,
+}
+
+impl Entrance {
+    pub const ALL: [Entrance; 4] = [
+        Entrance::Pop,
+        Entrance::Slam,
+        Entrance::Typewriter,
+        Entrance::Slide,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Entrance::Pop => "pop",
+            Entrance::Slam => "slam",
+            Entrance::Typewriter => "typewriter",
+            Entrance::Slide => "slide",
+        }
+    }
+}
+
+/// `hook` overlay: the title that has to stop the scroll in the first seconds. Coordinates are in
+/// the 1080x1920 output; the text wraps inside the same 840 px column as `text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookOverlay {
+    /// Unique id across layers and overlays.
+    pub id: String,
+    /// Text to show; must not be empty.
+    pub text: String,
+    /// Output y of the block's centre, 0 to 1920.
+    pub y_px: f64,
+    /// Font size in output pixels, 48 to 160.
+    pub size_px: u32,
+    /// Text colour as `#rrggbb` (need not be in the palette).
+    pub color: String,
+    /// Hard pixel outline colour as `#rrggbb`. Defaults to black.
+    #[serde(default = "default_outline")]
+    pub outline: String,
+    /// Backing box colour as `#rrggbb`, or `null` for no box. Defaults to black.
+    #[serde(default = "default_backing")]
+    pub backing: Option<String>,
+    /// Backing box opacity from 0 to 1. Defaults to 0.6.
+    #[serde(default = "default_backing_opacity")]
+    pub backing_opacity: f64,
+    /// Entrance animation. Defaults to `pop`.
+    #[serde(default)]
+    pub entrance: Entrance,
+    /// Time the entrance starts (seconds).
+    pub start_s: f64,
+    /// Time the hook has finished fading out (seconds); `start_s < end_s <= duration_s`.
+    pub end_s: f64,
+}
+
+fn default_outline() -> String {
+    "#000000".to_string()
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn default_backing() -> Option<String> {
+    Some("#000000".to_string())
+}
+
+fn default_backing_opacity() -> f64 {
+    0.6
 }
 
 /// `text` overlay. Coordinates are in the 1080x1920 output, not the internal canvas. The text wraps

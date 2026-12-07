@@ -51,6 +51,9 @@ pub struct DraftReport {
     pub encode: EncodeReport,
     pub timings: DraftTimings,
     pub verify: VerifyReport,
+    /// When the scene has a hook: one composition per entrance (`hook-pop.html`, ...) in the
+    /// project, listed in the Studio's Compositions panel to compare them.
+    pub hook_variants: Vec<String>,
     /// The preview server, unless `--no-preview` or HyperFrames is unavailable (then a warning).
     pub preview: Option<Preview>,
     /// Running inside T3 Code: the agent opens `preview.studio_url` in the side panel.
@@ -205,7 +208,7 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
         f64::from(range.start) / f64::from(c.fps),
         f64::from(range.end) / f64::from(c.fps),
     );
-    zf_hyperframes::write_draft_project(&scene, &dir, VIDEO, start_s, end_s)
+    let hook_variants = zf_hyperframes::write_draft_project(&scene, &dir, VIDEO, start_s, end_s)
         .map_err(|i| vec![i])?;
     let t_preview = Instant::now();
     let preview = if args.preview {
@@ -246,6 +249,7 @@ pub fn draft(args: DraftArgs<'_>) -> Outcome<DraftReport> {
                 total_s: t0.elapsed().as_secs_f64(),
             },
             verify,
+            hook_variants,
             preview,
             t3: std::env::var_os("T3CODE_THREAD_ID").is_some(),
         },
@@ -287,6 +291,12 @@ pub fn human(r: &DraftReport) -> String {
         r.timings.total_s,
         r.contact_sheet.display(),
     );
+    if !r.hook_variants.is_empty() {
+        s.push_str(&format!(
+            "\n  hook variants (Studio compositions): {}",
+            r.hook_variants.join(", ")
+        ));
+    }
     if let Some(p) = &r.preview {
         s.push_str(&format!("\n  preview ({}): {}", p.state, p.studio_url));
         if r.t3 {
