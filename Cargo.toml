@@ -23,6 +23,10 @@ zf-render = { path = "crates/zf-render" }
 zf-export = { path = "crates/zf-export" }
 zf-hyperframes = { path = "crates/zf-hyperframes" }
 zf-audio = { path = "crates/zf-audio" }
+zf-mcp = { path = "crates/zf-mcp" }
+zf-agents = { path = "crates/zf-agents" }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt", "io-std", "process"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
