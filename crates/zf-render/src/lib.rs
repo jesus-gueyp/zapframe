@@ -285,6 +285,27 @@ impl Renderer {
         self.render_range(frames, true, sink)
     }
 
+    /// Render frames `frames` in order (RGBA8 1080x1920, pipelined readback, no QA), positioning
+    /// the simulation at `frames.start` first. Used by drafts of a time window.
+    pub fn render_frames(
+        &mut self,
+        frames: Range<u32>,
+        sink: &mut FrameSink<'_>,
+    ) -> Result<(), Vec<Issue>> {
+        if frames.is_empty() || frames.end > self.data.frames {
+            return Err(vec![Issue::new(
+                "render.frame_range",
+                "",
+                format!(
+                    "frames {}..{} are not a non-empty range in 0..{}",
+                    frames.start, frames.end, self.data.frames
+                ),
+                "Ask for frames below the scene's frame count.",
+            )]);
+        }
+        self.render_range(frames, false, &mut |n, rgba, _| sink(n, rgba))
+    }
+
     /// A QA meter sized for this scene's frames.
     pub fn qa_meter(&self) -> QaMeter {
         QaMeter::new(self.data.width, self.data.height, self.data.scale)

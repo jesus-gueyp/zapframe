@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
+mod draft_cmd;
 mod frame_cmd;
 mod reference_cmd;
 mod render_cmd;
@@ -56,6 +57,31 @@ enum Command {
         /// Keep the intermediate work directory (overlay project and frames).
         #[arg(long)]
         keep_work: bool,
+    },
+    /// Fast review loop: render the pixel layer at 540x960 and 60 fps (whole clip or a
+    /// `--start`/`--end` window; no overlay render, no QA passes) into a HyperFrames project at
+    /// `<out>/<name>-draft/` that plays it under the live text overlays, write a contact sheet, and
+    /// serve the project with `hyperframes preview` in the background. Inside T3 Code the agent
+    /// opens the reported `studio_url` in the side panel. `--stop` stops that preview server.
+    Draft {
+        scene: PathBuf,
+        #[arg(long, default_value = "out")]
+        out: PathBuf,
+        /// Window start in seconds (default 0).
+        #[arg(long, conflicts_with = "stop")]
+        start: Option<f64>,
+        /// Window end in seconds (default: the scene's duration).
+        #[arg(long, conflicts_with = "stop")]
+        end: Option<f64>,
+        /// Write the project and video but do not start the preview server.
+        #[arg(long, conflicts_with = "stop")]
+        no_preview: bool,
+        /// Preferred preview port.
+        #[arg(long, conflicts_with = "stop")]
+        port: Option<u16>,
+        /// Stop the preview server of this scene's draft instead of drafting.
+        #[arg(long)]
+        stop: bool,
     },
     /// Render one frame of the pixel layer (no text overlays, no encode) to a PNG, through the same
     /// renderer path as `render` (simulations replay, loop crossfade included). Use it to check a
@@ -372,6 +398,29 @@ fn main() -> ExitCode {
                 keep_work,
             }));
             emit(cli.json, &env, render_cmd::human)
+        }
+        Command::Draft {
+            scene,
+            out,
+            start,
+            end,
+            no_preview,
+            port,
+            stop,
+        } => {
+            if stop {
+                let env = Envelope::from_outcome(draft_cmd::stop(&scene, &out));
+                return emit(cli.json, &env, draft_cmd::human_stop);
+            }
+            let env = Envelope::from_outcome(draft_cmd::draft(draft_cmd::DraftArgs {
+                scene: &scene,
+                out: &out,
+                start,
+                end,
+                preview: !no_preview,
+                port,
+            }));
+            emit(cli.json, &env, draft_cmd::human)
         }
         Command::Frame {
             scene,
