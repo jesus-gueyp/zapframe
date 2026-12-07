@@ -1529,9 +1529,37 @@ impl Validator<'_> {
     fn overlays(&mut self) {
         let duration = self.scene.canvas.duration_s;
         for (i, o) in self.scene.overlays.iter().enumerate() {
-            let Overlay::Text(t) = o;
             let at = |f: &str| format!("/overlays/{i}/{f}");
-            if t.text.trim().is_empty() {
+            // (text, y, size, size range, start, end, opacity, colours)
+            let (text, y_px, size_px, sizes, start_s, end_s, opacity, colors) = match o {
+                Overlay::Text(t) => (
+                    &t.text,
+                    t.y_px,
+                    t.size_px,
+                    24..=120,
+                    t.start_s,
+                    t.end_s,
+                    ("opacity", t.opacity),
+                    vec![("color", &t.color)],
+                ),
+                Overlay::Hook(h) => {
+                    let mut c = vec![("color", &h.color), ("outline", &h.outline)];
+                    if let Some(b) = &h.backing {
+                        c.push(("backing", b));
+                    }
+                    (
+                        &h.text,
+                        h.y_px,
+                        h.size_px,
+                        48..=160,
+                        h.start_s,
+                        h.end_s,
+                        ("backing_opacity", h.backing_opacity),
+                        c,
+                    )
+                }
+            };
+            if text.trim().is_empty() {
                 self.err(
                     "scene.overlay.text_empty",
                     at("text"),
@@ -1539,47 +1567,64 @@ impl Validator<'_> {
                     "Write the text to show, or remove the overlay.",
                 );
             }
-            if !(24..=120).contains(&t.size_px) {
+            if !sizes.contains(&size_px) {
+                let (lo, hi) = (sizes.start(), sizes.end());
                 self.err(
                     "scene.overlay.size_px",
                     at("size_px"),
-                    format!("size_px {} is outside 24..120", t.size_px),
-                    "Set `size_px` between 24 and 120.",
+                    format!("size_px {size_px} is outside {lo}..{hi}"),
+                    format!("Set `size_px` between {lo} and {hi}."),
                 );
             }
-            if !(0.0..=1920.0).contains(&t.y_px) {
+            if !(0.0..=1920.0).contains(&y_px) {
                 self.err(
                     "scene.overlay.y_px",
                     at("y_px"),
-                    format!("y_px {} is outside 0..1920", t.y_px),
+                    format!("y_px {y_px} is outside 0..1920"),
                     "Set `y_px` (the text centre, in 1080x1920 output pixels) between 0 and 1920.",
                 );
             }
-            if !(t.start_s >= 0.0 && t.start_s < t.end_s && t.end_s <= duration) {
+            if !(start_s >= 0.0 && start_s < end_s && end_s <= duration) {
                 self.err(
                     "scene.overlay.time",
                     at("end_s"),
                     format!(
-                        "times {}..{} s do not satisfy 0 <= start_s < end_s <= {duration}",
-                        t.start_s, t.end_s
+                        "times {start_s}..{end_s} s do not satisfy 0 <= start_s < end_s <= {duration}"
                     ),
                     format!("Set `start_s` and `end_s` so that 0 <= start_s < end_s <= {duration} (the scene duration)."),
                 );
             }
-            if !(0.0..=1.0).contains(&t.opacity) {
+            let (field, value) = opacity;
+            if !(0.0..=1.0).contains(&value) {
                 self.err(
                     "scene.overlay.opacity",
-                    at("opacity"),
-                    format!("opacity {} is outside 0..1", t.opacity),
-                    "Set `opacity` between 0 and 1.",
+                    at(field),
+                    format!("{field} {value} is outside 0..1"),
+                    format!("Set `{field}` between 0 and 1."),
                 );
             }
-            if parse_hex(&t.color).is_none() {
-                self.err(
-                    "scene.overlay.color",
-                    at("color"),
-                    format!("`{}` is not a valid colour", t.color),
-                    "Write the colour as `#rrggbb` with six hex digits; it need not be in the palette.",
+            for (field, color) in colors {
+                if parse_hex(color).is_none() {
+                    self.err(
+                        "scene.overlay.color",
+                        at(field),
+                        format!("`{color}` is not a valid colour"),
+                        "Write the colour as `#rrggbb` with six hex digits; it need not be in the palette.",
+                    );
+                }
+            }
+            let hits = crate::safe_zones::covered_by(o);
+            if !hits.is_empty() {
+                let list = hits
+                    .iter()
+                    .map(|(z, c)| format!("{} ({})", z.name, c.what))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.warn(
+                    "scene.overlay.safe_zone",
+                    at("y_px"),
+                    format!("the text may be covered by the app UI on {list}"),
+                    "Keep text inside x 120-780, y 288-1248 (free on TikTok, Instagram Reels, YouTube Shorts and Facebook Reels): move `y_px`, shorten the text or lower `size_px`. `zapframe draft` shows the zones as guides.",
                 );
             }
         }

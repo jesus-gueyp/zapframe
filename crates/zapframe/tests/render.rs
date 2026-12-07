@@ -67,7 +67,8 @@ fn render_draft_without_overlays_verifies_and_is_deterministic() {
         panic!("render failed: {a}");
     }
     assert_eq!(a["data"]["frames"], 300);
-    assert_eq!(a["data"]["output_frames"], 150);
+    // Drafts are 60 fps like the final export: every scene frame is delivered.
+    assert_eq!(a["data"]["output_frames"], 300);
     assert_eq!(a["data"]["verify"]["passed"], true);
     assert!(a["data"]["overlay_sha256"].is_null());
     // Render QA: flicker measured over every frame pair, no seam for a clip that does not loop,
@@ -113,7 +114,8 @@ fn render_draft_of_a_30fps_scene_verifies() {
         panic!("render failed: {v}");
     }
     assert_eq!(v["data"]["frames"], 150);
-    assert_eq!(v["data"]["output_frames"], 150);
+    // A 30 fps scene is delivered at the draft's 60 fps: each frame shown twice.
+    assert_eq!(v["data"]["output_frames"], 300);
     assert_eq!(v["data"]["verify"]["passed"], true);
     // `verify` reads output_frames from the sibling report.
     let mp4 = out.join("m1-skeleton-draft.mp4");
@@ -134,7 +136,7 @@ fn render_draft_of_a_30fps_scene_verifies() {
             "--profile".as_ref(),
             "draft".as_ref(),
             "--frames".as_ref(),
-            "151".as_ref(),
+            "301".as_ref(),
             mp4.as_os_str(),
         ],
         &[],

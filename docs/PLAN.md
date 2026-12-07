@@ -5,7 +5,7 @@ The host AI agent (Claude Code, Codex, OpenCode, Pi, …) orchestrates the work 
 skills and subagents. A Rust engine does the heavy lifting: GPU rendering, simulation, audio DSP,
 HyperFrames composition, export, metadata hygiene and the social package.
 
-Status: M3 (sprites) done on 2026-12-06; see §7. Decisions are recorded in `docs/adr/`.
+Status: M4 (HyperFrames bridge) done on 2026-12-06; see §7. Decisions are recorded in `docs/adr/`.
 
 ## 1. Decisions taken (with the user, 2026-12-04)
 
@@ -78,7 +78,7 @@ Every phase writes to `.zapframe/project.json`, so any agent or session can resu
    - the hook;
    - **sound: ambience, music and/or voice** (if voice: who records it, the dialogue script, the FX preset);
    - ending and call to action.
-4. **Drafts in the loop.** After each block of answers: `zapframe draft` → a 540×960, 30 fps, few-seconds preview plus a contact sheet. It is opened in the **T3 side panel** when the `t3-code` MCP is present (the skill calls `preview_open` on the HyperFrames preview URL); otherwise the URL and file path are printed. The user confirms the interpretation before the next block.
+4. **Drafts in the loop.** After each block of answers: `zapframe draft` → a 540×960, 60 fps preview (the whole clip, or a `--start`/`--end` window) plus a contact sheet, in a HyperFrames project served by `hyperframes preview`. It is opened in the **T3 side panel** when the `t3-code` MCP is present (the skill calls `preview_open` on the HyperFrames preview URL); otherwise the URL and file path are printed. The user confirms the interpretation before the next block.
 5. **Build.** Subagents per tier:
    - scene author (balanced), sprite artist (deep), animator (balanced), sound designer (balanced);
    - QA validator (fast for metrics, deep for judgement).
@@ -128,7 +128,7 @@ All profiles are 1080×1920 at 60 fps, H.264 High, yuv420p, BT.709 tags, closed 
 |---|---|---|---|
 | `master` | 16 Mbps VBR (max 20 Mbps) | 320 kbps | Archive and YouTube. |
 | `social` | 12 Mbps VBR (max 16 Mbps) | 256 kbps | Fits the Instagram limit (≤ 25 Mbps VBR, ≤ 300 MB), the TikTok limit (23–60 fps, ≤ 4 GB) and Facebook Reels (24–60 fps). |
-| `draft` | 540×960, 30 fps, CRF 28 | 128 kbps | Review loops. |
+| `draft` | 540×960, 60 fps, CRF 28 | 128 kbps | Review loops (60 fps like the final export, decided 2026-12-06). |
 
 Pixel art compresses very well, so the target bitrate is enforced through `nal-hrd`/VBV and the high-frequency palette edges survive platform re-encodes.
 
@@ -158,7 +158,7 @@ A walking skeleton comes first: every later milestone deepens one stage of a pip
 | M1 | **Walking skeleton**: a tiny scene → wgpu flat render → ffmpeg 60 fps MP4 → scrub → verify, plus a minimal HyperFrames text layer | 10 s 1080×1920 at 60 fps exported on all 3 OS; verify passes; frame-exact determinism on the same machine |
 | M2 | Render core: lights, normals, shadows, palette/dither, wave, fluid, particle and cloth sims | The 3 north-star clips reviewed and approved by the user; flicker metric under threshold; ≥ 60 fps internal render on an M-series Mac. **Done 2026-12-05.** Lake, campfire knight and rain window approved by the user. Whole-clip QA on an Apple M4 (lake / campfire / rain): flicker 0.0082 / 0.0076 / 0.0003, threshold 0.015 (`qa.flicker`: share of static cells, i.e. pre-quantisation colour moving under 1/255 in sqrt space, whose palette colour changes); loop seam 0.76 / 1.15 / 0.86 times the median frame step, threshold 2.0 (`qa.loop_seam`); internal render 956 / 461 / 946 fps (`timings.internal_fps`). Both QA checks fail `render` and `verify` over threshold. |
 | M3 | `zf-sprite` DSL, rig and import; character library seed (seated figure, standing figure, animals) | An agent authors a new character from a text brief that passes QA within 2 correction rounds. **Done 2026-12-06.** Text-only authoring was judged insufficient after three spike rounds, so the user chose briefs plus their own reference images or videos (`sprite import`, `sprite reference`), hand correction and a rig. Library seed approved by the user: cat (`cat-lick`), two macaws (`macaws`, approved after 1 correction round), seated person (`seated`, 2 rounds) and walking person (`walking`, 2 rounds), each passing render QA (`verify` 13/13). Log: `odd/tasks/m3-sprites.md`. |
-| M4 | HyperFrames bridge: drafts, preview server, T3 panel, hook titles, safe-zone overlays | Draft loop under 15 s per iteration; preview opens in T3 |
+| M4 | HyperFrames bridge: drafts, preview server, T3 panel, hook titles, safe-zone overlays | Draft loop under 15 s per iteration; preview opens in T3. **Done 2026-12-06.** `zapframe draft` renders the pixel layer only (540x960, 60 fps, no overlay render or QA passes) into a HyperFrames project served by `hyperframes preview`: the 10 s `m1-skeleton` drafts in 3.3 s total on an Apple M4 (render+encode 2.3 s, preview start 0.7 s) against 19.7 s for `render --profile draft`. The Studio opened in the T3 Code side panel (the CLI reports `t3` and `studio_url`; the agent opens the panel) with the video track, live text and hook tracks, and one guide track per network. `hook` overlay with `pop`, `slam`, `typewriter` and `slide` entrances and per-entrance draft variants. Safe zones for TikTok, Instagram Reels, YouTube Shorts and Facebook Reels (sources checked 2026-12-06) as `validate` warnings and draft guides. Log: `odd/tasks/m4-hyperframes.md`. |
 | M5 | Audio: earshot integration, procedural music, voice FX presets, mix, loudness, sync | -16…-14 LUFS, ≤ -1 dBTP; voice FX presets (deep, high, radio, monster, robot) A/B approved by the user |
 | M6 | Orchestration: skills and subagents for 4 runtimes, grilling bank, state machine, review loop, `delegate` fallback | A full run in Claude Code and one other runtime, from prompt to approved video |
 | M7 | Social pack es/en, hook report, assisted publishing in T3 | Packs for 4 networks; upload pages open in the T3 panel with nothing automated |

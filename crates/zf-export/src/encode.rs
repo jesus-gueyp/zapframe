@@ -20,12 +20,10 @@ pub enum Profile {
 }
 
 impl Profile {
-    /// Output frame rate.
+    /// Output frame rate: 60 for every profile, drafts included (a draft shows the motion as the
+    /// final export will).
     pub fn fps(self) -> u32 {
-        match self {
-            Profile::Draft => 30,
-            Profile::Master | Profile::Social => 60,
-        }
+        60
     }
 
     /// Output size in pixels.

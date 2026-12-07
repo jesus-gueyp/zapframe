@@ -20,13 +20,10 @@ pub struct Expect {
 }
 
 impl Expect {
-    /// `frames_at_60fps` is the scene frame count at 60 fps; draft keeps every second frame.
+    /// `frames_at_60fps` is the scene frame count at 60 fps; every profile delivers 60 fps.
     pub fn for_profile(profile: Profile, frames_at_60fps: u32) -> Self {
         let (width, height) = profile.size();
-        let frames = match profile {
-            Profile::Draft => frames_at_60fps.div_ceil(2),
-            _ => frames_at_60fps,
-        };
+        let frames = frames_at_60fps;
         Self {
             profile,
             width,
@@ -51,8 +48,7 @@ impl Expect {
 
 /// Frames the encoder's `fps` filter emits for `frames` scene frames at `scene_fps`:
 /// `frames * profile_fps / scene_fps` rounded half up (ffmpeg's default `round=near`; exact
-/// halves go up, so 60 -> 30 fps keeps ceil(n / 2)). Checked with ffprobe: 301 @60 -> 151,
-/// 151 @30 -> 151, 25 @24 -> 31.
+/// halves go up). Checked with ffprobe: 301 @60 -> 301, 151 @30 -> 302, 25 @24 -> 63.
 pub fn output_frame_count(profile: Profile, scene_fps: u32, frames: u32) -> u32 {
     if scene_fps == 0 {
         return 0;
@@ -557,9 +553,9 @@ mod tests {
 
     #[test]
     fn output_frame_counts() {
-        assert_eq!(output_frame_count(Profile::Draft, 60, 301), 151);
-        assert_eq!(output_frame_count(Profile::Draft, 30, 150), 150);
+        assert_eq!(output_frame_count(Profile::Draft, 60, 301), 301);
+        assert_eq!(output_frame_count(Profile::Draft, 30, 150), 300);
         assert_eq!(output_frame_count(Profile::Master, 60, 600), 600);
-        assert_eq!(output_frame_count(Profile::Draft, 24, 25), 31);
+        assert_eq!(output_frame_count(Profile::Draft, 24, 25), 63);
     }
 }

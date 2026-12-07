@@ -1208,6 +1208,77 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   direction, the prop), run `check`, fix every warning that is not intended, and repeat; two or three rounds is
   normal.
 
+## Overlays and the draft preview
+
+`overlays` sit above the finished pixel art in the 1080x1920 output; HyperFrames renders them (fonts and
+animation in a browser), so their colours need not be in the palette. Two types, both wrapped in an 840 px
+column (120 px side margins), centred on `y_px`, between `start_s` and `end_s`:
+
+- `text`: `size_px` 24 to 120, `color`, `opacity` (default 1), `shadow` (default true). Fades in and out over
+  0.15 s (at most half its length).
+- `hook`: the title that has to stop the scroll in the first seconds. Bold pixel font, `size_px` 48 to 160,
+  `color`, a hard pixel `outline` (default `#000000`, about 6 % of the size) and a `backing` box (default
+  `#000000`, `null` for none) at `backing_opacity` (default 0.6). `entrance` is one of `pop` (scales up from
+  nothing with an overshoot, 0.35 s), `slam` (drops from 2.2x size in 0.18 s and lands with a 0.2 s shake),
+  `typewriter` (letters appear one by one, 1/16 s apart, faster for long text so typing ends within 1.2 s)
+  and `slide` (in from the left edge, 0.4 s); default `pop`. Fades out over 0.15 s.
+
+```json
+{"type": "hook", "id": "hook", "text": "¿Cuánto llevas sin parpadear?", "y_px": 560, "size_px": 96,
+ "color": "#ffd166", "entrance": "slam", "start_s": 0.3, "end_s": 4.0}
+```
+
+### Safe zones
+
+The TikTok, Instagram Reels, YouTube Shorts and Facebook Reels apps draw buttons, captions and tabs over the
+video. `validate` (and every command that loads a scene) warns `scene.overlay.safe_zone` when an overlay's
+text may fall under that UI, naming each network and region. The text box is an estimate (average glyph
+width of the bundled font, greedy word wrap), so a warning near an edge is worth a look in the draft rather
+than a certainty. **The area free on all four is x 120-780, y 288-1248**; keep titles and captions there.
+
+Regions covered by the app UI, in 1080x1920 pixels, checked on 2026-12-06. Every network publishes these
+for ads only; the organic UI has the same bars and rails, so the ad numbers are the conservative choice.
+
+| Network | Top | Bottom | Left | Right | Rail | Source |
+|---|---|---|---|---|---|---|
+| TikTok | 0-240 | 1260-1920 | 0-120 | 960-1080 | x 780-1080, y 840-1260 | [TikTok Ads Help, In-Feed safe zone template](https://ads.tiktok.com/help/article/tiktok-auction-in-feed-ads) |
+| Instagram Reels | 0-269 (14 %) | 1248-1920 (35 %) | 0-65 (6 %) | 960-1080 | (in the right side) | [Meta Ads Guide, Instagram Reels](https://www.facebook.com/business/ads-guide/update/image/instagram-reels) |
+| YouTube Shorts | 0-288 | 1248-1920 | 0-48 | 888-1080 | (the right side) | [Google, Universal Video Ad Safe Zones](https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf) |
+| Facebook Reels | as Instagram | | | | | [Meta Marketing API, Reels ads](https://developers.facebook.com/documentation/ads-commerce/marketing-api/creative/reels-ads) |
+
+Choices where sources disagree: Meta's official side margin is 6 % (65 px), but its button column is about
+120 px wide, so the right side uses 120 px. YouTube's own PDF wins over smaller third-party margins. TikTok
+warns that a long caption or add-ons grow the bottom block. Right-to-left locales mirror TikTok's rail to the
+left.
+
+### Draft preview
+
+`zapframe draft <scene> [--out out] [--start S] [--end E] [--no-preview] [--port N]` is the review loop. It
+renders the pixel layer of the whole clip (or the `--start`/`--end` window, snapped to frames) at 540x960 and
+60 fps, without the overlay render and without the QA passes of `render`, and writes a HyperFrames project to
+`<out>/<name>-draft/`: `pixel.mp4`, `contact.png` (six evenly spaced frames, 3x2), and `index.html`, which plays
+the video under the live overlays (shifted into the window). The project also holds one guide track per
+network (`zone-tiktok`, `zone-instagram_reels`, `zone-youtube_shorts`, `zone-facebook_reels`, tinted and
+dashed in the network's colour) and `zone-common` (the shared safe area, green); hide or show each with the
+track's eye in the Studio timeline. When the scene has a `hook`, `variants/hook-pop.html`,
+`variants/hook-slam.html`, `variants/hook-typewriter.html` and `variants/hook-slide.html` show every hook with
+that entrance; open them from the Studio's Compositions panel to compare.
+
+Unless `--no-preview`, it then starts `hyperframes preview` on the project in the background (or reuses the
+running server) and reports `preview.studio_url`. `zapframe draft <scene> --stop` stops that server.
+HyperFrames runs with its telemetry and update check off (`HYPERFRAMES_NO_TELEMETRY`, `DO_NOT_TRACK`,
+`HYPERFRAMES_NO_UPDATE_CHECK`). The JSON result has the paths, `start_s`/`end_s`, `frames` and
+`output_frames`, `timings` (`render_encode_s`, `contact_s`, `verify_s`, `preview_s`, `total_s`), the file
+checks in `verify`, `hook_variants`, `preview` (`state`, `studio_url`, `port`, `pid`) and `t3`.
+
+**Inside T3 Code** (`T3CODE_THREAD_ID` is set) the result has `"t3": true`: the agent opens
+`preview.studio_url` in the side panel with T3's preview tool (zapframe cannot open the panel itself). Elsewhere
+the agent gives the user the URL. A new `draft` of the same scene reuses the running server, which serves the
+new files; reload the panel if it still shows the previous draft.
+
+The full clip of a 10 s scene drafts in about 3.5 s on an Apple M4 (render+encode 2.4 s), against about 20 s
+for `render --profile draft`, which also renders the overlays and runs QA. Use `render` for the deliverable.
+
 ## Simulation buffer and cost
 
 Water, fire and cloth keep their state in one `SIM` storage buffer (`f32` words): the lake's two
