@@ -197,6 +197,49 @@ fn lit_preview_has_a_breath_strip_and_the_same_size_panels() {
 }
 
 #[test]
+fn lit_preview_works_with_a_full_64_colour_palette() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = parts_fixture();
+    scene["lights"] = json!([
+        { "type": "ambient", "id": "amb", "color": "#8c88a0", "strength": 0.4 },
+        { "type": "directional", "id": "key", "dir": [0.5, -0.4, 0.8], "color": "#ffe070", "strength": 0.8 }
+    ]);
+    // Pad the palette to the 64-colour maximum with distinct colours nothing uses.
+    let pal = scene["palette"].as_array_mut().unwrap();
+    let mut n = 0u32;
+    while pal.len() < 64 {
+        let c = json!(format!(
+            "#{:02x}{:02x}{:02x}",
+            3 + n * 4,
+            200 - n * 3,
+            17 + n * 2
+        ));
+        if !pal.contains(&c) {
+            pal.push(c);
+        }
+        n += 1;
+    }
+    let (code, v, out) = preview(dir.path(), &scene);
+    assert_eq!(code, 0, "{v}");
+    let codes: Vec<&str> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    if codes.contains(&"sprite.preview.lit_unavailable") && !v.to_string().contains("palette") {
+        eprintln!("skipping: no GPU adapter for the lit panel");
+        return;
+    }
+    assert_eq!(
+        v["data"]["panels"],
+        json!(["silhouette", "dark", "light", "lit"]),
+        "{v}"
+    );
+    assert_eq!(png_size(&out), (4 * (19 + 4) * 4, 2 * (20 + 4) * 4));
+}
+
+#[test]
 fn breath_rows_count_the_authored_grid_when_there_is_an_outline() {
     use zf_render::{FRAME_BYTES, OUT_W, Renderer};
     // One column, rows a b c d (palette 1..4) with an outline (palette 0): final rows are

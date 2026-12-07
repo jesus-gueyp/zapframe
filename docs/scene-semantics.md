@@ -1183,7 +1183,8 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   480 px per panel; nearest neighbour) with, left to right in the first row: **silhouette** (every opaque cell in one
   dark colour on the light ground: the shape alone), **dark** and **light** (palette colours on a dark and a light
   ground, anchors marked in magenta) and, when the scene has `lights` and a GPU adapter is available, **lit** (the
-  sprite through the real renderer on a mid-grey ground, at the same scale, at its `sprite_instance`'s position and
+  sprite through the real renderer on a mid-grey ground (with a full 64-colour palette, the palette colour closest to
+  that grey), at the same scale, at its `sprite_instance`'s position and
   settings; centred with `dome` normals when the scene has no instance of it). When that instance has a `breath`, a second
   row holds four lit key frames at 0, 1/4, 1/2 and 3/4 of the breath period (the margin around every panel grows to hold
   the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`

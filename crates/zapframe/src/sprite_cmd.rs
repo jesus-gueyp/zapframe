@@ -382,6 +382,27 @@ fn flat_panel(
     Panel { w, h, px }
 }
 
+/// Index of the palette colour closest to [`GROUND`] (squared RGB distance, first on ties);
+/// entries that are not `#rrggbb` are skipped (validation already rejected them).
+fn nearest_to_ground(palette: &[String]) -> u32 {
+    let dist = |hex: &str| -> Option<u32> {
+        let h = hex.strip_prefix('#')?;
+        let c = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+        let rgb = [c(0)?, c(2)?, c(4)?];
+        Some(
+            (0..3)
+                .map(|k| (i32::from(rgb[k]) - i32::from(GROUND[k])).pow(2) as u32)
+                .sum(),
+        )
+    };
+    palette
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| dist(p).map(|d| (d, i)))
+        .min()
+        .map_or(0, |(_, i)| i as u32)
+}
+
 /// The sprite lit by the scene's lights on a mid-grey ground, rendered with the real renderer on a
 /// canvas that holds only this sprite: at its first `sprite_instance`'s position and settings when
 /// the scene has one, else centred with `dome` normals. Returns the rest-pose panel and, when the
@@ -439,12 +460,18 @@ fn lit_panels(
             p.driven_by = None;
         }
     }
-    // Unlit mid-grey ground: a palette colour appended after the scene's own.
-    let ground_index = lone.palette.len() as u32;
-    lone.palette.push(format!(
-        "#{:02x}{:02x}{:02x}",
-        GROUND[0], GROUND[1], GROUND[2]
-    ));
+    // Unlit mid-grey ground: a palette colour appended after the scene's own. A full palette (64,
+    // the scene maximum) has no room for it, so the ground is its existing colour closest to the
+    // grey; adding nothing keeps the lit sprite quantised exactly as in the scene.
+    let ground_index = if lone.palette.len() < 64 {
+        lone.palette.push(format!(
+            "#{:02x}{:02x}{:02x}",
+            GROUND[0], GROUND[1], GROUND[2]
+        ));
+        lone.palette.len() as u32 - 1
+    } else {
+        nearest_to_ground(&lone.palette)
+    };
     lone.layers = vec![
         Layer::Rect(Rect {
             id: "preview-ground".into(),
