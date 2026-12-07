@@ -1,0 +1,18 @@
+[package]
+name = "zf-mcp"
+description = "MCP stdio server that exposes a clap CLI's leaf commands as tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+clap.workspace = true
+zf-core.workspace = true
+rmcp.workspace = true
+tokio.workspace = true
