@@ -638,5 +638,7 @@
  "atmosphere": {
   "color": 40,
   "strength": 0.5
- }
+ },
+  "audio": { "music": { "style": "ambient", "root": "E", "mode": "minor", "tempo_bpm": 70 },
+    "ambience": [{ "id": "city", "want": "distant city traffic at night", "gain_db": -22 }] }
 }

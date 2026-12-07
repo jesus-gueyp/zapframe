@@ -365,5 +365,7 @@
    ],
    "occludes_light": true
   }
- ]
+ ],
+  "audio": { "music": { "style": "ambient", "root": "A", "mode": "minor" },
+    "ambience": [{ "id": "lake", "want": "a calm lake at night, gentle lapping water", "gain_db": -18 }] }
 }

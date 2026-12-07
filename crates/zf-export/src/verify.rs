@@ -17,9 +17,25 @@ pub struct Expect {
     pub height: u32,
     pub fps: u32,
     pub frames: u32,
+    /// The file must carry a soundtrack. Audio checks also run whenever the file has one.
+    pub audio: bool,
+    /// Check loudness and true peak of the audio (off for a draft of a window of the clip).
+    pub loudness: bool,
 }
 
 impl Expect {
+    /// The same expectation, requiring a soundtrack.
+    pub fn with_audio(mut self, audio: bool) -> Self {
+        self.audio = audio;
+        self
+    }
+
+    /// The same expectation, with or without the loudness and true-peak checks.
+    pub fn with_loudness(mut self, loudness: bool) -> Self {
+        self.loudness = loudness;
+        self
+    }
+
     /// `frames_at_60fps` is the scene frame count at 60 fps; every profile delivers 60 fps.
     pub fn for_profile(profile: Profile, frames_at_60fps: u32) -> Self {
         let (width, height) = profile.size();
@@ -30,6 +46,8 @@ impl Expect {
             height,
             fps: profile.fps(),
             frames,
+            audio: false,
+            loudness: true,
         }
     }
 
@@ -42,6 +60,8 @@ impl Expect {
             height,
             fps: profile.fps(),
             frames,
+            audio: false,
+            loudness: true,
         }
     }
 }
@@ -129,6 +149,12 @@ fn hint_for(id: &str) -> &'static str {
             "verify with the same --profile used to render, and check the scene fps and duration"
         }
         "codec" | "profile" | "pix_fmt" => "re-export with `zapframe render` (H.264 High, yuv420p)",
+        "audio" => {
+            "re-export with `zapframe render` from a scene with an `audio` block (AAC-LC 48 kHz stereo)"
+        }
+        "loudness" | "true_peak" => {
+            "re-export with `zapframe render`: it normalizes the mix to -15 LUFS with a -1.5 dBTP limiter"
+        }
         "qa.flicker" => {
             "palette pixels change where the picture does not: look for dither or quantisation noise \
              (a barely moving light or surface over a fine palette ramp) and see `qa.flicker` in the report"
@@ -138,6 +164,112 @@ fn hint_for(id: &str) -> &'static str {
              (canvas.loop) or lengthen canvas.loop_crossfade_s; see `qa.loop_seam` in the report"
         }
         _ => "re-export with `zapframe render` and verify again",
+    }
+}
+
+/// Delivery loudness window (PLAN: -16…-14 LUFS) and true-peak limit (≤ -1 dBTP).
+pub const LOUDNESS_LUFS: (f64, f64) = (-16.0, -14.0);
+pub const TRUE_PEAK_MAX_DBTP: f64 = -1.0;
+
+/// Integrated loudness and true peak of the first audio stream, measured by ffmpeg's `ebur128`
+/// filter on the decoded file (independent of the meter that normalized the mix).
+pub fn measure_loudness(path: &Path) -> Result<(f64, f64), String> {
+    let ffmpeg = crate::find_ffmpeg().map_err(|e| e.message)?;
+    let out = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:a:0",
+            "-af",
+            "ebur128=peak=true:framelog=quiet",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    let last = |key: &str| {
+        err.lines()
+            .rev()
+            .find_map(|l| l.trim().strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok())
+    };
+    match (out.status.success(), last("I:"), last("Peak:")) {
+        (true, Some(i), Some(p)) => Ok((i, p)),
+        _ => Err(err
+            .lines()
+            .last()
+            .unwrap_or("no ebur128 summary")
+            .to_string()),
+    }
+}
+
+fn audio_checks(probe: &Path, path: &Path, expect: &Expect, checks: &mut Vec<Check>) {
+    let stream = Command::new(probe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name,profile,sample_rate,channels",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| v["streams"].get(0).cloned());
+    let Some(a) = stream else {
+        if expect.audio {
+            push(
+                checks,
+                "audio",
+                false,
+                "no audio stream, expected AAC-LC 48 kHz stereo",
+            );
+        }
+        return;
+    };
+    let (codec, prof) = (
+        a["codec_name"].as_str().unwrap_or(""),
+        a["profile"].as_str().unwrap_or(""),
+    );
+    let rate = a["sample_rate"].as_str().unwrap_or("");
+    let ch = a["channels"].as_u64().unwrap_or(0);
+    push(
+        checks,
+        "audio",
+        codec == "aac" && prof == "LC" && rate == "48000" && ch == 2,
+        format!("{codec} {prof} {rate} Hz {ch} ch, expected aac LC 48000 Hz 2 ch"),
+    );
+    if !expect.loudness {
+        return;
+    }
+    match measure_loudness(path) {
+        Ok((i, tp)) => {
+            let (lo, hi) = LOUDNESS_LUFS;
+            push(
+                checks,
+                "loudness",
+                (lo..=hi).contains(&i),
+                format!("{i:.1} LUFS integrated, expected {lo}..{hi}"),
+            );
+            push(
+                checks,
+                "true_peak",
+                tp <= TRUE_PEAK_MAX_DBTP,
+                format!("{tp:.1} dBTP, expected <= {TRUE_PEAK_MAX_DBTP}"),
+            );
+        }
+        Err(e) => {
+            for id in ["loudness", "true_peak"] {
+                push(checks, id, false, format!("cannot measure: {e}"));
+            }
+        }
     }
 }
 
@@ -388,6 +520,8 @@ pub fn run_checks(path: &Path, expect: &Expect) -> Result<VerifyReport, Vec<Issu
         cs == "bt709" && cp == "bt709" && ct == "bt709",
         format!("colorspace={cs}, primaries={cp}, transfer={ct}, expected bt709 for all"),
     );
+
+    audio_checks(&probe, path, expect, &mut checks);
 
     match walk_boxes(&data) {
         Err(e) => {

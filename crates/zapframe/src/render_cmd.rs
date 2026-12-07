@@ -19,6 +19,8 @@ const FPS_SAMPLE_FRAMES: u32 = 120;
 /// Seconds spent in each stage.
 #[derive(Debug, Clone, Serialize)]
 pub struct Timings {
+    /// Soundtrack build (earshot sounds come from the cache after the first run).
+    pub audio_s: f64,
     pub overlay_s: f64,
     /// Rendering and encoding overlap (frames stream into ffmpeg as they are read back).
     pub render_encode_s: f64,
@@ -53,6 +55,8 @@ pub struct RenderReport {
     pub encode: EncodeReport,
     /// Flicker in static regions and, for a loop, the loop seam, measured over every frame.
     pub qa: Qa,
+    /// The soundtrack muxed into the video, when the scene has an `audio` block.
+    pub audio: Option<zf_audio::soundtrack::Soundtrack>,
     /// File checks plus the QA checks (`qa.flicker`, and `qa.loop_seam` for a loop).
     pub verify: VerifyReport,
 }
@@ -107,6 +111,7 @@ fn stage(
     work: &Path,
     partial: &Path,
     output: &Path,
+    audio: Option<&Path>,
 ) -> Result<Staged, Vec<Issue>> {
     // 1. Overlay (HyperFrames), only when the scene has overlays.
     let t_overlay = Instant::now();
@@ -135,6 +140,7 @@ fn stage(
             fps: scene.canvas.fps,
             frames,
             overlay: overlay.as_ref().map(|o| o.seq.clone()),
+            audio: audio.map(Path::to_path_buf),
             out: partial.to_path_buf(),
         })?;
         let mut hasher = blake3::Hasher::new();
@@ -183,7 +189,7 @@ fn stage(
 
 pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     let t0 = Instant::now();
-    let (scene, warnings) = load_scene(args.scene)?;
+    let (scene, mut warnings) = load_scene(args.scene)?;
     if scene.canvas.fps != 60 && args.profile != Profile::Draft {
         return Err(vec![issue(
             "render.fps",
@@ -214,7 +220,31 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     let _ = std::fs::remove_file(&partial);
     let _ = std::fs::remove_dir_all(&work);
 
-    let staged = stage(&scene, args.profile, &work, &partial, &output);
+    // 0. Soundtrack, when the scene has one.
+    let t_audio = Instant::now();
+    let wav = work.join("soundtrack.wav");
+    let sound = match crate::audio_cmd::soundtrack(&scene, args.scene, &wav) {
+        Ok(s) => s,
+        Err(e) => {
+            if !args.keep_work {
+                let _ = std::fs::remove_dir_all(&work);
+            }
+            return Err(e);
+        }
+    };
+    let audio_s = t_audio.elapsed().as_secs_f64();
+    let sound = sound.map(|r| {
+        warnings.extend(r.warnings);
+        r.data
+    });
+    let staged = stage(
+        &scene,
+        args.profile,
+        &work,
+        &partial,
+        &output,
+        sound.as_ref().map(|_| wav.as_path()),
+    );
     if !args.keep_work {
         let _ = std::fs::remove_dir_all(&work);
     }
@@ -226,7 +256,7 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
     let t_verify = Instant::now();
     let mut verify = zf_export::run_checks(
         &output,
-        &Expect::with_output_frames(args.profile, output_frames),
+        &Expect::with_output_frames(args.profile, output_frames).with_audio(sound.is_some()),
     )?;
     let qa_json = serde_json::to_value(&staged.qa).expect("qa serializes");
     for (id, ok, detail) in qa_checks(&qa_json) {
@@ -245,6 +275,7 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
         overlay_sha256: staged.overlay.map(|o| o.sha256),
         adapter: staged.adapter,
         timings: Timings {
+            audio_s,
             overlay_s: staged.overlay_s,
             render_encode_s: staged.render_encode_s,
             internal_fps: staged.internal_fps,
@@ -254,6 +285,7 @@ pub fn render(args: RenderArgs<'_>) -> Outcome<RenderReport> {
         },
         encode: staged.encode,
         qa: staged.qa,
+        audio: sound,
         verify,
     };
     let json = serde_json::to_string_pretty(&report).expect("report serializes");
@@ -327,7 +359,13 @@ pub fn verify(mp4: &Path, profile: Profile, frames: Option<u32>) -> Outcome<Veri
             "pass --frames <n> (frames in the output file), or keep the .report.json written by `zapframe render` next to the video",
         )]
     })?;
-    let mut verify = zf_export::run_checks(mp4, &Expect::with_output_frames(profile, frames))?;
+    let audio = report
+        .as_ref()
+        .is_some_and(|v| v.get("audio").is_some_and(|a| !a.is_null()));
+    let mut verify = zf_export::run_checks(
+        mp4,
+        &Expect::with_output_frames(profile, frames).with_audio(audio),
+    )?;
     if let Some(qa) = report.as_ref().and_then(|v| v.get("qa")) {
         for (id, ok, detail) in qa_checks(qa) {
             verify.add_check(id, ok, detail);

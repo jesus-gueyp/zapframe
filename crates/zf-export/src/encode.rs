@@ -34,6 +34,15 @@ impl Profile {
         }
     }
 
+    /// AAC bitrate in kbit/s (PLAN §5).
+    pub fn audio_kbps(self) -> u32 {
+        match self {
+            Profile::Master => 320,
+            Profile::Social => 256,
+            Profile::Draft => 128,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Profile::Master => "master",
@@ -60,6 +69,8 @@ pub struct EncodeSpec {
     /// Number of frames that will be pushed.
     pub frames: u32,
     pub overlay: Option<OverlaySeq>,
+    /// The soundtrack (a 48 kHz WAV), muxed as AAC-LC stereo at the profile's bitrate.
+    pub audio: Option<PathBuf>,
     pub out: PathBuf,
 }
 
@@ -192,6 +203,12 @@ pub fn build_args(spec: &EncodeSpec) -> Vec<String> {
         a.push(s("-i"));
         a.push(ov.dir.join(&ov.pattern).to_string_lossy().into_owned());
     }
+    // The soundtrack is the last input.
+    let audio_input = spec.audio.as_ref().map(|wav| {
+        a.push(s("-i"));
+        a.push(wav.to_string_lossy().into_owned());
+        if spec.overlay.is_some() { 2 } else { 1 }
+    });
 
     let pre = match spec.profile {
         Profile::Draft => format!("fps={out_fps},scale=540:960:flags=neighbor"),
@@ -206,6 +223,15 @@ pub fn build_args(spec: &EncodeSpec) -> Vec<String> {
     } else {
         a.push(s("-vf"));
         a.push(format!("{pre},{COLOR_CONVERT}"));
+        if audio_input.is_some() {
+            a.extend(["-map", "0:v"].iter().map(|v| s(v)));
+        }
+    }
+    if let Some(i) = audio_input {
+        a.extend(["-map".to_string(), format!("{i}:a")]);
+        a.extend(["-c:a", "aac", "-b:a"].iter().map(|v| s(v)));
+        a.push(format!("{}k", spec.profile.audio_kbps()));
+        a.extend(["-ar", "48000", "-ac", "2"].iter().map(|v| s(v)));
     }
 
     a.extend(

@@ -357,8 +357,14 @@ pub(crate) fn html(scene: &Scene, layout: &Layout<'_>) -> String {
         Some(src) => (
             "#000",
             format!(
-                "      <video id=\"px\" class=\"clip\" src=\"{src}\" data-start=\"0\" data-duration=\"{dur}\" data-track-index=\"0\" muted playsinline></video>\n",
-                src = escape(&format!("{}{src}", layout.root))
+                "      <video id=\"px\" class=\"clip\" src=\"{src}\" data-start=\"0\" data-duration=\"{dur}\" data-track-index=\"0\" {sound} playsinline></video>\n",
+                src = escape(&format!("{}{src}", layout.root)),
+                // The draft video carries the soundtrack when the scene has one.
+                sound = if scene.audio.is_some() {
+                    "data-has-audio=\"true\""
+                } else {
+                    "muted"
+                }
             ),
         ),
         None => ("transparent", String::new()),
