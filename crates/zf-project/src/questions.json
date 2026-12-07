@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "questions": [
+    {
+      "id": "message",
+      "block": "message",
+      "required": true,
+      "dynamic": true,
+      "prompt": {
+        "en": "Which reading of your message is the right one?",
+        "es": "¿Cuál lectura de tu mensaje es la correcta?"
+      },
+      "options": []
+    },
+    {
+      "id": "emotion",
+      "block": "message",
+      "required": true,
+      "prompt": {
+        "en": "What should the viewer feel?",
+        "es": "¿Qué debe sentir quien lo vea?"
+      },
+      "options": [
+        { "id": "wonder", "recommended": true, "label": { "en": "Wonder", "es": "Asombro" }, "description": { "en": "Awe at something beautiful or strange.", "es": "Admiración por algo bello o extraño." } },
+        { "id": "joy", "label": { "en": "Joy", "es": "Alegría" }, "description": { "en": "Light, warm and upbeat.", "es": "Ligero, cálido y animado." } },
+        { "id": "nostalgia", "label": { "en": "Nostalgia", "es": "Nostalgia" }, "description": { "en": "A soft longing for the past.", "es": "Un anhelo suave por el pasado." } },
+        { "id": "calm", "label": { "en": "Calm", "es": "Calma" }, "description": { "en": "Slow and soothing.", "es": "Lento y relajante." } },
+        { "id": "tension", "label": { "en": "Tension", "es": "Tensión" }, "description": { "en": "Suspense that pays off at the end.", "es": "Suspenso que se resuelve al final." } },
+        { "id": "humor", "label": { "en": "Humor", "es": "Humor" }, "description": { "en": "A smile or a laugh.", "es": "Una sonrisa o una risa." } }
+      ]
+    },
+    {
+      "id": "character",
+      "block": "character",
+      "required": true,
+      "prompt": {
+        "en": "Who is on screen?",
+        "es": "¿Quién aparece en pantalla?"
+      },
+      "options": [
+        { "id": "person", "recommended": true, "label": { "en": "A person", "es": "Una persona" }, "description": { "en": "One human character the viewer follows.", "es": "Un personaje humano al que se sigue." } },
+        { "id": "animal", "label": { "en": "An animal", "es": "Un animal" }, "description": { "en": "A pet or a wild animal.", "es": "Una mascota o un animal salvaje." } },
+        { "id": "creature", "label": { "en": "A creature", "es": "Una criatura" }, "description": { "en": "A monster, spirit or robot.", "es": "Un monstruo, espíritu o robot." } },
+        { "id": "object", "label": { "en": "An object", "es": "Un objeto" }, "description": { "en": "A thing that tells the story (a cup, a lamp, a car).", "es": "Una cosa que cuenta la historia (una taza, una lámpara, un auto)." } },
+        { "id": "none", "label": { "en": "No character", "es": "Sin personaje" }, "description": { "en": "Only the place and its motion.", "es": "Solo el lugar y su movimiento." } }
+      ]
+    },
+    {
+      "id": "setting",
+      "block": "character",
+      "required": true,
+      "prompt": {
+        "en": "Where does it happen?",
+        "es": "¿Dónde ocurre?"
+      },
+      "options": [
+        { "id": "nature", "recommended": true, "label": { "en": "Nature", "es": "Naturaleza" }, "description": { "en": "A lake, forest, beach or mountain.", "es": "Un lago, bosque, playa o montaña." } },
+        { "id": "city", "label": { "en": "City", "es": "Ciudad" }, "description": { "en": "Streets, rooftops, neon.", "es": "Calles, azoteas, neón." } },
+        { "id": "interior", "label": { "en": "Interior", "es": "Interior" }, "description": { "en": "A room, a shop, a café.", "es": "Una habitación, una tienda, un café." } },
+        { "id": "fantasy", "label": { "en": "Fantasy", "es": "Fantasía" }, "description": { "en": "An invented world.", "es": "Un mundo inventado." } },
+        { "id": "space", "label": { "en": "Space", "es": "Espacio" }, "description": { "en": "Stars, planets, a ship.", "es": "Estrellas, planetas, una nave." } }
+      ]
+    },
+    {
+      "id": "palette",
+      "block": "palette",
+      "required": true,
+      "prompt": {
+        "en": "Which palette?",
+        "es": "¿Qué paleta?"
+      },
+      "options": [
+        { "id": "from_reference", "recommended": true, "label": { "en": "From your references", "es": "De tus referencias" }, "description": { "en": "The palette extracted from your inspiration media (or the closest curated one).", "es": "La paleta extraída de tu material de inspiración (o la curada más cercana)." } },
+        { "id": "warm", "label": { "en": "Warm", "es": "Cálida" }, "description": { "en": "Oranges, pinks and gold.", "es": "Naranjas, rosas y dorados." } },
+        { "id": "cool", "label": { "en": "Cool", "es": "Fría" }, "description": { "en": "Blues, teals and violets.", "es": "Azules, turquesas y violetas." } },
+        { "id": "pastel", "label": { "en": "Pastel", "es": "Pastel" }, "description": { "en": "Soft, low-contrast colors.", "es": "Colores suaves y de bajo contraste." } },
+        { "id": "high_contrast", "label": { "en": "High contrast", "es": "Alto contraste" }, "description": { "en": "Few, bold colors.", "es": "Pocos colores intensos." } }
+      ]
+    },
+    {
+      "id": "time_of_day",
+      "block": "palette",
+      "required": true,
+      "prompt": {
+        "en": "What time of day?",
+        "es": "¿Qué hora del día?"
+      },
+      "options": [
+        { "id": "golden_hour", "recommended": true, "label": { "en": "Golden hour", "es": "Hora dorada" }, "description": { "en": "Low, warm sun and long shadows.", "es": "Sol bajo y cálido, sombras largas." } },
+        { "id": "day", "label": { "en": "Day", "es": "Día" }, "description": { "en": "Bright and clear.", "es": "Brillante y despejado." } },
+        { "id": "dusk", "label": { "en": "Dusk", "es": "Atardecer" }, "description": { "en": "Blue hour, first lights on.", "es": "Hora azul, primeras luces encendidas." } },
+        { "id": "night", "label": { "en": "Night", "es": "Noche" }, "description": { "en": "Dark, with moon or artificial light.", "es": "Oscuro, con luna o luz artificial." } }
+      ]
+    },
+    {
+      "id": "hook",
+      "block": "hook",
+      "required": true,
+      "dynamic": true,
+      "prompt": {
+        "en": "Which opening (first 0-1.5 s) should stop the scroll?",
+        "es": "¿Qué apertura (primeros 0-1.5 s) debe detener el scroll?"
+      },
+      "options": []
+    },
+    {
+      "id": "ambience",
+      "block": "sound",
+      "required": true,
+      "maps_to": "audio.ambience",
+      "prompt": {
+        "en": "Which ambience under the clip?",
+        "es": "¿Qué ambiente sonoro de fondo?"
+      },
+      "options": [
+        { "id": "match_setting", "recommended": true, "label": { "en": "Match the setting", "es": "Según el lugar" }, "description": { "en": "A bed that fits the place (water, wind, street...).", "es": "Un fondo acorde al lugar (agua, viento, calle...)." } },
+        { "id": "rain", "label": { "en": "Rain", "es": "Lluvia" }, "description": { "en": "Steady rain.", "es": "Lluvia constante." } },
+        { "id": "wind", "label": { "en": "Wind", "es": "Viento" }, "description": { "en": "Open air and wind.", "es": "Aire libre y viento." } },
+        { "id": "crowd", "label": { "en": "People", "es": "Gente" }, "description": { "en": "Distant voices and footsteps.", "es": "Voces lejanas y pasos." } },
+        { "id": "none", "label": { "en": "None", "es": "Ninguno" }, "description": { "en": "No ambience bed.", "es": "Sin ambiente de fondo." } }
+      ]
+    },
+    {
+      "id": "music",
+      "block": "sound",
+      "required": true,
+      "maps_to": "audio.music.style",
+      "prompt": {
+        "en": "Which music?",
+        "es": "¿Qué música?"
+      },
+      "options": [
+        { "id": "ambient", "recommended": true, "label": { "en": "Ambient", "es": "Ambiental" }, "description": { "en": "Slow drones, soft pads and a sparse arpeggio.", "es": "Drones lentos, pads suaves y un arpegio espaciado." } },
+        { "id": "chiptune", "label": { "en": "Chiptune", "es": "Chiptune" }, "description": { "en": "8-bit console voices.", "es": "Voces de consola de 8 bits." } },
+        { "id": "none", "label": { "en": "No music", "es": "Sin música" }, "description": { "en": "Ambience and effects only.", "es": "Solo ambiente y efectos." } }
+      ]
+    },
+    {
+      "id": "voice",
+      "block": "sound",
+      "required": true,
+      "maps_to": "audio.voice",
+      "prompt": {
+        "en": "Should the clip have a voice?",
+        "es": "¿El clip lleva voz?"
+      },
+      "options": [
+        { "id": "none", "recommended": true, "label": { "en": "No voice", "es": "Sin voz" }, "description": { "en": "Music, ambience and effects only.", "es": "Solo música, ambiente y efectos." } },
+        { "id": "recorded", "label": { "en": "A recorded voice", "es": "Una voz grabada" }, "description": { "en": "Someone records it; zapframe never synthesizes a voice.", "es": "Alguien la graba; zapframe nunca sintetiza voz." } }
+      ]
+    },
+    {
+      "id": "voice_who",
+      "block": "sound",
+      "required": true,
+      "when": { "question": "voice", "any_of": ["recorded"] },
+      "prompt": {
+        "en": "Who records the voice?",
+        "es": "¿Quién graba la voz?"
+      },
+      "options": [
+        { "id": "me", "recommended": true, "label": { "en": "Me", "es": "Yo" }, "description": { "en": "You record it and share the file.", "es": "Tú la grabas y compartes el archivo." } },
+        { "id": "someone_else", "label": { "en": "Someone else", "es": "Otra persona" }, "description": { "en": "Another person records it; you share the file.", "es": "Otra persona la graba; tú compartes el archivo." } },
+        { "id": "existing_file", "label": { "en": "An existing recording", "es": "Una grabación existente" }, "description": { "en": "A clip you already have.", "es": "Un clip que ya tienes." } }
+      ]
+    },
+    {
+      "id": "voice_script",
+      "block": "sound",
+      "required": true,
+      "when": { "question": "voice", "any_of": ["recorded"] },
+      "prompt": {
+        "en": "What does the voice say?",
+        "es": "¿Qué dice la voz?"
+      },
+      "options": [
+        { "id": "drafted", "recommended": true, "label": { "en": "Draft it for me", "es": "Redáctalo por mí" }, "description": { "en": "The agent proposes a short script you confirm (record it in text).", "es": "El agente propone un guion corto que confirmas (va en el texto)." } },
+        { "id": "own", "label": { "en": "My own words", "es": "Mis propias palabras" }, "description": { "en": "You write the script (record it in text).", "es": "Tú escribes el guion (va en el texto)." } },
+        { "id": "improvised", "label": { "en": "Improvised", "es": "Improvisado" }, "description": { "en": "No script; the recording decides.", "es": "Sin guion; la grabación decide." } }
+      ]
+    },
+    {
+      "id": "voice_fx",
+      "block": "sound",
+      "required": true,
+      "when": { "question": "voice", "any_of": ["recorded"] },
+      "maps_to": "audio.voice[].preset",
+      "prompt": {
+        "en": "Which voice effect?",
+        "es": "¿Qué efecto de voz?"
+      },
+      "options": [
+        { "id": "none", "recommended": true, "label": { "en": "Natural", "es": "Natural" }, "description": { "en": "As recorded, cleaned up.", "es": "Tal como se grabó, limpia." } },
+        { "id": "deep", "label": { "en": "Deep", "es": "Grave" }, "description": { "en": "A big, calm voice.", "es": "Una voz grande y tranquila." } },
+        { "id": "high", "label": { "en": "High", "es": "Aguda" }, "description": { "en": "A small, quick voice.", "es": "Una voz pequeña y rápida." } },
+        { "id": "radio", "label": { "en": "Radio", "es": "Radio" }, "description": { "en": "Over a radio or a phone.", "es": "Por radio o teléfono." } },
+        { "id": "monster", "label": { "en": "Monster", "es": "Monstruo" }, "description": { "en": "Very low, with a growl.", "es": "Muy grave, con gruñido." } },
+        { "id": "robot", "label": { "en": "Robot", "es": "Robot" }, "description": { "en": "Flat pitch with a metallic ring.", "es": "Tono plano con timbre metálico." } }
+      ]
+    },
+    {
+      "id": "ending",
+      "block": "ending",
+      "required": true,
+      "prompt": {
+        "en": "How does it end?",
+        "es": "¿Cómo termina?"
+      },
+      "options": [
+        { "id": "loop", "recommended": true, "label": { "en": "Seamless loop", "es": "Loop perfecto" }, "description": { "en": "The last frame flows into the first, so it gets rewatched.", "es": "El último cuadro fluye al primero, para que se vuelva a ver." } },
+        { "id": "reveal", "label": { "en": "A reveal", "es": "Una revelación" }, "description": { "en": "A final twist or payoff.", "es": "Un giro o remate final." } },
+        { "id": "title_card", "label": { "en": "Title card", "es": "Tarjeta de cierre" }, "description": { "en": "A closing frame with text.", "es": "Un cuadro final con texto." } },
+        { "id": "fade_out", "label": { "en": "Fade out", "es": "Fundido" }, "description": { "en": "A quiet fade to black.", "es": "Un fundido suave a negro." } }
+      ]
+    },
+    {
+      "id": "call_to_action",
+      "block": "ending",
+      "required": true,
+      "prompt": {
+        "en": "What should the viewer do after watching?",
+        "es": "¿Qué debe hacer quien lo vea al terminar?"
+      },
+      "options": [
+        { "id": "share", "recommended": true, "label": { "en": "Share it", "es": "Compartirlo" }, "description": { "en": "Send it to someone; shares widen reach the most.", "es": "Enviarlo a alguien; compartir amplía más el alcance." } },
+        { "id": "follow", "label": { "en": "Follow", "es": "Seguir" }, "description": { "en": "Follow the account for more.", "es": "Seguir la cuenta para ver más." } },
+        { "id": "comment", "label": { "en": "Comment", "es": "Comentar" }, "description": { "en": "Answer a question in the comments.", "es": "Responder una pregunta en los comentarios." } },
+        { "id": "visit", "label": { "en": "Visit a link", "es": "Visitar un enlace" }, "description": { "en": "Go to a profile link or a shop.", "es": "Ir a un enlace del perfil o a una tienda." } },
+        { "id": "none", "label": { "en": "Nothing", "es": "Nada" }, "description": { "en": "No call to action; the clip speaks for itself.", "es": "Sin llamado a la acción; el clip habla por sí solo." } }
+      ]
+    }
+  ]
+}
