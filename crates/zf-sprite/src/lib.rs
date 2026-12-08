@@ -15,7 +15,7 @@ mod model;
 mod rig;
 pub mod video;
 
-pub use check::{CheckReport, MAX_COLORS, MaterialUse, check};
+pub use check::{CheckReport, MAX_COLORS, MaterialUse, check, check_poses};
 pub use expand::{Expanded, ExpandedPart, ExpandedVariant, expand, validate};
 pub use fill::{
     DEFAULT_LIGHT, Dither, Ellipse, Fill, FillStat, Gradient, MAX_POLYGON_POINTS, Noise, Pattern,

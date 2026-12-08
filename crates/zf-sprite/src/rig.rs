@@ -1331,6 +1331,65 @@ impl Rig {
         }
     }
 
+    /// The canvas cells (row-major indices into a [`Rig::canvas`] raster) each part covers at `t`,
+    /// in part (draw) order: the frame it shows at `t` (variant tracks apply), placed by its pose
+    /// when `posed`, at rest otherwise. Rotated parts are sampled at cell centres (nearest), which
+    /// is enough to measure overlaps; [`Rig::raster`] draws the exact picture.
+    pub fn part_cells(&self, t: f64, posed: bool) -> Vec<Vec<usize>> {
+        let cv = self.canvas;
+        let poses = if posed {
+            self.pose(t)
+        } else {
+            vec![IDENTITY; self.frames.len()]
+        };
+        let (left, top) = (cv.left as f64, cv.top as f64);
+        self.frames
+            .iter()
+            .enumerate()
+            .map(|(i, fs)| {
+                let p = &fs[self.frame_at(i, t)];
+                let pose = poses[i];
+                let mut out = Vec::new();
+                if pose.deg == 0.0 {
+                    let ox = p.x + pose.tx.round() as i32 + cv.left as i32;
+                    let oy = p.y + pose.ty.round() as i32 + cv.top as i32;
+                    for y in 0..p.height {
+                        for x in 0..p.width {
+                            let (cx, cy) = (ox + x as i32, oy + y as i32);
+                            if p.cells[y * p.width + x].is_some()
+                                && cx >= 0
+                                && cy >= 0
+                                && (cx as usize) < cv.width
+                                && (cy as usize) < cv.height
+                            {
+                                out.push(cy as usize * cv.width + cx as usize);
+                            }
+                        }
+                    }
+                    return out;
+                }
+                let (s, c) = pose.deg.to_radians().sin_cos();
+                let (ox, oy) = (f64::from(p.x), f64::from(p.y));
+                for yy in 0..cv.height {
+                    for xx in 0..cv.width {
+                        let qx = xx as f64 + 0.5 - left - pose.tx;
+                        let qy = yy as f64 + 0.5 - top - pose.ty;
+                        let lx = c * qx + s * qy - ox;
+                        let ly = -s * qx + c * qy - oy;
+                        if lx < 0.0 || ly < 0.0 {
+                            continue;
+                        }
+                        let (ix, iy) = (lx as usize, ly as usize);
+                        if ix < p.width && iy < p.height && p.cells[iy * p.width + ix].is_some() {
+                            out.push(yy * cv.width + xx);
+                        }
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
     /// The posed sprite at `t`: `canvas().width * canvas().height` palette indices (`NO_CELL` for
     /// transparent), row-major, outline included.
     pub fn raster(&self, t: f64) -> Vec<u32> {

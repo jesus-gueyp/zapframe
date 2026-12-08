@@ -280,8 +280,11 @@ enum SpriteCommand {
         facing: FacingArg,
     },
     /// Lint sprites: orphan pixels (no 4-neighbour of the same material or colour), materials
-    /// drawn with a single shade, unused materials, more than 16 colours. Findings are warnings;
-    /// an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
+    /// drawn with a single shade, unused materials, more than 16 colours (also on every part
+    /// variant), painterly fills cut off, empty, hidden or lit from opposite sides, parts on the
+    /// wrong bone (by region and by name: hair and ears on the head, hands on the forearm), and,
+    /// for each `sprite_instance`, parts uncovered or passed through once posed. Findings are
+    /// warnings; an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
     Check {
         scene: PathBuf,
         /// Id of one sprite to check.

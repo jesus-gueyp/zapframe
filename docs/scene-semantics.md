@@ -795,8 +795,10 @@ alternate grids, and the instance switches between them over time:
 - Without a track nothing changes: a sprite whose variants no track uses renders exactly like the same sprite
   without the variants (as long as they fit inside the composite the parts already make), and a part with `variants` costs nothing in a scene that has no `variant_tracks`. The outline is
   redrawn around the active picture; `dome` and `bevel` normals work on the active cells as on any posed frame.
-- `sprite check` lints the grid of the composite (the part grids): variants are not checked for orphan pixels, but their
-  legend keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
+- `sprite check` lints the composite (the part grids) and then the composite with each variant shown (that part swapped,
+  the outline redrawn): orphan pixels of the variant's own cells and more than 16 colours are reported with the
+  variant's path, `/parts/<i>/variants/<j>`, and a message that starts with `variant \`<part>.<variant>\``. Variant legend
+  keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
   (`<part>.<variant>`, listed in `variant_panels` of its JSON), the whole sprite with that part swapped, so the author
   sees every picture before animating.
 
@@ -884,6 +886,37 @@ Authoring workflow: draw the parts at rest first (the rest pose is what `sprite 
 `motions` one at a time and look at `zapframe frame <scene> --at <s>` for several times (the extremes of each
 motion), checking that joints do not open (a pivot off the joint tears the part away from its parent) and that
 nothing reads as jitter. Combine two or three slow motions of different periods instead of one big one.
+
+**Bone and part coherence** (`sprite check`). A part on the wrong bone does not show at rest, only when the rig moves:
+back hair attached to `body` instead of `head` stays behind while the head turns, so the hair (and an ear drawn with
+it) shows twice. `sprite check` looks for it in two ways, each a warning with the path of the field to fix and a hint:
+
+- **At rest, from the rig** (on the sprite):
+  - `sprite.check.part_off_bone`: half or more of a part's cells sit inside the bounding box of another part's bone
+    `B` (1.5x larger in cells) that hangs **below** where the part is anchored: the part's parent bone is an ancestor
+    of `B`, or the part has no bone (it stays still) or is a root. The part belongs to `B` but will not follow it. The
+    path is the bone's `/bones/<b>/parent` (or `/parts/<i>` for a part without a bone). A part on a limb of its own
+    (a far hand behind the near one, a far leg behind the near leg) is layered, not misattached, and is not flagged.
+  - `sprite.check.part_bone_name`: the part id says what carries it, and its chain of bones (its own bone and every
+    parent up to the root) does not include that bone. Ids are split into words at `_`, `-` and digits. Head parts
+    (`hair`, `bangs`, `ponytail`, `braid`, `ear`, `eye`, `pupil`, `brow`, `lash`, `face`, `mouth`, `lip`, `tongue`,
+    `teeth`, `nose`, `snout`, `muzzle`, `beak`, `jaw`, `cheek`, `beard`, `mustache`, `whisker`, `hat`, `cap`, `hood`,
+    `helmet`, `crown`, `horn`, `antler` and plurals) go on the `head`/`skull` bone; hands (`hand`, `fist`, `finger`,
+    `thumb`, `palm`, `glove`, `mitten`) on the forearm (`forearm`, `lowerarm`, `wrist`, else `arm`); feet (`foot`,
+    `shoe`, `boot`, `hoof`, `toe`) on the lower leg (`shin`, `calf`, `lowerleg`, `ankle`, else `leg`, `thigh`). The rule
+    applies only when the sprite has such a bone, and a side word (`l`, `r`, `left`, `right`, `near`, `far`) must match
+    when a bone of that side exists (`hand_l` on `forearm_l`). A part is reported once, by the first rule that fires.
+- **Posed, from each `sprite_instance`** (its motions, keyframes and variant tracks, sampled at every keyframe key and
+  24 times over the clip; paths under the instance layer, `/layers/<i>/keyframes/<k>/keys/<j>` for the key nearest in
+  time on a track of either part, else `/layers/<i>/motions`; the message starts with `instance \`<id>\``). Only pairs of
+  parts on different chains (neither is the other's ancestor) count:
+  - `sprite.check.part_uncovered`: a part drawn over another at rest moves away and uncovers at least 3 cells and a
+    tenth of it, while the covered part never moves relative to the bone they share. This is the "shows twice" case.
+  - `sprite.check.part_overlap`: two parts whose boxes are apart at rest (not touching, with the variants shown at
+    that time) overlap once posed by at least 3 cells and half of the smaller part: one passes through the other (an
+    arm swung through the head). Parts that touch or overlap at rest are layered with `z` on purpose and may cross
+    (the near and far limbs of a side view), and a variant that reaches another part (a paw raised to the mouth) is
+    a drawing, not a collision.
 
 ### Sizes
 
@@ -1316,7 +1349,10 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   material, any shade, or the same palette colour); `sprite.check.single_shade` for a material with 2 or more ramp
   shades of which the grid draws only 1; `sprite.check.unused_material` for a material no legend character in the
   grid, no fill and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours; the fill
-  lints `sprite.check.fill_out_of_bounds`, `fill_empty`, `fill_hidden` and `fill_light` (see Painterly fills).
+  lints `sprite.check.fill_out_of_bounds`, `fill_empty`, `fill_hidden` and `fill_light` (see Painterly fills); the rig
+  lints `sprite.check.part_off_bone`, `part_bone_name`, `part_uncovered` and `part_overlap` (see Bone and part
+  coherence under Rig and motion). Orphans and colours are also checked on every part variant (path
+  `/parts/<i>/variants/<j>`).
   `data.sprites[]` also has size, `opaque_cells`, `colors` (palette indices), `orphans` as `[x, y]`, material use and
   anchors in final coordinates.
 - Loop: write the sprite, run `preview`, look at the PNG against the brief (silhouette, proportions, light
