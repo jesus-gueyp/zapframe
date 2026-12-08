@@ -1341,7 +1341,7 @@ report gives the snapped `tempo_bpm`; music with sections crossfades across the 
 folded back onto the start, so the audio loops with the picture.
 
 **earshot.** Ambience, cues and the auto plop and beds come from [earshot](https://github.com/Leonxlnx/earshot)
-(`zapframe doctor` installs the pinned 1.0.0 in its own venv), run as `earshot make "<want>" --dur D --seed S`,
+(`zapframe doctor` installs the pinned 1.0.0 in its own venv), run as `earshot make --dur D --seed S -- "<want>"` (the `--` keeps a `want` that starts with `-` from being read as an option),
 several at once. Results are cached in `<zapframe data dir>/cache/earshot/` by a hash of the earshot version,
 the words, the length and the seed, so a redraft reuses them. A request fails (`audio.earshot_failed`, at the
 `want` that asked for it, with the words, length, seed and the reason) when earshot exits non-zero, and also
@@ -1375,8 +1375,8 @@ length the sound really has, and prefer words earshot's catalogue uses (`earshot
 **Shipped recipes.** Some everyday sounds are missing from earshot 1.0.0's catalogue: it made an adult's laugh
 for a child's, pouring or a spoon for a sip, a crumpled ball for paper being handled and a busy restaurant for a
 family talking. zapframe ships earshot recipes for them (layers of recorded parts, `earshot recipe --example`):
-when a cue's or ambience's `want` has the words below, it is made with `earshot make "<want>" --recipe
-<recipe> --dur D --seed S` instead (no listening models needed), cached like any other earshot sound (the
+when a cue's or ambience's `want` has the words below, it is made with `earshot make --recipe
+<recipe> --dur D --seed S -- "<want>"` instead (no listening models needed), cached like any other earshot sound (the
 cache key adds the recipe's name and content, so a changed recipe is made again), reported with the detail
 `recipe/<name>`, and it falls back to a procedural sound as before when earshot fails. The first match wins.
 
@@ -1404,7 +1404,7 @@ its last second, so its very end can list a short silence.
 
 When earshot's listening extra is installed (`zapframe doctor --install-listen`; `zapframe doctor` reports it
 as the optional `earshot_listen` check), every sound earshot made (fresh or cached) is also heard with `earshot
-match <file> "<want>" --json`: the part gets `listen` (`verdict`: `strong`, `plausible`, `weak` or `no match`,
+match --json -- <file> "<want>"`: the part gets `listen` (`verdict`: `strong`, `plausible`, `weak` or `no match`,
 the calibrated score `z`, and `heard_as`, the description it sounds most like) and a `no match` is the warning
 `audio.listen.mismatch` with the score, at the `want` that asked for it. Verdicts are cached beside the sound
 (`<key>.match.json`), so a redraft does not load the models again; a `match` that fails is the warning

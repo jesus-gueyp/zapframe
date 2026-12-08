@@ -1,4 +1,4 @@
-//! earshot bridge: `earshot make "<want>" --dur D --seed S -o x.wav --json`, cached by a hash of the
+//! earshot bridge: `earshot make --dur D --seed S --json -o x.wav -- "<want>"`, cached by a hash of the
 //! request so a redraft reuses every sound it already made.
 
 use crate::Stereo;
@@ -77,10 +77,9 @@ pub fn listen(bin: &Path, cache_dir: &Path, r: &Request, m: &Made) -> Result<Hea
         Ok(t) => t,
         Err(_) => {
             let out = Command::new(bin)
-                .arg("match")
+                .args(["match", "--json", "--"])
                 .arg(&m.file)
                 .arg(&r.want)
-                .arg("--json")
                 .output()
                 .map_err(|e| fail(e.to_string()))?;
             if !out.status.success() {
@@ -225,7 +224,8 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
     // Write under a temporary name, then rename: a crash never leaves a half file in the cache.
     let tmp = cache_dir.join(format!("{key}.partial.wav"));
     let mut cmd = Command::new(bin);
-    cmd.args(["make", &r.want, "--dur", &format!("{:.3}", r.dur_s)]);
+    // Options first, then `--`: a `want` that starts with `-` is never read as an option.
+    cmd.args(["make", "--dur", &format!("{:.3}", r.dur_s)]);
     if let Some(recipe) = r.recipe {
         let file = recipe_file(cache_dir, recipe).map_err(|e| failed(r, e.to_string()))?;
         cmd.arg("--recipe").arg(file);
@@ -233,6 +233,8 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
     let out = cmd
         .args(["--seed", &r.seed.to_string(), "--json", "-o"])
         .arg(&tmp)
+        .arg("--")
+        .arg(&r.want)
         .output()
         .map_err(|e| failed(r, e.to_string()))?;
     let err = String::from_utf8_lossy(&out.stderr);

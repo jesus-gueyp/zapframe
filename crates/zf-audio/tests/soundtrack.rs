@@ -302,7 +302,12 @@ fn a_want_earshot_lacks_is_made_from_a_shipped_recipe_and_cached() {
         .find(|r| r.name == "sip")
         .unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), sip.json);
-    assert_eq!(called[1], "a sip of tea", "the words still go along");
+    // The words still go along, after `--`, so a `want` starting with `-` is never an option.
+    assert_eq!(
+        &called[called.len() - 2..],
+        ["--", "a sip of tea"],
+        "{called:?}"
+    );
     // Cached like any earshot sound.
     std::fs::remove_file(&args).unwrap();
     let again = build(&cue_scene(), &o).unwrap();
@@ -489,7 +494,7 @@ fn listening_checks_each_made_sound_against_its_want() {
     let matches = dir.path().join("matches");
     let called = std::fs::read_to_string(&matches).unwrap();
     assert!(
-        called.starts_with("match ") && called.contains("a sip of tea"),
+        called.starts_with("match --json -- ") && called.trim_end().ends_with("a sip of tea"),
         "{called}"
     );
     // The verdict is cached with the sound: no second listen.
