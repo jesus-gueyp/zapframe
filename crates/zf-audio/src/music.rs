@@ -1049,6 +1049,7 @@ mod tests {
     }
 
     /// FNV-1a 64 over the sample bits of both channels.
+    #[cfg(target_os = "macos")]
     fn hash(s: &Stereo) -> u64 {
         s.l.iter()
             .chain(&s.r)
