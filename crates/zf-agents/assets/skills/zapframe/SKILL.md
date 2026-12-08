@@ -142,10 +142,43 @@ and give it the user's words verbatim plus the frames they complained about.
 `zapframe verify out/<name>-<profile>.mp4 --profile <profile>` for each. Files carry no AI
 metadata. Give the user the paths.
 
-## 9-10. Package and publish
+## 9. Package (phase `package`)
 
-The per-network pack (captions es/en, hashtags, hook report) and assisted publishing are not built
-yet. Tell the user, then `zapframe project advance package` and `zapframe project advance done`.
+`zapframe project advance package`, then `zapframe docs social-pack` for the format and limits.
+
+1. Ask with {{question_ui}} which networks to pack (multi-select): TikTok, Instagram Reels,
+   YouTube Shorts, Facebook Reels (all four recommended).
+2. `zapframe hook-report out/<name>-social.mp4 --scene scene.json` measures the opening. Give its
+   signals and the frames at 0, 0.5, 1 and 1.5 s (`zapframe frame scene.json --at <s> --overlays`)
+   to {{delegate_or_subagent:hook-strategist}} and ask for a 0-10 score with its rationale.
+3. Write `copy.json` (`zapframe schema copy`): per network, a description and hashtags in Spanish
+   and in English, written for that network (TikTok: short, conversational; Instagram: a line
+   that invites saves or shares, at most 5 hashtags; YouTube: a title of at most 100 characters
+   and a description; Facebook: a sentence that invites a share). Use the message, the hook and
+   the call to action from `zapframe project status`. Show the texts to the user and let them
+   change them.
+4. `zapframe package --copy copy.json`. Fix every error from its `hint` and show each warning to
+   the user (warnings are limits only secondary sources state). Give the user the pack path, the
+   hook report's scores and each network's `strategy.md` in short.
+
+## 10. Publish (phase `publish`, optional)
+
+Ask with {{question_ui}} whether to publish now and where (multi-select over the packed networks,
+plus "Not now"). Not now: `zapframe project advance done`.
+
+Publishing is assisted, never automated: you never sign in, upload, click or type on a network's
+site; the user does all of that.
+1. `zapframe project advance publish`, then `zapframe publish-assist --package out/package
+   --network <id>` for each chosen network: it writes a local page per network with the video path,
+   the texts with copy buttons and the upload steps.
+2. If the T3 Code tools are available, open each network's `upload_url` in the side panel
+   (`preview_open`), one at a time, and give the user the matching local `page` path to copy the
+   texts from. Otherwise run `zapframe publish-assist --package out/package --open` in a shell (not
+   through MCP: it waits until the browser closes, then deletes its temporary profile).
+3. Tell the user: sign in, pick the video file, paste the texts, choose the cover at `cover_s`, and
+   decide whether to add the AI label (the page states each network's rule; stylized pixel art and
+   a real recorded voice are not realistic synthetic media, but the choice is theirs).
+4. When they are done, `zapframe project advance done`.
 
 ## Runtime notes
 

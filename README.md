@@ -43,6 +43,10 @@ cargo run -p zapframe -- sprite check examples/scenes/test/sprite-dsl.json   # l
 cargo run -p zapframe -- sprite import ref.png --scene examples/scenes/m1-skeleton.json --height 40 --materials --out ref.sprite.json --preview ref.cmp.png   # reference image -> DSL sprite (pixelize, palette map, outline, ramps)
 cargo run -p zapframe -- sprite reference clip.mov --scene examples/scenes/m1-skeleton.json --out ref/   # reference video -> key poses as sprites, timing.json (holds, moves, ease), contact sheet, motion graph
 cargo run -p zapframe -- render examples/scenes/test/walking.json --out out   # library character: walk cycle over a scrolling street, stop, drink
+cargo run -p zapframe -- hook-report out/m1-skeleton-social.mp4 --scene examples/scenes/m1-skeleton.json   # what changes, moves and sounds in the first 1.5 s, scored 0-10
+cargo run -p zapframe -- package --dir my-video --copy my-video/copy.json   # per-network pack: es/en texts checked against each network, strategy, AI-label rule, cover, hook report
+cargo run -p zapframe -- publish-assist --package my-video/out/package   # one local page per network with the file, texts to copy and the upload link (nothing is automated)
+cargo run -p zapframe -- doctor --network-rules   # the dated network rules the pack uses, with their age
 ```
 
 Every command accepts `--json` and prints a `{ok, data, errors, warnings}` envelope.
