@@ -72,6 +72,14 @@ pub fn render(i: &StrategyInput<'_>) -> String {
         "Open the caption with the same idea as the on-screen hook; most people read the first line only. Keep on-screen text inside the {zone} safe zone so the app's buttons and caption do not cover it. Measured hook score: {:.1}/10. Many viewers watch without sound, so the text must carry the message. Limits are in `package.json` and the caption files already respect them.\n\n",
         i.signals.measured_score
     ));
+    if let Some(t) = &i.signals.text
+        && t.covered_by.iter().any(|id| id == n.id)
+    {
+        s.push_str(&format!(
+            "**Fix before posting:** the {} text \"{}\" (from {:.2} s) sits where {}'s interface covers it. Move it into the {zone} safe zone (`zapframe docs overlays`) and render again.\n\n",
+            t.kind, t.text, t.start_s, n.name
+        ));
+    }
 
     s.push_str("## Trending audio\n\n");
     s.push_str(&format!(
@@ -89,4 +97,41 @@ pub fn render(i: &StrategyInput<'_>) -> String {
         s.push_str(&format!("- {src}\n"));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hook::HookText;
+
+    fn render_for(id: &str, covered_by: &[&str]) -> String {
+        let signals = HookSignals {
+            text: Some(HookText {
+                id: "message".into(),
+                text: "Take a break.".into(),
+                kind: "text".into(),
+                start_s: 0.5,
+                size_px: 48,
+                covered_by: covered_by.iter().map(|s| s.to_string()).collect(),
+            }),
+            ..HookSignals::default()
+        };
+        render(&StrategyInput {
+            network: crate::networks::find(id).unwrap(),
+            ending: None,
+            call_to_action: None,
+            duration_s: 10.0,
+            cover_s: 1.0,
+            signals: &signals,
+        })
+    }
+
+    #[test]
+    fn says_to_move_hook_text_the_network_covers() {
+        let md = render_for("tiktok", &["tiktok", "youtube_shorts"]);
+        assert!(md.contains("**Fix before posting:**"), "{md}");
+        assert!(md.contains("\"Take a break.\""));
+        let md = render_for("instagram_reels", &["tiktok"]);
+        assert!(!md.contains("Fix before posting"), "{md}");
+    }
 }

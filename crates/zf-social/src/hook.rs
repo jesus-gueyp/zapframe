@@ -17,10 +17,32 @@ use zf_scene::{Overlay, Scene, safe_zones};
 pub const WINDOW_S: f64 = 1.5;
 /// Sampling rate of the measurement.
 pub const SAMPLE_FPS: u32 = 30;
-/// A frame differs visibly when its mean absolute RGB difference from the first or the previous
-/// frame (0 to 1, as `zf_render::frame_change`) reaches this. 0.5 % is well above h264 noise on a
-/// static picture (about 0) and below a small text box popping in.
+/// A frame differs visibly when its mean absolute RGB difference from the previous frame (0 to 1,
+/// as `zf_render::frame_change`) reaches this: a change spread over the picture.
 pub const VISIBLE_CHANGE: f32 = 0.005;
+/// A pixel changed when one of its channels moved by at least this much (of 255) from the first
+/// frame.
+pub const PIXEL_CHANGE: u8 = 24;
+/// ...and a frame differs visibly when this share of its pixels changed: a local change, such as
+/// a caption popping in. Measured on a real render: twinkling stars move 0.01-0.03 % of the
+/// pixels, a 48 px caption line about 0.4 %.
+pub const VISIBLE_SHARE: f32 = 0.002;
+/// Share of the pixels of two RGBA frames of the same size whose largest channel difference is
+/// at least [`PIXEL_CHANGE`].
+pub fn changed_share(a: &[u8], b: &[u8]) -> f32 {
+    let (pa, _) = a.as_chunks::<4>();
+    let (pb, _) = b.as_chunks::<4>();
+    if pa.is_empty() {
+        return 0.0;
+    }
+    let changed = pa
+        .iter()
+        .zip(pb)
+        .filter(|(x, y)| (0..3).any(|c| x[c].abs_diff(y[c]) >= PIXEL_CHANGE))
+        .count();
+    changed as f32 / pa.len() as f32
+}
+
 /// Score curves (see [`score`]).
 pub const INSTANT_S: f64 = 0.3;
 pub const TEXT_BY_S: f64 = 1.0;
@@ -291,7 +313,7 @@ pub fn measure(video: &Path, scene: Option<&Scene>) -> Outcome<HookSignals> {
             let step = frame_change(&prev, &cur);
             motion_sum += step;
             if first_change.is_none()
-                && (step >= VISIBLE_CHANGE || frame_change(&first, &cur) >= VISIBLE_CHANGE)
+                && (step >= VISIBLE_CHANGE || changed_share(&first, &cur) >= VISIBLE_SHARE)
             {
                 first_change = Some(f64::from(frames) / f64::from(SAMPLE_FPS));
             }
@@ -384,6 +406,17 @@ mod tests {
         });
         assert_eq!(s, 0.0);
         assert_eq!(notes.len(), 5);
+    }
+
+    #[test]
+    fn changed_share_counts_pixels_over_the_threshold() {
+        let a = vec![10u8; 4 * 100];
+        let mut b = a.clone();
+        b[0] = 10 + PIXEL_CHANGE; // pixel 0, red: changed
+        b[4 + 2] = 10 + PIXEL_CHANGE - 1; // pixel 1, blue: under the threshold
+        b[8 + 3] = 255; // pixel 2, alpha only: ignored
+        assert!((changed_share(&a, &b) - 0.01).abs() < 1e-6);
+        assert_eq!(changed_share(&[], &[]), 0.0);
     }
 
     #[test]

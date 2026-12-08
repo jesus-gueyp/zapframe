@@ -89,6 +89,27 @@ fn colour_change_at_0_2_s_is_found() {
     assert!((0.1..=0.3).contains(&t), "{t}");
 }
 
+/// A faint caption-sized box (400x40 px, under 1 % of the frame) popping in at 0.5 s is a visible
+/// change, although the frame's mean difference stays tiny (found on a real render).
+#[test]
+fn a_small_text_box_appearing_is_a_visible_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(v) = make(
+        dir.path(),
+        "t.mp4",
+        &["color=c=0x202838:s=1080x1920:r=60:d=2"],
+        &[
+            "-vf",
+            "drawbox=x=340:y=1450:w=400:h=40:color=0x606878:t=fill:enable='gte(t,0.5)'",
+        ],
+    ) else {
+        return;
+    };
+    let h = measure(&v, None).unwrap().data;
+    let t = h.first_change_s.expect("the box is a visible change");
+    assert!((0.45..=0.6).contains(&t), "{t}");
+}
+
 #[test]
 fn sound_level_is_measured() {
     let dir = tempfile::tempdir().unwrap();
