@@ -26,6 +26,7 @@ zf-hyperframes.workspace = true
 zf-audio.workspace = true
 zf-agents.workspace = true
 zf-mcp.workspace = true
+zf-social.workspace = true
 blake3 = "1"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

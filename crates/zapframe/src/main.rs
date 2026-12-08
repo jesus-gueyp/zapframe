@@ -12,7 +12,9 @@ mod audio_cmd;
 mod docs_cmd;
 mod draft_cmd;
 mod frame_cmd;
+mod hook_cmd;
 mod mcp_cmd;
+mod package_cmd;
 mod project_cmd;
 mod reference_cmd;
 mod render_cmd;
@@ -168,6 +170,32 @@ enum Command {
         /// Expected frame count of the output file; defaults to `output_frames` in the sibling `.report.json`.
         #[arg(long)]
         frames: Option<u32>,
+    },
+    /// Measure the hook of an exported video: what changes, moves and sounds in its first 1.5 s,
+    /// and whether the hook text sits inside every network's safe zone.
+    HookReport {
+        /// The exported MP4 (the social profile is what viewers see).
+        video: PathBuf,
+        /// The scene, to locate the hook text and check it against the safe zones.
+        #[arg(long)]
+        scene: Option<PathBuf>,
+    },
+    /// Write the social pack: per network, the agent's es/en texts (validated against the
+    /// network's limits), the reach strategy, the labelling rule, the cover frame and the hook report.
+    Package {
+        /// The project folder (holds `.zapframe/project.json`).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// The texts the agent wrote (`zapframe schema copy`).
+        #[arg(long)]
+        copy: PathBuf,
+        /// A network to pack (repeatable): tiktok, instagram_reels, youtube_shorts,
+        /// facebook_reels. Default: the networks in the copy file.
+        #[arg(long = "network")]
+        networks: Vec<String>,
+        /// Output folder; default `<dir>/out/package`.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -333,6 +361,8 @@ enum SchemaName {
     Project,
     Doctor,
     Envelope,
+    /// The texts the agent writes for `zapframe package`.
+    Copy,
 }
 
 fn emit<T: Serialize>(json: bool, env: &Envelope<T>, human: impl FnOnce(&T) -> String) -> ExitCode {
@@ -450,6 +480,7 @@ fn main() -> ExitCode {
                     serde_json::to_value(schemars::schema_for!(zf_doctor::DoctorReport))
                         .expect("schema")
                 }
+                SchemaName::Copy => zf_social::copy::schema(),
                 SchemaName::Envelope => {
                     serde_json::to_value(schemars::schema_for!(Envelope<serde_json::Value>))
                         .expect("schema")
@@ -638,6 +669,24 @@ fn main() -> ExitCode {
             emit(cli.json, &env, |v| {
                 format!("{}: {}", v.file.display(), v.summary)
             })
+        }
+        Command::HookReport { video, scene } => {
+            let env = Envelope::from_outcome(hook_cmd::hook_report(&video, scene.as_deref()));
+            emit(cli.json, &env, hook_cmd::human)
+        }
+        Command::Package {
+            dir,
+            copy,
+            networks,
+            out,
+        } => {
+            let env = Envelope::from_outcome(package_cmd::package(package_cmd::PackageArgs {
+                dir: &dir,
+                copy: &copy,
+                networks: &networks,
+                out: out.as_deref(),
+            }));
+            emit(cli.json, &env, package_cmd::human)
         }
     }
 }

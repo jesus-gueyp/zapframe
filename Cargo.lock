@@ -2281,6 +2281,7 @@ dependencies = [
  "zf-project",
  "zf-render",
  "zf-scene",
+ "zf-social",
  "zf-sprite",
 ]
 
@@ -2430,6 +2431,22 @@ dependencies = [
  "tempfile",
  "zf-core",
  "zf-sprite",
+]
+
+[[package]]
+name = "zf-social"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zf-audio",
+ "zf-core",
+ "zf-export",
+ "zf-project",
+ "zf-render",
+ "zf-scene",
 ]
 
 [[package]]
