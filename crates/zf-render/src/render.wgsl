@@ -943,8 +943,11 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 c = glass_apply(b, px, py, c);
             }
-        } else if (layer_on(b, at.x, at.y)) {
-            c = apply_layer(b, i, at.x, at.y, c);
+        } else {
+            // Branch-free on purpose: wrapping `apply_layer` in a condition makes FXC (DX12) fail
+            // with "no storage type for block output". A hidden layer is applied and discarded.
+            let shown = apply_layer(b, i, at.x, at.y, c);
+            c = select(c, shown, layer_on(b, at.x, at.y));
         }
         i++;
     }
