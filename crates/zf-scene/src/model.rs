@@ -41,6 +41,10 @@ pub struct Scene {
     /// with no audio track.
     #[serde(default)]
     pub audio: Option<crate::audio::Audio>,
+    /// Fade of the whole frame from and to a palette colour (fade in from black, fade out to
+    /// black). Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<crate::timeline::SceneFade>,
 }
 
 /// Atmospheric perspective: a colour that deep layers fade toward, mixed in linear light.
@@ -203,6 +207,29 @@ pub struct SkyGradient {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 fn default_dither() -> Dither {
@@ -232,6 +259,29 @@ pub struct Stars {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// Additive glow around a disc.
@@ -268,6 +318,29 @@ pub struct Disc {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// `silhouette` layer: side-by-side columns of random height standing on `base_y`.
@@ -293,6 +366,29 @@ pub struct Silhouette {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// Wave simulation parameters of a water layer.
@@ -412,6 +508,29 @@ pub struct Water {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// Evenly spaced 1 px gaps drawn inside a rect (plank seams).
@@ -468,6 +587,29 @@ pub struct Rect {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// Which point of the sprite grid sits on the instance position.
@@ -569,6 +711,29 @@ pub struct SpriteInstance {
     /// layers (`stars`, a disc `halo`) fade by the same factor instead.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// How a sprite's per-pixel normals are derived.
@@ -632,6 +797,19 @@ pub struct Ambient {
     pub color: Color,
     /// Strength, 0 to 1.
     pub strength: f64,
+    /// Second at which the light switches on, 0 or more and below `end_s`. Defaults to 0. Outside
+    /// `start_s..end_s` the light is off (read modulo `duration_s` with `canvas.loop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the light switches off (exclusive), at most `canvas.duration_s`. Defaults to
+    /// the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the light ramps up after `start_s` and down before `end_s` (its
+    /// strength or intensity times a linear ramp). Only a bound inside the clip ramps; at most half
+    /// the window. Defaults to 0 (a switch).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
 }
 
 /// `directional` light.
@@ -646,6 +824,19 @@ pub struct Directional {
     pub color: Color,
     /// Strength, 0 to 1.
     pub strength: f64,
+    /// Second at which the light switches on, 0 or more and below `end_s`. Defaults to 0. Outside
+    /// `start_s..end_s` the light is off (read modulo `duration_s` with `canvas.loop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the light switches off (exclusive), at most `canvas.duration_s`. Defaults to
+    /// the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the light ramps up after `start_s` and down before `end_s` (its
+    /// strength or intensity times a linear ramp). Only a bound inside the clip ramps; at most half
+    /// the window. Defaults to 0 (a switch).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
 }
 
 /// Sinusoidal intensity modulation of a point light.
@@ -700,6 +891,19 @@ pub struct Point {
     /// dead one). Optional.
     #[serde(default)]
     pub driven_by: Option<String>,
+    /// Second at which the light switches on, 0 or more and below `end_s`. Defaults to 0. Outside
+    /// `start_s..end_s` the light is off (read modulo `duration_s` with `canvas.loop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the light switches off (exclusive), at most `canvas.duration_s`. Defaults to
+    /// the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the light ramps up after `start_s` and down before `end_s` (its
+    /// strength or intensity times a linear ramp). Only a bound inside the clip ramps; at most half
+    /// the window. Defaults to 0 (a switch).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
 }
 
 fn default_light_height() -> f64 {
@@ -985,6 +1189,29 @@ pub struct Particles {
     /// moves toward the scene `atmosphere` colour by `atmosphere.strength * depth`.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 /// Where a fire's fuel burns: a strip at the base of its region.
@@ -1161,6 +1388,29 @@ pub struct Fire {
     /// Atmospheric depth, 0 (near, the default) to 1 (far).
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 fn default_flame_min() -> f64 {
@@ -1249,6 +1499,29 @@ pub struct Cloth {
     /// Atmospheric depth, 0 (near, the default) to 1 (far).
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 fn default_cloth_gravity() -> f64 {
@@ -1335,6 +1608,29 @@ pub struct Bokeh {
     /// `atmosphere.strength * depth`.
     #[serde(default)]
     pub depth: f64,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 fn default_warm_ratio() -> f64 {
@@ -1518,6 +1814,29 @@ pub struct Glass {
     /// re-mist over `refill_s`. No mist when absent.
     #[serde(default)]
     pub mist: Option<GlassMist>,
+    /// Second at which the layer appears, 0 or more and below `end_s`. Defaults to 0 (the clip
+    /// start). The layer is hidden outside `start_s..end_s`; with `canvas.loop` the window is read
+    /// modulo `duration_s`. A hidden layer keeps simulating (water, fire, cloth and particles run
+    /// the whole clip), so it shows up already warmed up and the loop stays perfect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    /// Second at which the layer disappears (exclusive), above `start_s` and at most
+    /// `canvas.duration_s`. Defaults to the clip end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
+    /// Seconds over which the layer dissolves in after `start_s` and out before `end_s`, as a
+    /// world-stable Bayer-8 dither (each pixel shows the layer or what is behind it, so every pixel
+    /// stays a palette colour). Only a bound inside the clip fades; at most half the window.
+    /// A layer fading out and another fading in over the same seconds dissolve into each other
+    /// pixel for pixel. Defaults to 0 (a cut).
+    #[serde(default, skip_serializing_if = "crate::timeline::is_zero")]
+    pub fade_s: f64,
+    /// Opacity 0 to 1, or keyframes `[{"t": 0, "v": 0}, {"t": 2, "v": 1, "ease": "ease_in_out"}]`
+    /// (interpolated like rig keyframes: held outside the keys, wrapped with `canvas.loop`). Drawn
+    /// as a world-stable Bayer-8 dither of the layer over what is behind it, times the window fade.
+    /// Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<crate::timeline::Opacity>,
 }
 
 fn default_gain() -> f64 {

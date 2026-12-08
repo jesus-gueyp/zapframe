@@ -2,14 +2,18 @@
 //! computes the per-frame values (breath shifts, star levels) that are cheaper and more exact in f64.
 //!
 //! Word layout of the static buffer `D` (see `render.wgsl`):
-//! - header (10 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
+//! - header (11 words): internal w, h, scale, palette len, layer count, layers offset, palette offset,
 //!   lights block offset (0 when the scene has neither lights nor atmosphere), wave simulation
 //!   block offset (0 without a lit water layer), global sim block offset (0 without a fire or
-//!   cloth; see `fx.rs`)
+//!   cloth; see `fx.rs`), DYN slot of the scene fade (0 without a `fade`: its level, then its
+//!   palette index)
 //! - palette: 4 words per colour: linear r, g, b (f32 bits) and the packed sRGB RGBA8 output word
 //! - layers: 24 words each, word 0 is the kind (0 sky, 1 stars, 2 disc, 3 silhouette, 4 water,
 //!   5 rect, 6 sprite, 7 particles, 8 fire, 9 cloth, 10 bokeh, 11 glass); words 20..22 are common (atmospheric depth, lit flag, occluder flag) and
-//!   the rest are kind specific; a water layer has the simulation block offset (0 when it is not
+//!   the rest are kind specific; word 23 holds flags in its low byte and, from bit 8, the DYN slot
+//!   of the layer's mask (0 when the layer is always drawn: no time window and no opacity; else
+//!   two words `lo`, `hi`: the pixels whose Bayer-8 threshold lies in `lo..hi` show the layer); a
+//!   water layer has the simulation block offset (0 when it is not
 //!   simulated), the DYN slot of its falling drops (x, y per drop), the drop count and the drop colour,
 //!   then words 15..19: Fresnel far and near, the offset of its reflection columns block (0 when
 //!   none) and of its splash record (0 when none)
@@ -19,7 +23,8 @@
 //! - lights block: 8 header words (light count, atmosphere strength and linear rgb, any shadow
 //!   caster, 2 spare) then 12 words per light: kind (0 ambient, 1 directional, 2 point), 3 words
 //!   (point: x, y and its height in front of the canvas; directional: unit direction), linear rgb (ambient and directional pre-multiplied
-//!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity, `SIM`
+//!   by their strength), radius, shadow factor, casts shadows, DYN slot of the intensity (point
+//!   lights; for an ambient or directional light with a time window the slot of its level, else 0), `SIM`
 //!   index plus 1 of the heat of the fire that drives the light (0 when none)
 //! - simulation block: grid scale, grid w, h, lake height, wave speed, dt, damping, border band
 //!   (cells), squash far and near, border damping, lake y0, normal strength, drop count, then
@@ -42,11 +47,11 @@ use crate::glass::{BokehDyn, GlassDyn, GlassShape, LightDir};
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use zf_scene::{
-    Anchor, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Scene, Water, glass_cycle,
-    sim_substeps, snap_hz, snap_period, snapped_motions,
+    Anchor, Canvas, Color, FIRE_STEPS_PER_FRAME, Layer, Light, Normals, Opacity, Scene, SceneFade,
+    Water, Window, glass_cycle, sim_substeps, snap_hz, snap_period, snapped_motions,
 };
 
-const HEADER_WORDS: usize = 10;
+const HEADER_WORDS: usize = 11;
 const LAYER_WORDS: usize = 24;
 /// Layer word of the atmospheric depth, then the lit flag and the occluder flag.
 const W_DEPTH: usize = 20;
@@ -85,6 +90,13 @@ pub(crate) struct SceneData {
     glasses: Vec<GlassDyn>,
     falling: Vec<FallingDyn>,
     splashes: Vec<SplashDyn>,
+    /// Layers with a time window or an opacity: their mask slot, window and opacity.
+    masks: Vec<(usize, Window, Option<Opacity>)>,
+    /// Ambient and directional lights with a time window: their level slot and window.
+    light_levels: Vec<(usize, Window)>,
+    /// The scene fade's slot (level, then its palette index), its index and the fade.
+    fade: Option<(usize, u32, SceneFade)>,
+    canvas: Canvas,
     /// Whether any light casts shadows, so the occluder pass has to run.
     pub has_shadows: bool,
     /// `canvas.loop`: signals are periodic over `period_s` and the last frames crossfade.
@@ -184,6 +196,8 @@ impl SimPlan {
 struct LightDyn {
     off: usize,
     intensity: f64,
+    /// Time window, when the light has one: the intensity is multiplied by its level.
+    window: Option<Window>,
     /// `(amp, hz, phase)` terms.
     flicker: Vec<(f64, f64, f64)>,
 }
@@ -289,6 +303,7 @@ impl SceneData {
         let mut glasses = Vec::new();
         let mut sim: Option<SimPlan> = None;
         let mut sim_off = 0usize;
+        let mut masks = Vec::new();
         let frames = (cv.duration_s * f64::from(cv.fps)).round() as u32;
         let mut rng = Mulberry32::new(scene.seed);
 
@@ -850,10 +865,22 @@ impl SceneData {
             push_f(&mut l, layer.depth());
             l.push(u32::from(lit));
             l.push(u32::from(occludes));
-            // Flags: bit 0 dither the lit result, bit 1 the water reflects this layer.
-            l.push(u32::from(lit_dither) | u32::from(reflect.is_some()) << 1);
+            // Flags: bit 0 dither the lit result, bit 1 the water reflects this layer; from bit 8
+            // the DYN slot of the layer's mask, 0 when the layer is always drawn.
+            let mut flags = u32::from(lit_dither) | u32::from(reflect.is_some()) << 1;
+            if !layer.always_on(cv.duration_s) {
+                flags |= (dyn_len as u32) << 8;
+                masks.push((
+                    dyn_len,
+                    layer.window(cv.duration_s),
+                    layer.opacity().cloned(),
+                ));
+                dyn_len += 2;
+            }
+            l.push(flags);
             layer_words.extend(pad(l));
         }
+        let mut light_levels = Vec::new();
         let lights_off = if has_lights || scene.atmosphere.is_some() {
             let off = body_base + body.len();
             let block = light_block(
@@ -861,7 +888,7 @@ impl SceneData {
                 &color,
                 looped.then_some(period),
                 &mut dyn_len,
-                &mut lights_dyn,
+                (&mut lights_dyn, &mut light_levels),
                 &fire_heat,
             );
             body.extend(block);
@@ -896,6 +923,13 @@ impl SceneData {
             plan.fire_every = (plan.substeps / FIRE_STEPS_PER_FRAME).max(1);
         }
 
+        // The scene fade: its level and palette index, per frame.
+        let fade = scene.fade.as_ref().map(|f| {
+            let off = dyn_len;
+            dyn_len += 2;
+            (off, color_idx(&f.color) as u32, f.clone())
+        });
+
         let mut words = Vec::with_capacity(body_base + body.len());
         words.extend([
             cv.internal_w,
@@ -908,6 +942,7 @@ impl SceneData {
             lights_off as u32,
             sim_off as u32,
             sims_off as u32,
+            fade.as_ref().map_or(0, |f| f.0 as u32),
         ]);
         for (i, c) in rgb.iter().enumerate() {
             push_rgb(&mut words, lin(i));
@@ -931,6 +966,10 @@ impl SceneData {
             rigs,
             falling,
             splashes,
+            masks,
+            light_levels,
+            fade,
+            canvas: cv.clone(),
             particles,
             bokehs,
             glasses,
@@ -1053,8 +1092,23 @@ impl SceneData {
                 .iter()
                 .map(|(amp, hz, phase)| amp * (TAU * hz * t + phase).sin())
                 .sum();
-            let level = (light.intensity * (1.0 + wobble)).max(0.0);
+            let mut level = (light.intensity * (1.0 + wobble)).max(0.0);
+            if let Some(w) = &light.window {
+                level *= w.level(t, &self.canvas).0;
+            }
             out[light.off] = (level as f32).to_bits();
+        }
+        for (off, w) in &self.light_levels {
+            out[*off] = (w.level(t, &self.canvas).0 as f32).to_bits();
+        }
+        for (off, w, opacity) in &self.masks {
+            let m = w.mask(opacity.as_ref(), t, &self.canvas);
+            out[*off] = (m.lo as f32).to_bits();
+            out[*off + 1] = (m.hi as f32).to_bits();
+        }
+        if let Some((off, idx, f)) = &self.fade {
+            out[*off] = (f.level(t, &self.canvas) as f32).to_bits();
+            out[*off + 1] = *idx;
         }
         for layer in &self.stars {
             for (j, (f, phi)) in layer.stars.iter().enumerate() {
@@ -1162,7 +1216,7 @@ fn light_block(
     color: &dyn Fn(&Color) -> [f32; 3],
     loop_s: Option<f64>,
     dyn_len: &mut usize,
-    dyn_lights: &mut Vec<LightDyn>,
+    (dyn_lights, levels): (&mut Vec<LightDyn>, &mut Vec<(usize, Window)>),
     fire_heat: &HashMap<&str, usize>,
 ) -> Vec<u32> {
     let mut b = Vec::new();
@@ -1181,8 +1235,10 @@ fn light_block(
             .any(|l| matches!(l, Light::Point(p) if p.casts_shadows)),
     ));
     b.resize(LIGHT_HEADER_WORDS, 0);
+    let d = scene.canvas.duration_s;
     for light in &scene.lights {
         let mut l: Vec<u32> = Vec::with_capacity(LIGHT_WORDS);
+        let window = (!light.always_on(d)).then(|| light.window(d));
         match light {
             Light::Ambient(a) => {
                 l.extend([0, 0, 0, 0]);
@@ -1209,6 +1265,7 @@ fn light_block(
                 dyn_lights.push(LightDyn {
                     off: *dyn_len,
                     intensity: p.intensity,
+                    window,
                     flicker: p
                         .flicker
                         .iter()
@@ -1221,6 +1278,13 @@ fn light_block(
                     l.push(*heat as u32 + 1);
                 }
             }
+        }
+        // An ambient or directional light with a time window reads its level from DYN (word 10).
+        if let (false, Some(w)) = (matches!(light, Light::Point(_)), window) {
+            l.resize(LIGHT_WORDS, 0);
+            l[10] = *dyn_len as u32;
+            levels.push((*dyn_len, w));
+            *dyn_len += 1;
         }
         l.resize(LIGHT_WORDS, 0);
         b.extend(l);

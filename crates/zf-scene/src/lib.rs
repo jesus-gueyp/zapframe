@@ -9,6 +9,7 @@ mod fx;
 mod model;
 mod parse;
 pub mod safe_zones;
+mod timeline;
 mod timing;
 mod validate;
 
@@ -20,6 +21,7 @@ pub use fx::{
 };
 pub use model::*;
 pub use parse::parse_str;
+pub use timeline::{Mask, Opacity, OpacityKey, SceneFade, Window};
 pub use timing::{
     SIM_MAX_DT, Snap, loop_snaps, sim_substeps, snap_hz, snap_period, snapped_motions,
 };

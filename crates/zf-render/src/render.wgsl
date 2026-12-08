@@ -200,6 +200,30 @@ fn occ_at(q: vec2<i32>) -> u32 {
 // The id `occlude` writes for layer record b (and `me` for the layer being lit, 0 for none).
 fn layer_id(b: u32) -> u32 { return (b - D[5]) / LW + 1u; }
 
+// Whether layer record b shows at pixel (x, y) this frame. Word 23 holds, from bit 8, the DYN slot
+// of the layer's mask (0 when it is always drawn): the pixel shows the layer when its Bayer-8
+// threshold lies in lo..hi (time window fades and opacity, see scene_data.rs). World-stable.
+fn layer_on(b: u32, x: i32, y: i32) -> bool {
+    let s = D[b + 23u] >> 8u;
+    if (s == 0u) { return true; }
+    let thr = bayer8(u32(x), u32(y));
+    return thr >= bitcast<f32>(DYN[s]) && thr < bitcast<f32>(DYN[s + 1u]);
+}
+
+// Share of layer record b's pixels shown this frame, 0 to 1 (1 when it is always drawn).
+fn layer_level(b: u32) -> f32 {
+    let s = D[b + 23u] >> 8u;
+    if (s == 0u) { return 1.0; }
+    return max(bitcast<f32>(DYN[s + 1u]) - bitcast<f32>(DYN[s]), 0.0);
+}
+
+// Level of the ambient or directional light record at o: its time window's ramp from the DYN slot
+// in word 10, 1 when it has no window.
+fn flat_light_level(o: u32) -> f32 {
+    if (D[o + 10u] == 0u) { return 1.0; }
+    return bitcast<f32>(DYN[D[o + 10u]]);
+}
+
 // March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow, except
 // one of the layer being lit (`me`): a sprite never shadows itself, its own normals shade it, so
 // the side of a knight that faces the fire is lit and not eclipsed by the rest of the knight.
@@ -246,8 +270,8 @@ fn shade_sel(albedo: vec3<f32>, n: vec3<f32>, p: vec2<f32>, ipx: vec2<i32>, poin
     for (var k = 0u; k < D[lb]; k++) {
         let o = lb + 8u + k * 12u;
         switch D[o] {
-            case 0u: { l += rgb3(o + 4u); }
-            case 1u: { l += rgb3(o + 4u) * max(0.0, dot(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)))); }
+            case 0u: { l += rgb3(o + 4u) * flat_light_level(o); }
+            case 1u: { l += rgb3(o + 4u) * (max(0.0, dot(n, vec3<f32>(fw(o + 1u), fw(o + 2u), fw(o + 3u)))) * flat_light_level(o)); }
             default: { if (points) { l += point_term(o, p, ipx, n, me); } }
         }
     }
@@ -489,7 +513,7 @@ fn backdrop(wl: u32, px: i32, py: i32) -> vec3<f32> {
     var c = vec4<f32>(0.0);
     for (var i = 0u; i < wl; i++) {
         let b = D[5] + i * LW;
-        if (D[b] <= 3u) { c = bg_layer(b, px, py, c, !(D[b] == 2u && is_column_source(wb, i))); }
+        if (D[b] <= 3u && layer_on(b, px, py)) { c = bg_layer(b, px, py, c, !(D[b] == 2u && is_column_source(wb, i))); }
     }
     return c.rgb;
 }
@@ -509,7 +533,7 @@ fn reflected_objects(wl: u32, p: vec2<f32>, n: vec3<f32>) -> vec4<f32> {
         if (sy >= base) { continue; }
         let sx = clamp(i32(floor(p.x + n.x * REFLECT_DX)), 0, i32(D[0]) - 1);
         let sp = vec2<i32>(sx, i32(floor(sy)));
-        if (sp.y < 0) { continue; }
+        if (sp.y < 0 || !layer_on(b, sp.x, sp.y)) { continue; }
         if (D[b] == 5u && rect_hit(b, f32(sp.x), f32(sp.y))) {
             r = vec4<f32>(finish(b, rect_color(b, sp.x, sp.y), FLAT, sp.x, sp.y), 1.0);
         } else if (D[b] == 6u) {
@@ -542,7 +566,8 @@ fn column_light(b: u32, p: vec2<f32>, n: vec3<f32>, f: f32) -> vec3<f32> {
         if (D[o] == 0u) {
             let lb = D[5] + D[o + 1u] * LW;
             sx = fw(lb + 1u);
-            tint = rgb3(lb + 4u);
+            // A disc fading in or out dims its column with it.
+            tint = rgb3(lb + 4u) * layer_level(lb);
         } else {
             let lo = D[7] + 8u + D[o + 1u] * 12u;
             sx = fw(lo + 1u);
@@ -643,7 +668,7 @@ fn occlude(@builtin(global_invocation_id) gid: vec3<u32>) {
     var hit = 0u;
     for (var i = 0u; i < D[4]; i++) {
         let b = D[5] + i * LW;
-        if (D[b + 22u] != 1u) { continue; }
+        if (D[b + 22u] != 1u || !layer_on(b, px, py)) { continue; }
         if (D[b] == 5u && rect_hit(b, f32(px), f32(py))) { hit = layer_id(b); }
         if (D[b] == 6u && sprite_solid(b, px, py)) { hit = layer_id(b); }
     }
@@ -907,7 +932,7 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
             at = vec2<i32>(px, py);
             g = NONE;
         } else if (kind_on(11u) && D[b] == 11u) {
-            if (g == NONE) {
+            if (g == NONE && layer_on(b, px, py)) {
                 let s = glass_lens(b, px, py);
                 if (s.x >= 0) {
                     g = i;
@@ -918,10 +943,17 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 c = glass_apply(b, px, py, c);
             }
-        } else {
+        } else if (layer_on(b, at.x, at.y)) {
             c = apply_layer(b, i, at.x, at.y, c);
         }
         i++;
+    }
+    // The scene fade (header word 10: its DYN slot, 0 when none): the pixel takes the fade colour
+    // where its Bayer-8 threshold is below the level, as an exact palette colour with no dither, so
+    // it changes the linear colour too (QA sees the fade as a change, not as flicker).
+    let fs = D[10];
+    if (fs != 0u && bayer8(gid.x, gid.y) < bitcast<f32>(DYN[fs])) {
+        c = vec4<f32>(pal_lin(DYN[fs + 1u]), 0.0);
     }
     HDR[gid.y * w + gid.x] = c;
 }

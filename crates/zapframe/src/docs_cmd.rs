@@ -54,6 +54,11 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
         "A full-screen painted backdrop from DSL fills (dithered sky, lit shapes, textured ground) and a rigged character",
         include_str!("../../../examples/scenes/test/painterly.json"),
     ),
+    (
+        "scene-cut",
+        "Two settings with their own lights: a campfire night dissolves into a dawn meadow, fades",
+        include_str!("../../../examples/scenes/test/scene-cut.json"),
+    ),
 ];
 
 /// One `##` section of the guide.
