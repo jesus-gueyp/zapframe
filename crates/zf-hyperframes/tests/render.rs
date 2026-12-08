@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::time::Instant;
-use zf_hyperframes::render_overlay;
+use zf_hyperframes::{render_overlay, snapshot_overlay};
 use zf_scene::Scene;
 
 fn binary() -> Option<PathBuf> {
@@ -74,6 +74,42 @@ fn renders_deterministic_transparent_frames() {
         first.chunks(4).all(|p| p[3] == 0),
         "fully faded out at start_s"
     );
+}
+
+#[test]
+fn a_snapshot_is_the_overlay_at_one_time() {
+    let Some(bin) = binary() else {
+        eprintln!("skipping: hyperframes binary not found (set ZAPFRAME_HYPERFRAMES)");
+        return;
+    };
+    let s = scene(1.0, 60);
+    let tmp = tempfile::tempdir().unwrap();
+    let px = snapshot_overlay(&s, tmp.path(), &bin, 0.5)
+        .expect("snapshot")
+        .data
+        .expect("some");
+    assert_eq!(px.len(), 1080 * 1920 * 4);
+    let alpha = |x: usize, y: usize| px[(y * 1080 + x) * 4 + 3];
+    assert_eq!(alpha(0, 0), 0, "transparent outside the text");
+    assert!((1380..1520).any(|y| (120..960).any(|x| alpha(x, y) > 0)));
+    // At start_s the text has not faded in yet.
+    let first = snapshot_overlay(&s, tmp.path(), &bin, 0.0)
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(first.chunks(4).all(|p| p[3] == 0));
+    // A scene without overlays needs no HyperFrames at all.
+    let mut none = s.clone();
+    none.overlays.clear();
+    let missing = tmp.path().join("no-hyperframes");
+    assert!(
+        snapshot_overlay(&none, tmp.path(), &missing, 0.5)
+            .unwrap()
+            .data
+            .is_none()
+    );
+    let e = snapshot_overlay(&s, tmp.path(), &missing, 0.5).unwrap_err();
+    assert_eq!(e[0].code, "overlay.hyperframes_missing");
 }
 
 #[test]

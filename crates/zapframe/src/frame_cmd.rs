@@ -1,6 +1,8 @@
-//! `zapframe frame`: one frame of the pixel layer (no text overlays, no encode) as a PNG, through
-//! the same renderer path as `render`, so the still equals the corresponding video frame before
-//! compression. It is the cheap way to check a composition, instead of a draft render.
+//! `zapframe frame`: one frame of the pixel layer (no encode) as a PNG, through the same renderer
+//! path as `render`, so the still equals the corresponding video frame before compression. It is
+//! the cheap way to check a composition, instead of a draft render. With `--overlays` the text
+//! overlays (hook, captions) at that time are composed over it from a HyperFrames snapshot of the
+//! same overlay project `render` uses.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ pub struct FrameArgs<'a> {
     pub at: f64,
     pub out: &'a Path,
     pub scale: Option<u32>,
+    /// Compose the text overlays over the pixel layer.
+    pub overlays: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +30,8 @@ pub struct FrameReport {
     pub size: [u32; 2],
     /// Upscale factor of the PNG (cells to pixels).
     pub scale: u32,
+    /// Overlays composed over the pixel layer: the scene's overlay count with `--overlays`, else 0.
+    pub overlays: usize,
 }
 
 fn issue(code: &str, path: impl Into<String>, msg: impl Into<String>, hint: &str) -> Issue {
@@ -62,10 +68,32 @@ pub fn frame(args: FrameArgs<'_>) -> Outcome<FrameReport> {
         )]);
     }
     let scale = args.scale.unwrap_or(scene_scale);
+    let composed = args.overlays && !scene.overlays.is_empty();
+    // Fail on a missing HyperFrames before the GPU work.
+    let hyperframes = if composed {
+        Some(zf_doctor::find_hyperframes().ok_or_else(|| {
+            vec![issue(
+                "overlay.hyperframes_missing",
+                "--overlays",
+                "--overlays needs HyperFrames to draw the text overlays, and it is not installed",
+                "run `zapframe doctor` and follow the hyperframes hint, or drop --overlays for the pixel layer alone",
+            )]
+        })?)
+    } else {
+        None
+    };
 
     let mut renderer = Renderer::new(&scene)?;
     let mut full = vec![0u8; FRAME_BYTES];
     renderer.render_frame(n, &mut full).map_err(|e| vec![e])?;
+    if let Some(bin) = hyperframes {
+        let work = std::env::temp_dir().join(format!("zapframe-frame-{}", std::process::id()));
+        let shot = zf_hyperframes::snapshot_overlay(&scene, &work, &bin, f64::from(n) / fps);
+        let _ = std::fs::remove_dir_all(&work);
+        if let Some(ov) = shot?.data {
+            over(&mut full, &ov);
+        }
+    }
 
     // The renderer upscales by `scene_scale`; take one sample per cell and redo it at `scale`.
     let (w, h) = (
@@ -76,9 +104,11 @@ pub fn frame(args: FrameArgs<'_>) -> Outcome<FrameReport> {
     let (ow, oh) = (w * s, h * s);
     let mut rgb = Vec::with_capacity(ow * oh * 3);
     for y in 0..oh {
-        let row = (y / s) * ss * OUT_W as usize;
+        // Without overlays every output pixel of a cell is the cell's colour; with them, each output
+        // pixel samples the nearest pixel of the composed 1080x1920 frame.
+        let row = if composed { y * ss / s } else { (y / s) * ss } * OUT_W as usize;
         for x in 0..ow {
-            let i = (row + (x / s) * ss) * 4;
+            let i = (row + if composed { x * ss / s } else { (x / s) * ss }) * 4;
             rgb.extend_from_slice(&full[i..i + 3]);
         }
     }
@@ -91,9 +121,29 @@ pub fn frame(args: FrameArgs<'_>) -> Outcome<FrameReport> {
             frame: n,
             size: [ow as u32, oh as u32],
             scale,
+            overlays: if composed { scene.overlays.len() } else { 0 },
         },
         warnings,
     })
+}
+
+/// `src` (straight-alpha RGBA) over `dst` (opaque RGBA), both 1080x1920, in 8-bit sRGB like
+/// ffmpeg's `overlay` filter in `render`.
+fn over(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        let a = u32::from(s[3]);
+        if a == 0 {
+            continue;
+        }
+        for c in 0..3 {
+            d[c] = ((u32::from(s[c]) * a + u32::from(d[c]) * (255 - a) + 127) / 255) as u8;
+        }
+    }
 }
 
 fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issue>> {
@@ -121,12 +171,17 @@ fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<(), Vec<Issu
 
 pub fn human(r: &FrameReport) -> String {
     format!(
-        "wrote {} (frame {} at {:.3}s, {}x{} px, scale {})",
+        "wrote {} (frame {} at {:.3}s, {}x{} px, scale {}{})",
         r.output.display(),
         r.frame,
         r.at_s,
         r.size[0],
         r.size[1],
-        r.scale
+        r.scale,
+        if r.overlays > 0 {
+            format!(", {} overlays", r.overlays)
+        } else {
+            String::new()
+        }
     )
 }

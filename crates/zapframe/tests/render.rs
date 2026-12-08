@@ -333,3 +333,84 @@ fn frame_writes_the_renderers_frame_as_png() {
     assert_eq!(code, 1);
     assert_eq!(v["errors"][0]["code"], "frame.at");
 }
+
+/// The fixture with its text overlay kept (5 s at 30 fps).
+fn overlay_scene_file(dir: &Path) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut scene: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("examples/scenes/m1-skeleton.json")).unwrap(),
+    )
+    .unwrap();
+    scene["canvas"]["fps"] = serde_json::json!(30);
+    scene["canvas"]["duration_s"] = serde_json::json!(5.0);
+    scene["overlays"][0]["end_s"] = serde_json::json!(4.5);
+    let path = dir.join("overlay-scene.json");
+    std::fs::write(&path, scene.to_string()).unwrap();
+    path
+}
+
+fn frame_args<'a>(scene: &'a Path, out: &'a Path, extra: &[&'a str]) -> Vec<&'a std::ffi::OsStr> {
+    let mut a: Vec<&std::ffi::OsStr> = vec![
+        "frame".as_ref(),
+        scene.as_os_str(),
+        "--at".as_ref(),
+        "2.5".as_ref(),
+        "--out".as_ref(),
+        out.as_os_str(),
+    ];
+    a.extend(extra.iter().map(|s| std::ffi::OsStr::new(*s)));
+    a
+}
+
+#[test]
+fn frame_with_overlays_needs_hyperframes_and_says_how_to_get_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = overlay_scene_file(dir.path());
+    let out = dir.path().join("o.png");
+    let missing = dir.path().join("no-hyperframes");
+    let (code, v) = run(
+        &frame_args(&scene, &out, &["--overlays"]),
+        &[("ZAPFRAME_HYPERFRAMES", &missing)],
+    );
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["errors"][0]["code"], "overlay.hyperframes_missing", "{v}");
+    assert!(!v["errors"][0]["hint"].as_str().unwrap().is_empty());
+    assert!(!out.exists(), "no PNG on error");
+}
+
+#[test]
+fn frame_with_overlays_composes_the_text_over_the_pixel_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = overlay_scene_file(dir.path());
+    let (plain, composed) = (dir.path().join("p.png"), dir.path().join("c.png"));
+    let (code, v) = run(&frame_args(&scene, &composed, &["--overlays"]), &[]);
+    if code != 0 {
+        let c = v["errors"][0]["code"].as_str().unwrap_or("");
+        if skip(&v) || c == "overlay.hyperframes_missing" {
+            eprintln!("skipping: {c}");
+            return;
+        }
+        panic!("frame --overlays failed: {v}");
+    }
+    assert_eq!(v["data"]["overlays"], 1, "{v}");
+    let (code, v) = run(&frame_args(&scene, &plain, &[]), &[]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["overlays"], 0, "{v}");
+    let ((w, h, a), (_, _, b)) = (read_png(&plain), read_png(&composed));
+    assert_eq!((w, h), (1080, 1920));
+    let differs = |y0: u32, y1: u32| {
+        (y0..y1)
+            .flat_map(|y| (0..w).map(move |x| ((y * w + x) * 3) as usize))
+            .filter(|&i| a[i..i + 3] != b[i..i + 3])
+            .count()
+    };
+    assert!(
+        differs(1400, 1500) > 500,
+        "the caption is drawn around y 1450"
+    );
+    assert_eq!(
+        differs(0, 1300),
+        0,
+        "the frame changed away from the caption"
+    );
+}

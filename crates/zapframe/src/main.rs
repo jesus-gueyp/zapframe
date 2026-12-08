@@ -150,6 +150,10 @@ enum Command {
         /// Pixels per scene pixel, 1 to 64; default is the scene's output scale (1080x1920).
         #[arg(long)]
         scale: Option<u32>,
+        /// Compose the text overlays (hook, captions) at that time over the pixel layer, as
+        /// `render` does (needs HyperFrames).
+        #[arg(long)]
+        overlays: bool,
     },
     /// Author and QA sprites: contact-sheet preview, lint, and import from a reference image or video.
     Sprite {
@@ -530,12 +534,14 @@ fn main() -> ExitCode {
             at,
             out,
             scale,
+            overlays,
         } => {
             let env = Envelope::from_outcome(frame_cmd::frame(frame_cmd::FrameArgs {
                 scene: &scene,
                 at,
                 out: &out,
                 scale,
+                overlays,
             }));
             emit(cli.json, &env, frame_cmd::human)
         }

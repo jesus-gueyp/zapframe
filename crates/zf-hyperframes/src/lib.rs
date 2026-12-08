@@ -196,6 +196,114 @@ pub fn render_overlay(
     })))
 }
 
+/// The scene's overlays at one time `at_s`, as a straight-alpha RGBA image of 1080x1920 (row
+/// major, 4 bytes per pixel), from `hyperframes snapshot` on the same overlay project `render`
+/// renders; `None` when the scene has none (HyperFrames is then not needed).
+pub fn snapshot_overlay(
+    scene: &Scene,
+    work_dir: &Path,
+    hyperframes_bin: &Path,
+    at_s: f64,
+) -> Outcome<Option<Vec<u8>>> {
+    if scene.overlays.is_empty() {
+        return Ok(Reported::clean(None));
+    }
+    let missing = || {
+        vec![Issue::new(
+            "overlay.hyperframes_missing",
+            hyperframes_bin.display().to_string(),
+            format!(
+                "hyperframes binary not found at {}",
+                hyperframes_bin.display()
+            ),
+            "Run `zapframe doctor` and follow the hyperframes hint, or drop --overlays to get the pixel layer alone.",
+        )]
+    };
+    if !hyperframes_bin.is_file() {
+        return Err(missing());
+    }
+    let project = work_dir.join("overlay");
+    let shots = work_dir.join("overlay-snapshot");
+    if shots.exists() {
+        fs::remove_dir_all(&shots).map_err(|e| vec![io_issue(&shots, "clear", &e)])?;
+    }
+    write_project(scene, &project).map_err(|i| vec![i])?;
+    let failed = |m: String| {
+        vec![Issue::new(
+            "overlay.render",
+            project.display().to_string(),
+            m,
+            "Run `hyperframes snapshot` on the overlay work directory by hand, or `zapframe doctor`, to see the full error.",
+        )]
+    };
+    let out = hyperframes(hyperframes_bin)
+        .arg("snapshot")
+        .arg(&project)
+        .args([
+            "--at",
+            &at_s.to_string(),
+            "--no-end",
+            "--keep",
+            "--json",
+            "-o",
+        ])
+        .arg(&shots)
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                missing()
+            } else {
+                failed(format!("cannot run {}: {e}", hyperframes_bin.display()))
+            }
+        })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let report: Option<serde_json::Value> = stdout
+        .find('{')
+        .and_then(|i| serde_json::from_str(&stdout[i..]).ok());
+    let shot = report
+        .as_ref()
+        .and_then(|r| r["frames"][0]["path"].as_str())
+        .map(PathBuf::from);
+    let Some(shot) = shot.filter(|_| out.status.success()) else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+        let tail = tail[tail.len().saturating_sub(8)..].join("\n");
+        return Err(failed(format!(
+            "hyperframes snapshot failed ({}): {tail}",
+            out.status
+        )));
+    };
+    let rgba = decode_rgba(&shot).map_err(failed)?;
+    Ok(Reported::clean(Some(rgba)))
+}
+
+/// An 8-bit RGBA PNG of 1080x1920 as raw bytes.
+fn decode_rgba(path: &Path) -> Result<Vec<u8>, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("cannot decode {}: {e}", path.display());
+    let file = fs::File::open(path).map_err(|e| bad(&e))?;
+    let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut reader = dec.read_info().map_err(|e| bad(&e))?;
+    let mut buf = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or_else(|| bad(&"too large"))?
+    ];
+    let info = reader.next_frame(&mut buf).map_err(|e| bad(&e))?;
+    if info.color_type != png::ColorType::Rgba
+        || info.bit_depth != png::BitDepth::Eight
+        || (info.width, info.height) != (1080, 1920)
+    {
+        return Err(bad(&format!(
+            "expected a 1080x1920 RGBA8 image, got {}x{} {:?}/{:?}",
+            info.width, info.height, info.color_type, info.bit_depth
+        )));
+    }
+    buf.truncate(info.buffer_size());
+    Ok(buf)
+}
+
 /// A running `hyperframes preview` server for a project.
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
 pub struct Preview {

@@ -1344,12 +1344,16 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`
   warning), the sheet has the first three panels. The JSON result lists `panels` and `breath_frames`. Panels are not
   labelled; their order is fixed as above.
-- `frame <scene> --at <seconds> --out <png> [--scale N]` renders one frame of the pixel layer (no text overlays, no
+- `frame <scene> --at <seconds> --out <png> [--scale N] [--overlays]` renders one frame of the pixel layer (no
   encode) at time `at` (frame `round(at * fps)`) through the same renderer path as `render`: stateful simulations replay
   and a perfect loop's crossfade applies, so the still is the video's frame before compression. It is upscaled by
   nearest neighbour, by default at the scene's output scale (1080x1920); `--scale` 1 to 64 gives other sizes (1 is the
   internal resolution). Use it to check composition, backdrop contrast and the lit result in place instead of a draft
-  render. The JSON result has `frame`, `size` and `scale`.
+  render. `--overlays` also composes the text overlays (hooks, captions) at that frame's time, from a HyperFrames
+  snapshot (`hyperframes snapshot --at`) of the same overlay project `render` renders, alpha-blended in 8-bit sRGB
+  as the encoder does; it needs HyperFrames (`overlay.hyperframes_missing` with a hint otherwise; a scene without
+  overlays needs nothing) and adds about a second. Use it to QA hook and caption text without rendering the MP4.
+  The JSON result has `frame`, `size`, `scale` and `overlays` (the overlays composed, 0 without the flag).
 - `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
   `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
   `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
