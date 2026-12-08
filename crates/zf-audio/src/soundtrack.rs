@@ -151,6 +151,27 @@ fn fallback(kind: &str, id: &str, path: &str, installed: bool) -> Issue {
     )
 }
 
+/// A bed for the window `start_s..end_s` of a clip of `duration_s`: tiled from `src` with the
+/// 0.3 s edge fades of [`fit_bed`], plus a linear ramp over `fade_s` at a bound inside the clip,
+/// so the sound dissolves with its layer.
+fn window_bed(src: &Stereo, start_s: f64, end_s: f64, fade_s: f64, duration_s: f64) -> Stereo {
+    let n = samples(end_s - start_s);
+    let mut bed = fit_bed(src, n, false);
+    let f = samples(fade_s).min(n / 2);
+    for i in 0..f {
+        let g = i as f32 / f as f32;
+        for ch in [&mut bed.l, &mut bed.r] {
+            if start_s > 0.0 {
+                ch[i] *= g;
+            }
+            if end_s < duration_s {
+                ch[n - 1 - i] *= g;
+            }
+        }
+    }
+    bed
+}
+
 /// What a requested sound is for, so its result goes to the right place.
 enum Use {
     Ambience(usize),
@@ -415,8 +436,18 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                     || procedural::bed(BedKind::from_words(words), len, scene.seed, looped),
                     |m| m.sound.clone(),
                 );
-                let bed = fit_bed(&src, len, looped);
+                let full_bed = fit_bed(&src, len, looped);
                 for e in auto.iter().filter(|e| e.kind == kind) {
+                    // A bed over its layer's window: the whole clip as before, or the window
+                    // alone with short fades at its edges (longer when the layer dissolves).
+                    let (at, bed) = if e.at_s <= 0.0 && e.end_s >= c.duration_s {
+                        (0, full_bed.clone())
+                    } else {
+                        (
+                            samples(e.at_s),
+                            window_bed(&src, e.at_s, e.end_s, e.fade_s, c.duration_s),
+                        )
+                    };
                     let panned = Stereo {
                         l: bed
                             .l
@@ -430,7 +461,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                             .collect(),
                     };
                     let g = db_to_gain(audio.auto.gain_db) * e.gain * 0.7;
-                    mix.mix_in(&panned, 0, g);
+                    mix.mix_in(&panned, at, g);
                     let id = format!("auto:{}", e.layer);
                     parts.push(part(
                         &id,
@@ -440,7 +471,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                         h.clone(),
                     ));
                     tracks.push(track(
-                        measure(&panned, 0, g, len),
+                        measure(&panned, at, g, len),
                         "/audio/auto".into(),
                         true,
                     ));

@@ -1,0 +1,267 @@
+{
+ "version": 0,
+ "name": "scene-cut",
+ "canvas": {
+  "internal_w": 270,
+  "internal_h": 480,
+  "scale": 4,
+  "fps": 60,
+  "duration_s": 10.0
+ },
+ "seed": 808,
+ "palette": [
+  "#05060f",
+  "#0b1020",
+  "#141b36",
+  "#26335f",
+  "#2a1f16",
+  "#4a382a",
+  "#6b5440",
+  "#8a7258",
+  "#5c1a0a",
+  "#8f2a0c",
+  "#c4440f",
+  "#ee7a1a",
+  "#ffb030",
+  "#ffe070",
+  "#fff6c0",
+  "#5a5862",
+  "#75737e",
+  "#9b99a4",
+  "#7a86b8",
+  "#3b2a4a",
+  "#7a4a6a",
+  "#d07a5a",
+  "#f0b070",
+  "#ffe0a0",
+  "#1a2420",
+  "#2a3a2a",
+  "#4a5a3a",
+  "#6a7a4a"
+ ],
+ "layers": [
+  {
+   "type": "sky_gradient",
+   "id": "night-sky",
+   "y0": 0,
+   "y1": 320,
+   "dither": "bayer4",
+   "gradient": [
+    {
+     "y": 0,
+     "color": 0
+    },
+    {
+     "y": 160,
+     "color": 1
+    },
+    {
+     "y": 320,
+     "color": 3
+    }
+   ],
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "rect",
+   "id": "night-ground",
+   "x0": 0,
+   "y0": 318,
+   "x1": 270,
+   "y1": 480,
+   "color": 6,
+   "edge_color": 7,
+   "lit": true,
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "fire",
+   "id": "campfire",
+   "x0": 95,
+   "y0": 190,
+   "x1": 175,
+   "y1": 322,
+   "grid": [
+    64,
+    96
+   ],
+   "source": {
+    "x": 135,
+    "half_width_px": 9,
+    "strength": 1.0,
+    "jitter": 0.5
+   },
+   "ramp": [
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+   ],
+   "smoke": {
+    "colors": [
+     15,
+     16,
+     17
+    ],
+    "opacity": 0.7,
+    "amount": 0.35
+   },
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "particles",
+   "id": "sparks",
+   "kind": "sparks",
+   "emitter": {
+    "shape": "rect",
+    "x0": 126,
+    "y0": 300,
+    "x1": 144,
+    "y1": 308
+   },
+   "ramp": [
+    14,
+    13,
+    12,
+    11,
+    10
+   ],
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "sky_gradient",
+   "id": "dawn-sky",
+   "y0": 0,
+   "y1": 330,
+   "dither": "bayer4",
+   "gradient": [
+    {
+     "y": 0,
+     "color": 19
+    },
+    {
+     "y": 140,
+     "color": 20
+    },
+    {
+     "y": 250,
+     "color": 21
+    },
+    {
+     "y": 330,
+     "color": 22
+    }
+   ],
+   "start_s": 4.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "disc",
+   "id": "sun",
+   "x": 90,
+   "y": 300,
+   "r": 14,
+   "color": 23,
+   "halo": {
+    "r": 48,
+    "color": 22,
+    "strength": 0.3
+   },
+   "start_s": 4.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "silhouette",
+   "id": "hills",
+   "color": 24,
+   "base_y": 332,
+   "seed": 11,
+   "min_h": 10,
+   "max_h": 34,
+   "segment_w": 4,
+   "start_s": 4.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "rect",
+   "id": "meadow",
+   "x0": 0,
+   "y0": 330,
+   "x1": 270,
+   "y1": 480,
+   "color": 26,
+   "edge_color": 27,
+   "lit": true,
+   "start_s": 4.5,
+   "fade_s": 1.0
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "night-ambient",
+   "color": 18,
+   "strength": 0.45,
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "point",
+   "id": "fire-light",
+   "x": 135,
+   "y": 300,
+   "color": 12,
+   "radius": 150,
+   "intensity": 1.6,
+   "driven_by": "campfire",
+   "end_s": 5.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "ambient",
+   "id": "dawn-ambient",
+   "color": 22,
+   "strength": 0.55,
+   "start_s": 4.5,
+   "fade_s": 1.0
+  },
+  {
+   "type": "directional",
+   "id": "low-sun",
+   "dir": [
+    -0.5,
+    -0.1,
+    0.85
+   ],
+   "color": 23,
+   "strength": 0.6,
+   "start_s": 4.5,
+   "fade_s": 1.0
+  }
+ ],
+ "fade": {
+  "color": 0,
+  "in_s": 0.5,
+  "out_s": 1.0
+ },
+ "audio": {
+  "music": {
+   "style": "ambient",
+   "root": "D",
+   "mode": "dorian",
+   "tempo_bpm": 64,
+   "gain_db": -12
+  },
+  "auto": {
+   "enabled": true,
+   "gain_db": -9
+  }
+ }
+}

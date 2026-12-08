@@ -1,0 +1,3 @@
+# Shipped text assets are compiled into the binary: the same bytes on every OS.
+crates/zf-agents/assets/** text eol=lf
+crates/zf-project/src/*.json text eol=lf

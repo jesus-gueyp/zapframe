@@ -431,6 +431,10 @@ mod tests {
             trail_px: None,
             ground_y: None,
             depth: 0.0,
+            start_s: None,
+            end_s: None,
+            fade_s: 0.0,
+            opacity: None,
         }
     }
 

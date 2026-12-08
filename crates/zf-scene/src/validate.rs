@@ -83,6 +83,13 @@ pub fn validate(scene: &Scene) -> Outcome<SceneSummary> {
     v.looping();
     v.overlays();
     v.audio();
+    // Time windows, opacity and the scene fade (see timeline.rs).
+    let (errors, warnings) = crate::timeline::check(scene);
+    v.errors.extend(errors);
+    v.warnings.extend(warnings);
+    if let Some(f) = &scene.fade {
+        v.color("/fade/color", &f.color);
+    }
     if !v.errors.is_empty() {
         return Err(v.errors);
     }

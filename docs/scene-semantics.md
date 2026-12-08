@@ -38,6 +38,8 @@ canvas upscaled by an integer factor with nearest neighbour to 1080x1920.
   `t`, so their crossfade blends identical frames.
 - Bokeh and glass are closed forms of time with a period dividing `T` (see Bokeh and Glass): like
   particles, the picture at `t + T` is the picture at `t`.
+- Time windows, opacity keyframes and the scene fade are read modulo `T` (see Time windows, opacity
+  and fades), and hidden simulations keep running, so masking never breaks the prewarm.
 - Stateful simulations (water, fire, cloth) prewarm over one period before frame 0. A clip that does
   not loop still runs its fires and cloths for 6 s before frame 0, so it starts burning and settled
   rather than from a cold, flat start.
@@ -53,6 +55,8 @@ scene without lights renders every layer flat, byte for byte as before lights ex
 
 - `lit = albedo * (ambient + sum directional * max(0, n.dir) + sum point)`.
 - A point light can be driven by a fire (see Fire-driven light).
+- Every light can have a time window (`start_s`, `end_s`, `fade_s`) that ramps its strength or
+  intensity (see Time windows, opacity and fades).
 - Ambient and directional colours are pre-multiplied by their `strength`. Flat surfaces use
   `n = (0, 0, 1)`; sprites with `normals: bevel` tilt their normals over 3 px from the alpha edge, and
   sprites with `normals: dome` round the whole silhouette: the normal of an opaque cell tilts away from
@@ -1340,12 +1344,16 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   the displacement). Without lights, or without a GPU (the lit panels are skipped with a `sprite.preview.lit_unavailable`
   warning), the sheet has the first three panels. The JSON result lists `panels` and `breath_frames`. Panels are not
   labelled; their order is fixed as above.
-- `frame <scene> --at <seconds> --out <png> [--scale N]` renders one frame of the pixel layer (no text overlays, no
+- `frame <scene> --at <seconds> --out <png> [--scale N] [--overlays]` renders one frame of the pixel layer (no
   encode) at time `at` (frame `round(at * fps)`) through the same renderer path as `render`: stateful simulations replay
   and a perfect loop's crossfade applies, so the still is the video's frame before compression. It is upscaled by
   nearest neighbour, by default at the scene's output scale (1080x1920); `--scale` 1 to 64 gives other sizes (1 is the
   internal resolution). Use it to check composition, backdrop contrast and the lit result in place instead of a draft
-  render. The JSON result has `frame`, `size` and `scale`.
+  render. `--overlays` also composes the text overlays (hooks, captions) at that frame's time, from a HyperFrames
+  snapshot (`hyperframes snapshot --at`) of the same overlay project `render` renders, alpha-blended in 8-bit sRGB
+  as the encoder does; it needs HyperFrames (`overlay.hyperframes_missing` with a hint otherwise; a scene without
+  overlays needs nothing) and adds about a second. Use it to QA hook and caption text without rendering the MP4.
+  The JSON result has `frame`, `size`, `scale` and `overlays` (the overlays composed, 0 without the flag).
 - `sprite check <scene> [--sprite <id>]` expands and lints every sprite (or one). Findings are warnings (exit 0, in
   `warnings`, details in `data.sprites[]`); an invalid sprite is an error (exit 1). Thresholds:
   `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
@@ -1365,7 +1373,10 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
 ## Overlays and the draft preview
 
 `overlays` sit above the finished pixel art in the 1080x1920 output; HyperFrames renders them (fonts and
-animation in a browser), so their colours need not be in the palette. Two types, both wrapped in an 840 px
+animation in a browser), so their colours need not be in the palette. The bundled pixel font (Pixelify Sans) has a glyph for
+every character of Spanish and English copy: accented letters (`á é í ó ú ñ ü` and capitals), `¿ ¡ « » — –
+“ ” ‘ ’` and the ellipsis `…` (a test checks a sample sentence against the font's character map). Its
+ellipsis is drawn as three dots about as wide as `...`; that is the font's design, not a fallback. Two types, both wrapped in an 840 px
 column (120 px side margins), centred on `y_px`, between `start_s` and `end_s`:
 
 - `text`: `size_px` 24 to 120, `color`, `opacity` (default 1), `shadow` (default true). Fades in and out over
@@ -1459,7 +1470,7 @@ true peak, hence the 0.5 dB margin.
 | `music` | Procedural, seeded by the scene `seed`. `ambient`: a drone (root, fifth, octave) under a moving filter, soft pads on a 4- or 8-bar progression, a sparse arpeggio with echo. `chiptune`: two band-limited pulse channels (melody and arpeggio), a triangle bass and a noise drum kit. `root` is a note name (`C`, `C#`, `Db` … `B`), `mode` is `major`, `minor`, `dorian` or `lydian`. | `ambient`, `A` `minor`, 72 bpm (ambient) or 120 (chiptune), -10 dB |
 | `ambience` | Beds made by earshot from the words in `want`, over `start_s..end_s`, tiled with crossfades and faded in and out (a full-clip bed in a looping scene wraps instead). | whole clip, -14 dB |
 | `cues` | One-shot sounds made by earshot from `want`, started at `at_s` (earshot's detected onset lands there). `dur_s` 0.05–10. | 1 s, -6 dB |
-| `auto` | Sounds the scene's own events trigger: a plop at every water drop `t_impact` (its peak on the impact, pitch varied, panned by x), crackles under `sparks` particles (about 0.4 per spark birth, at most 14 per second, procedural), a crackle bed under each `fire` layer (scaled by `source.strength`) and a rain bed under `rain` particles (scaled by `rate_per_s`). Deeper layers are quieter. `embers` and `snow` are silent. | on, -9 dB |
+| `auto` | Sounds the scene's own events trigger: a plop at every water drop `t_impact` (its peak on the impact, pitch varied, panned by x), crackles under `sparks` particles (about 0.4 per spark birth, at most 14 per second, procedural), a crackle bed under each `fire` layer (scaled by `source.strength`) and a rain bed under `rain` particles (scaled by `rate_per_s`). Deeper layers are quieter. `embers` and `snow` are silent. Every auto sound follows its layer's time window (see Time windows, opacity and fades): a bed plays only from `start_s` to `end_s`, with 0.3 s fades at its edges plus a ramp over the layer's `fade_s` at a bound inside the clip, sparks crackle only inside the window, and a drop on a hidden lake makes no plop. Opacity does not change the sound. | on, -9 dB |
 | `voice` | The user's own recorded clips (zapframe never records or synthesizes a voice): `file` is relative to the scene file's folder, any format ffmpeg reads. `preset`: `none` (de-noise gate and an 80 Hz high-pass only), `deep`, `high`, `radio`, `monster`, `robot`. A clip running past the clip end is cut with a short fade. | `none`, 0 dB (range -40…12) |
 
 **Music sections.** `music.sections` changes the music over time, for a clip with two moods (happy, then
@@ -1615,3 +1626,60 @@ A lantern rests on the planks when its rect's bottom equals the planks' top; v1'
 8 px above. A sprite with a moving rig is rasterised per frame (see Rig and motion); sprite breath shifts the authored rows in `rows` (see the Sprite DSL) up by
 `round(amplitude * (0.5 - 0.5 * cos(2 pi t / period)))`, the row below the shifted block repeating the
 row above it.
+
+## Time windows, opacity and fades
+
+A scene can cut, or dissolve, from one setting to another, each with its own lights: every layer and
+every light takes an optional time window, every layer an opacity, and the scene a fade from and to a
+palette colour. A scene without them renders byte for byte as before they existed.
+
+```json
+{ "type": "sky_gradient", "id": "night-sky", "end_s": 5.5, "fade_s": 1.0, ... },
+{ "type": "sky_gradient", "id": "dawn-sky", "start_s": 4.5, "fade_s": 1.0, ... },
+{ "type": "rect", "id": "mist", "opacity": [{"t": 0, "v": 0}, {"t": 3, "v": 0.6, "ease": "ease_in_out"}], ... },
+"lights": [{ "type": "point", "id": "fire-light", "end_s": 5.5, "fade_s": 1.0, ... }],
+"fade": { "color": 0, "in_s": 0.5, "out_s": 1.0 }
+```
+
+- **Window.** `start_s` (default 0) and `end_s` (default the clip end): the layer is drawn for
+  `start_s <= t < end_s` and hidden outside. `fade_s` (default 0, a cut) dissolves it in after `start_s`
+  and out before `end_s`; a bound at the clip's start or end (or absent) does not fade. In a loop the
+  window is read modulo the duration, so the layer's state at `t - T` (the loop crossfade's prewarm) is
+  its state at `t`, and a window that ends where the next begins cuts at the seam like anywhere else.
+- **Opacity.** `opacity` is a number 0 to 1 or keyframes `[{t, v, ease}]` with the rig's interpolation
+  (`linear` or `ease_in_out`; held before the first and after the last key, wrapping over the clip end
+  with `canvas.loop`). It multiplies the window level.
+- **Masks, not blending.** A layer at level `l` is not mixed with what is behind it: each pixel shows
+  either the layer or what is behind, by the world-stable Bayer-8 threshold `thr` of the pixel (the
+  matrix of `lit_dither`). Fading in (and plain opacity `o`) shows the pixels with `thr < o * w`; fading
+  out shows `o * (1 - w) <= thr < o`, the complement. So every pixel stays an exact palette colour, a
+  static picture does not crawl, and a layer fading out while another fades in over the same seconds
+  dissolves into it pixel for pixel, with nothing behind showing through. A crossfade between two
+  settings is therefore: the first setting's layers and lights `end_s: t1, fade_s: f`, the second's
+  `start_s: t1 - f, fade_s: f`. A glass lens looks at a masked layer through the same mask at its sample
+  point; the water reflects only the visible pixels of a masked backdrop or object; a hidden occluder
+  casts no shadow; a fading disc dims its light column by its level.
+- **Simulations keep running.** Water, fire, cloth, particles, bokeh and glass simulate the whole clip
+  whether or not their layer is visible: only the drawing is masked. Every frame stays a pure function of
+  `n`, the loop prewarm is unchanged, and a fire that appears at a cut is already burning instead of
+  starting cold. A light `driven_by` a fire follows the fire's heat even while the fire is hidden; give
+  it the fire's window.
+- **Lights.** A light's window (the same three fields; no opacity) multiplies its strength (ambient,
+  directional) or its intensity (point, after flicker and fire heat) by a linear ramp: 0 outside the
+  window, 1 inside, rising over `fade_s` after a start inside the clip and falling before an end inside
+  it. Light is linear, so lights crossfade smoothly while their settings dissolve.
+- **Scene fade.** `fade` covers the whole frame with `color` (a palette index or a palette `#rrggbb`):
+  the share `1 - t / in_s` of the pixels during the first `in_s` seconds and `(t - (T - out_s)) / out_s`
+  during the last `out_s`, chosen by the same Bayer-8 threshold (`thr < level`). It applies after every
+  layer, before the loop crossfade and quantization, as an exact palette colour, so it registers as a
+  change of the picture and never as flicker. In a loop it is read modulo the duration (a fade out then
+  meets the fade in at the seam).
+
+Validation codes: `scene.window.start` (`start_s` outside `0..duration`), `scene.window.end` (`end_s`
+not in `(0, duration]`), `scene.window.order` (`end_s <= start_s`), `scene.window.fade` (`fade_s`
+negative or longer than half the window), `scene.opacity.range` (an opacity or a key's `v` outside
+`0..1`), `scene.opacity.keys` (no keys, a key time outside the clip or not strictly increasing),
+`scene.fade.duration` (`in_s` or `out_s` outside `0..duration`, or together longer than the clip), and
+the colour codes for `/fade/color`. `examples/scenes/test/scene-cut.json` (`zapframe examples scene-cut`)
+cuts from a campfire night to a dawn meadow with a 1 s dissolve, each with its own lights, under a fade in
+from and out to black.

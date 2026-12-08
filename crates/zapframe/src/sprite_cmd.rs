@@ -476,6 +476,10 @@ fn lit_panels(
             lit_dither: false,
             reflect_base_y: None,
             depth: 0.0,
+            start_s: None,
+            end_s: None,
+            fade_s: 0.0,
+            opacity: None,
         });
     let (ox, oy) = match inst.anchor {
         Anchor::TopLeft => (0.0, 0.0),
@@ -488,12 +492,19 @@ fn lit_panels(
     lone.sprites = vec![sprite.clone()];
     lone.overlays.clear();
     lone.atmosphere = None;
+    lone.fade = None;
     lone.canvas.looped = false;
     // Long enough to hold a whole breath period; frame 0 is the rest pose of the breath.
     lone.canvas.duration_s = breath.map_or(1.0, |b| b.period_s.max(1.0));
     for l in &mut lone.lights {
-        if let Light::Point(p) = l {
-            p.driven_by = None;
+        // The preview is a still of the sprite under every light: no time windows.
+        match l {
+            Light::Point(p) => {
+                p.driven_by = None;
+                (p.start_s, p.end_s, p.fade_s) = (None, None, 0.0);
+            }
+            Light::Ambient(a) => (a.start_s, a.end_s, a.fade_s) = (None, None, 0.0),
+            Light::Directional(d) => (d.start_s, d.end_s, d.fade_s) = (None, None, 0.0),
         }
     }
     // Unlit mid-grey ground: a palette colour appended after the scene's own. A full palette (64,
@@ -523,9 +534,17 @@ fn lit_panels(
             lit_dither: false,
             reflect_base_y: None,
             depth: 0.0,
+            start_s: None,
+            end_s: None,
+            fade_s: 0.0,
+            opacity: None,
         }),
         Layer::SpriteInstance(SpriteInstance {
             id: "preview".into(),
+            start_s: None,
+            end_s: None,
+            fade_s: 0.0,
+            opacity: None,
             breath: breath.cloned(),
             motions: Vec::new(),
             keyframes: Vec::new(),
