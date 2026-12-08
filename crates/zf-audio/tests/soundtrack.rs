@@ -554,3 +554,37 @@ fn without_listening_nothing_is_matched_and_a_failed_match_only_warns() {
         .unwrap_or_else(|| panic!("{:#?}", r.warnings));
     assert!(w.message.contains("needs torch"), "{}", w.message);
 }
+
+/// Peak level of the mix between `a` and `b` seconds.
+fn peak(m: &Stereo, a: f64, b: f64) -> f32 {
+    let (i, j) = ((a * SR as f64) as usize, (b * SR as f64) as usize);
+    m.l[i..j]
+        .iter()
+        .chain(&m.r[i..j])
+        .fold(0.0f32, |p, v| p.max(v.abs()))
+}
+
+#[test]
+fn auto_beds_play_only_inside_their_layer_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = scene(serde_json::json!({ "auto": { "enabled": true } }), false);
+    let fire = |extra: serde_json::Value| {
+        let mut f = serde_json::json!({ "type": "fire", "id": "fire", "x0": 100, "y0": 200,
+            "x1": 170, "y1": 320, "grid": [32, 48],
+            "source": { "x": 135, "half_width_px": 8, "strength": 1.0 }, "ramp": [0] });
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        serde_json::from_value::<zf_scene::Layer>(f).unwrap()
+    };
+    // A fire that burns out at 2 s: silence after its window.
+    s.layers = vec![fire(serde_json::json!({ "end_s": 2.0 }))];
+    let (m, _) = build(&s, &opts(dir.path())).unwrap().data;
+    assert!(peak(&m, 0.2, 1.6) > 0.01, "the bed plays inside the window");
+    assert_eq!(peak(&m, 2.05, 6.0), 0.0, "the bed plays after end_s");
+    // One that dissolves in from 3 s over 1 s: silence before, a ramp up over the fade.
+    s.layers = vec![fire(serde_json::json!({ "start_s": 3.0, "fade_s": 1.0 }))];
+    let (m, _) = build(&s, &opts(dir.path())).unwrap().data;
+    assert_eq!(peak(&m, 0.0, 2.95), 0.0, "the bed plays before start_s");
+    assert!(peak(&m, 3.0, 3.3) < peak(&m, 4.5, 5.0) * 0.6, "no fade in");
+}
