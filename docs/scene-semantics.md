@@ -1453,7 +1453,9 @@ normalizes it to **-15 LUFS integrated with true peaks at or below -1.5 dBTP** (
 limiter on 4x-oversampled peaks). `gain_db` therefore only sets the balance between parts. `render` and
 `verify` then check the delivered file with ffmpeg's own meter: AAC-LC 48 kHz stereo (`audio`),
 -16…-14 LUFS (`loudness`) and at most -1 dBTP (`true_peak`); the AAC encode can add a few tenths of a dB of
-true peak, hence the 0.5 dB margin.
+true peak, hence the 0.5 dB margin. Sparse sharp transients (fire crackle, clicks) get a second limiter pass
+with a short release so they do not hold the whole mix under the target; if the mix still ends more than
+0.5 LU under -15 LUFS, `audio.loudness_short` says so, with a hint to add a steadier layer or raise a gain.
 
 ```json
 "audio": {
@@ -1499,7 +1501,7 @@ after 0 and the previous section, before the clip end), `scene.audio.music.cross
 `scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
 `audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing`,
 `audio.earshot_failed`, `audio.fallback`, `audio.earshot_guess`, `audio.part.empty`, `audio.part.level`,
-`audio.part.dropout`, `audio.listen.mismatch` and `audio.listen.failed` (see "Audio QA" below).
+`audio.part.dropout`, `audio.loudness_short`, `audio.listen.mismatch` and `audio.listen.failed` (see "Audio QA" below).
 
 **Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
 report gives the snapped `tempo_bpm`; music with sections crossfades across the seam instead), drones hold whole cycles, and every sound that rings past the end is
