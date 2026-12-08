@@ -20,6 +20,7 @@ fn opts(dir: &Path) -> Options {
         scene_dir: dir.to_path_buf(),
         cache_dir: dir.join("cache"),
         earshot: None,
+        listen: false,
     }
 }
 
@@ -144,12 +145,28 @@ fn auto_off_and_nothing_else_is_silent() {
 /// prints `meta` as its JSON result.
 #[cfg(unix)]
 fn fake_earshot(dir: &Path, body: &str, meta: &str) -> PathBuf {
+    fake_earshot_listening(dir, body, meta, "")
+}
+
+/// [`fake_earshot`] whose `match` appends its arguments to `<dir>/matches` and prints `heard`
+/// (or fails like an earshot without the listen extra when `heard` is empty).
+#[cfg(unix)]
+fn fake_earshot_listening(dir: &Path, body: &str, meta: &str, heard: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join("earshot");
+    let matches = dir.join("matches");
+    let on_match = if heard.is_empty() {
+        "echo 'earshot match: error: needs torch' >&2\nexit 2".to_string()
+    } else {
+        format!(
+            "echo \"$@\" >> '{}'\ncat <<'EOF'\n{heard}\nEOF",
+            matches.display()
+        )
+    };
     std::fs::write(
         &p,
         format!(
-            "#!/bin/sh\nout=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-o\" ] && out=\"$a\"; prev=\"$a\"; done\nif [ \"$1\" = make ]; then\n{body}\ncat <<'EOF'\n{meta}\nEOF\nfi\nexit 0\n"
+            "#!/bin/sh\nout=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-o\" ] && out=\"$a\"; prev=\"$a\"; done\nif [ \"$1\" = make ]; then\n{body}\ncat <<'EOF'\n{meta}\nEOF\nfi\nif [ \"$1\" = match ]; then\n{on_match}\nfi\nexit 0\n"
         ),
     )
     .unwrap();
@@ -337,4 +354,198 @@ fn words_earshot_did_not_understand_are_a_warning() {
             .iter()
             .any(|w| w.code == "audio.earshot_guess")
     );
+}
+
+#[test]
+fn every_part_reports_its_levels_and_quiet_parts_warn() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = scene(
+        serde_json::json!({
+            "music": { "style": "chiptune" },
+            "cues": [
+                { "id": "knock", "want": "a wooden knock", "at_s": 2 },
+                { "id": "whisper", "want": "a wooden knock", "at_s": 4, "gain_db": -40 }
+            ],
+            "auto": { "enabled": false }
+        }),
+        false,
+    );
+    let r = build(&s, &opts(dir.path())).unwrap();
+    let parts = &r.data.1.parts;
+    let music = &parts[0].levels;
+    assert!(
+        music.peak_dbfs > -12.0 && music.peak_dbfs <= 1.0,
+        "{music:?}"
+    );
+    assert!(music.rms_dbfs < music.peak_dbfs);
+    // Only the end of its 1 s fade-out reads as silence: shorter than a dropout.
+    assert!(
+        music.silences.iter().all(|[a, b]| b - a < 0.5 && *a > 5.0),
+        "{music:?}"
+    );
+    let knock = &parts[1].levels;
+    let onset = knock.onset_s.unwrap();
+    assert!((onset - 2.0).abs() < 0.05, "onset {onset}");
+    assert!(knock.peak_dbfs > -30.0, "{knock:?}");
+    // The -40 dB cue under the music is probably inaudible: a level warning at its path.
+    let quiet = r
+        .warnings
+        .iter()
+        .find(|w| w.code == "audio.part.level")
+        .unwrap_or_else(|| panic!("{:#?}", r.warnings));
+    assert_eq!(quiet.path, "/audio/cues/1");
+    assert!(quiet.message.contains("whisper"), "{}", quiet.message);
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.path == "/audio/cues/0" || w.path == "/audio/music")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bed_with_a_dropout_warns_and_lists_the_silence() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // 6 s of noise-like tone with 1.5 s of silence in the middle.
+    let bed: Vec<f32> = (0..6 * SR as usize)
+        .map(|i| {
+            let t = i as f32 / SR as f32;
+            if (2.0..3.5).contains(&t) {
+                0.0
+            } else {
+                0.3 * (i as f32 * 0.07).sin() * (i as f32 * 0.013).cos()
+            }
+        })
+        .collect();
+    let wav = dir.path().join("bed.wav");
+    io::write_wav(&wav, &Stereo::from_mono(&bed)).unwrap();
+    let o = Options {
+        earshot: Some(fake_earshot(
+            dir.path(),
+            &format!("cp '{}' \"$out\"", wav.display()),
+            META,
+        )),
+        ..opts(dir.path())
+    };
+    let s = scene(
+        serde_json::json!({
+            "ambience": [{ "id": "wind", "want": "wind in the trees" }],
+            "auto": { "enabled": false }
+        }),
+        false,
+    );
+    let r = build(&s, &o).unwrap();
+    let lv = &r.data.1.parts[0].levels;
+    assert!(
+        lv.silences
+            .iter()
+            .any(|&[a, b]| (a - 2.0).abs() < 0.1 && (b - 3.5).abs() < 0.1),
+        "{lv:?}"
+    );
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == "audio.part.dropout")
+        .unwrap_or_else(|| panic!("{:#?}", r.warnings));
+    assert_eq!(w.path, "/audio/ambience/0");
+}
+
+#[cfg(unix)]
+#[test]
+fn listening_checks_each_made_sound_against_its_want() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let make = format!("cp '{}' \"$out\"", tone(dir.path()).display());
+    let poor = r#"{"query": "a sip of tea", "z": 0.7, "verdict": "no match", "closest_vocab": [{"term": "water pouring", "z": 3.1}]}"#;
+    let o = Options {
+        earshot: Some(fake_earshot_listening(dir.path(), &make, META, poor)),
+        listen: true,
+        ..opts(dir.path())
+    };
+    let r = build(&cue_scene(), &o).unwrap();
+    let part = &r.data.1.parts[0];
+    let heard = part.listen.as_ref().expect("listened");
+    assert_eq!((heard.verdict.as_str(), heard.z), ("no match", 0.7));
+    assert_eq!(heard.heard_as.as_deref(), Some("water pouring"));
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == "audio.listen.mismatch")
+        .unwrap_or_else(|| panic!("{:#?}", r.warnings));
+    assert_eq!(w.path, "/audio/cues/0/want");
+    assert!(
+        w.message.contains("0.7") && w.message.contains("water pouring"),
+        "{}",
+        w.message
+    );
+    let matches = dir.path().join("matches");
+    let called = std::fs::read_to_string(&matches).unwrap();
+    assert!(
+        called.starts_with("match ") && called.contains("a sip of tea"),
+        "{called}"
+    );
+    // The verdict is cached with the sound: no second listen.
+    std::fs::remove_file(&matches).unwrap();
+    let again = build(&cue_scene(), &o).unwrap();
+    assert!(
+        again
+            .warnings
+            .iter()
+            .any(|w| w.code == "audio.listen.mismatch")
+    );
+    assert!(!matches.exists());
+
+    // A good match: no warning.
+    let dir = tempfile::tempdir().unwrap();
+    let good = r#"{"query": "a sip of tea", "z": 3.4, "verdict": "strong", "closest_vocab": []}"#;
+    let o = Options {
+        earshot: Some(fake_earshot_listening(dir.path(), &make, META, good)),
+        listen: true,
+        ..opts(dir.path())
+    };
+    let r = build(&cue_scene(), &o).unwrap();
+    assert!(r.warnings.is_empty(), "{:#?}", r.warnings);
+    assert_eq!(r.data.1.parts[0].listen.as_ref().unwrap().verdict, "strong");
+}
+
+#[cfg(unix)]
+#[test]
+fn without_listening_nothing_is_matched_and_a_failed_match_only_warns() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let make = format!("cp '{}' \"$out\"", tone(dir.path()).display());
+    let poor = r#"{"query": "x", "z": 0.1, "verdict": "no match", "closest_vocab": []}"#;
+    let o = Options {
+        earshot: Some(fake_earshot_listening(dir.path(), &make, META, poor)),
+        ..opts(dir.path())
+    };
+    let r = build(&cue_scene(), &o).unwrap();
+    assert!(r.data.1.parts[0].listen.is_none());
+    assert!(!dir.path().join("matches").exists(), "match never runs");
+
+    // listen on, but earshot's match fails: one warning, the sound is still used.
+    let dir = tempfile::tempdir().unwrap();
+    let o = Options {
+        earshot: Some(fake_earshot(dir.path(), &make, META)),
+        listen: true,
+        ..opts(dir.path())
+    };
+    let r = build(&cue_scene(), &o).unwrap();
+    assert_eq!(r.data.1.parts[0].source, "earshot");
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == "audio.listen.failed")
+        .unwrap_or_else(|| panic!("{:#?}", r.warnings));
+    assert!(w.message.contains("needs torch"), "{}", w.message);
 }

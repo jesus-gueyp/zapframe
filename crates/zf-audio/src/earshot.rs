@@ -3,6 +3,7 @@
 
 use crate::Stereo;
 use crate::recipes::Recipe;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use zf_core::Issue;
@@ -38,6 +39,81 @@ pub struct Made {
     /// Words of the request earshot did not understand (its `unknown`): the design is then only
     /// the nearest one it has.
     pub unknown: Vec<String>,
+    /// The cached sound file.
+    pub file: PathBuf,
+}
+
+/// What earshot heard in a made sound (`earshot match <file> <want>`, the listening extra).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Heard {
+    /// earshot's verdict: `strong`, `plausible`, `weak` or `no match`.
+    pub verdict: String,
+    /// Calibrated match score (2 and up is a weak match or better).
+    pub z: f64,
+    /// The vocabulary description it sounds most like, when earshot gives one.
+    pub heard_as: Option<String>,
+}
+
+impl Heard {
+    /// A poor match: `no match` (z under 2).
+    pub fn poor(&self) -> bool {
+        self.verdict == "no match"
+    }
+}
+
+/// Listen to a made sound with `earshot match` against its request's words; the verdict is cached
+/// beside the sound (`<key>.match.json`), so a redraft does not load the models again.
+pub fn listen(bin: &Path, cache_dir: &Path, r: &Request, m: &Made) -> Result<Heard, Issue> {
+    let fail = |msg: String| {
+        Issue::new(
+            "audio.listen.failed",
+            r.path.clone(),
+            format!("earshot could not listen to \"{}\": {msg}", r.want),
+            "The sound is used unchecked. Run `zapframe doctor` to check earshot's listening extra (`zapframe doctor --install-listen`).",
+        )
+    };
+    let cached = cache_dir.join(format!("{}.match.json", cache_key(r)));
+    let text = match std::fs::read_to_string(&cached) {
+        Ok(t) => t,
+        Err(_) => {
+            let out = Command::new(bin)
+                .arg("match")
+                .arg(&m.file)
+                .arg(&r.want)
+                .arg("--json")
+                .output()
+                .map_err(|e| fail(e.to_string()))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let last = err
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("");
+                return Err(fail(format!("exit {}: {}", out.status, last.trim())));
+            }
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            // Only a result that parses is cached.
+            heard(&text).map_err(&fail)?;
+            let _ = std::fs::write(&cached, &text);
+            text
+        }
+    };
+    heard(&text).map_err(fail)
+}
+
+fn heard(text: &str) -> Result<Heard, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("its JSON result cannot be read: {e}"))?;
+    let verdict = v["verdict"]
+        .as_str()
+        .ok_or("its result has no verdict")?
+        .to_string();
+    Ok(Heard {
+        verdict,
+        z: v["z"].as_f64().unwrap_or(0.0),
+        heard_as: v["closest_vocab"][0]["term"].as_str().map(str::to_string),
+    })
 }
 
 /// FNV-1a 64: a stable hash (the same on every platform and run).
@@ -106,8 +182,8 @@ fn unusable(s: &Stereo) -> Option<String> {
     (peak < SILENT_DBFS).then(|| format!("the file it wrote is silent (peak {peak:.0} dBFS)"))
 }
 
-/// A made sound from earshot's JSON result (`meta`) and its decoded file.
-fn made(meta: &str, sound: Stereo, cached: bool) -> Result<Made, String> {
+/// A made sound from earshot's JSON result (`meta`) and its decoded `file`.
+fn made(meta: &str, sound: Stereo, cached: bool, file: &Path) -> Result<Made, String> {
     let v: serde_json::Value =
         serde_json::from_str(meta).map_err(|e| format!("its JSON result cannot be read: {e}"))?;
     let take = &v["takes"][0];
@@ -117,6 +193,7 @@ fn made(meta: &str, sound: Stereo, cached: bool) -> Result<Made, String> {
         peak_s: take["peak_s"].as_f64().unwrap_or(0.0),
         design: v["sound"].as_str().unwrap_or("").to_string(),
         cached,
+        file: file.to_path_buf(),
         unknown: v["unknown"]
             .as_array()
             .map(|a| {
@@ -140,7 +217,7 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
         && let Ok(text) = std::fs::read_to_string(&meta)
         && let Ok(sound) = crate::io::decode(&wav)
         && unusable(&sound).is_none()
-        && let Ok(m) = made(&text, sound, true)
+        && let Ok(m) = made(&text, sound, true, &wav)
     {
         return Ok(m);
     }
@@ -184,7 +261,7 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
         return Err(fail(why));
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let m = made(&text, sound, false).map_err(&fail)?;
+    let m = made(&text, sound, false, &wav).map_err(&fail)?;
     std::fs::write(&meta, &text).map_err(|e| fail(e.to_string()))?;
     std::fs::rename(&tmp, &wav).map_err(|e| fail(e.to_string()))?;
     Ok(m)

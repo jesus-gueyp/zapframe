@@ -21,10 +21,13 @@ See [docs/PLAN.md](docs/PLAN.md) and [docs/adr/](docs/adr/).
 ## Usage
 
 Requires Rust 1.88+, ffmpeg/ffprobe 7.1+, Node 22 and HyperFrames (only for scenes with text overlays).
-earshot is optional: without it, scene sounds are procedural.
+earshot is optional: without it, scene sounds are procedural. Its listening extra (torch, transformers,
+librosa: about 2-3 GB plus 1.1 GB of models) is optional too: `zapframe doctor --install-listen` adds it, and
+from then on every earshot sound of a soundtrack is checked against its words.
 
 ```sh
 cargo run -p zapframe -- doctor                      # check the toolchain and GPU adapter
+cargo run -p zapframe -- doctor --install-listen     # add earshot's listening extra to zapframe's earshot venv (uv), reporting size and time
 cargo run -p zapframe -- validate examples/scenes/m1-skeleton.json
 cargo run -p zapframe -- render examples/scenes/m1-skeleton.json --out out --profile master
 cargo run -p zapframe -- draft examples/scenes/m1-skeleton.json --out out   # fast review: 540x960 60 fps draft, contact sheet, HyperFrames Studio preview with live text and safe-zone guides

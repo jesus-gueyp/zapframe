@@ -1,9 +1,10 @@
 //! Build a scene's soundtrack: music, ambience beds, cues, auto event sounds and voice clips,
 //! mixed at their `gain_db`, fitted to the clip (tails folded back in a loop) and normalized.
 
-use crate::earshot::{self, Request};
+use crate::earshot::{self, Heard, Request};
 use crate::events::{AutoKind, events};
-use crate::loudness::{Loudness, normalize};
+use crate::levels::{Levels, Raw, levels, measure};
+use crate::loudness::{Loudness, TARGET_LUFS, measure as loudness_of, normalize};
 use crate::procedural::{self, BedKind};
 use crate::recipes;
 use crate::{Rng, Stereo, db_to_gain, samples};
@@ -21,6 +22,9 @@ pub struct Options {
     pub cache_dir: PathBuf,
     /// The earshot binary, or `None` for procedural sounds only.
     pub earshot: Option<PathBuf>,
+    /// Whether earshot can listen (its listening extra is installed): every made sound is then
+    /// checked against its words with `earshot match`.
+    pub listen: bool,
 }
 
 /// One part of the mix, for the report.
@@ -36,6 +40,11 @@ pub struct Part {
     pub source: &'static str,
     /// earshot design id, voice preset, music style or event count.
     pub detail: String,
+    /// Where it starts, how loud it is and where it is silent in the delivered mix.
+    pub levels: Levels,
+    /// What earshot heard in it, when listening is installed (earshot's sounds only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<Heard>,
 }
 
 /// What `build` made.
@@ -263,6 +272,29 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             ));
         }
     }
+    // 1b. Listen to each made sound against its words, when earshot can.
+    let heard: Vec<Option<Heard>> = match &opts.earshot {
+        Some(bin) if opts.listen => reqs
+            .iter()
+            .zip(&made)
+            .map(|(r, m)| {
+                let m = m.as_ref()?;
+                match earshot::listen(bin, &opts.cache_dir, r, m) {
+                    Ok(h) => {
+                        if h.poor() {
+                            warnings.push(mismatch(r, m, &h));
+                        }
+                        Some(h)
+                    }
+                    Err(e) => {
+                        warnings.push(e);
+                        None
+                    }
+                }
+            })
+            .collect(),
+        _ => reqs.iter().map(|_| None).collect(),
+    };
     let installed = opts.earshot.is_some();
     // The source of a described sound; a fallback also gets its own warning.
     let mut source = |m: &Option<earshot::Made>, kind: &str, id: &str, path: &str| match m {
@@ -277,24 +309,33 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
         m.as_ref()
             .map_or_else(|| fallback.to_string(), |m| m.design.clone())
     };
+    // One track per part (same order): where it was placed, for its levels.
+    let mut tracks: Vec<Track> = Vec::new();
+    let track = |raw: Raw, path: String, continuous: bool| Track {
+        raw,
+        path,
+        continuous,
+    };
 
     // 2. Music.
     let mut tempo_bpm = None;
     if let Some(m) = &audio.music {
         let music = crate::music::render(m, scene.seed, c.duration_s, looped);
-        mix.mix_in(&music, 0, db_to_gain(m.gain_db));
+        let g = db_to_gain(m.gain_db);
+        mix.mix_in(&music, 0, g);
         tempo_bpm = Some(crate::music::tempo(m, c.duration_s, looped));
-        parts.push(Part {
-            id: "music".into(),
-            kind: "music",
-            source: "procedural",
-            detail: music_detail(m),
-        });
+        parts.push(part("music", "music", "procedural", music_detail(m), None));
+        tracks.push(track(
+            measure(&music, 0, g, len),
+            "/audio/music".into(),
+            true,
+        ));
     }
 
     // 3. Described sounds.
     let mut plop: Option<Stereo> = None;
-    for (u, m) in uses.iter().zip(&made) {
+    let mut drops: Option<usize> = None;
+    for ((u, m), h) in uses.iter().zip(&made).zip(&heard) {
         match *u {
             Use::Ambience(i) => {
                 let b = &audio.ambience[i];
@@ -305,16 +346,22 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                     || procedural::bed(BedKind::from_words(&b.want), n, scene.seed, full),
                     |m| m.sound.clone(),
                 );
-                mix.mix_in(&fit_bed(&src, n, full), at, db_to_gain(b.gain_db));
-                parts.push(Part {
-                    id: b.id.clone(),
-                    kind: "ambience",
-                    source: source(m, "ambience", &b.id, &format!("/audio/ambience/{i}/want")),
-                    detail: design(
-                        m,
-                        &format!("{:?}", BedKind::from_words(&b.want)).to_lowercase(),
-                    ),
-                });
+                let bed = fit_bed(&src, n, full);
+                let g = db_to_gain(b.gain_db);
+                mix.mix_in(&bed, at, g);
+                let kind = format!("{:?}", BedKind::from_words(&b.want)).to_lowercase();
+                parts.push(part(
+                    &b.id,
+                    "ambience",
+                    source(m, "ambience", &b.id, &format!("/audio/ambience/{i}/want")),
+                    design(m, &kind),
+                    h.clone(),
+                ));
+                tracks.push(track(
+                    measure(&bed, at, g, len),
+                    format!("/audio/ambience/{i}"),
+                    true,
+                ));
             }
             Use::Cue(i) => {
                 let q = &audio.cues[i];
@@ -323,13 +370,20 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                     |m| (m.sound.clone(), m.onset_s),
                 );
                 let at = samples((q.at_s - onset).max(0.0));
-                mix.mix_in(&snd, at, db_to_gain(q.gain_db));
-                parts.push(Part {
-                    id: q.id.clone(),
-                    kind: "cue",
-                    source: source(m, "cue", &q.id, &format!("/audio/cues/{i}/want")),
-                    detail: design(m, "hit"),
-                });
+                let g = db_to_gain(q.gain_db);
+                mix.mix_in(&snd, at, g);
+                parts.push(part(
+                    &q.id,
+                    "cue",
+                    source(m, "cue", &q.id, &format!("/audio/cues/{i}/want")),
+                    design(m, "hit"),
+                    h.clone(),
+                ));
+                tracks.push(track(
+                    measure(&snd, at, g, len),
+                    format!("/audio/cues/{i}"),
+                    false,
+                ));
             }
             Use::Plop => {
                 plop = m.as_ref().map(|m| {
@@ -340,12 +394,16 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                     s.r.drain(..cut);
                     s
                 });
-                parts.push(Part {
-                    id: "auto:drops".into(),
-                    kind: "auto",
-                    source: source(m, "auto", "auto:drops", "/audio/auto"),
-                    detail: design(m, "plop"),
-                });
+                parts.push(part(
+                    "auto:drops",
+                    "auto",
+                    source(m, "auto", "auto:drops", "/audio/auto"),
+                    design(m, "plop"),
+                    h.clone(),
+                ));
+                // Measured as the drops land (step 4).
+                drops = Some(tracks.len());
+                tracks.push(track(Raw::default(), "/audio/auto".into(), false));
             }
             Use::FireBed | Use::RainBed => {
                 let (kind, words) = if matches!(u, Use::FireBed) {
@@ -371,14 +429,21 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                             .map(|v| v * (1.0 + e.pan.min(0.0) * 0.5))
                             .collect(),
                     };
-                    mix.mix_in(&panned, 0, db_to_gain(audio.auto.gain_db) * e.gain * 0.7);
+                    let g = db_to_gain(audio.auto.gain_db) * e.gain * 0.7;
+                    mix.mix_in(&panned, 0, g);
                     let id = format!("auto:{}", e.layer);
-                    parts.push(Part {
-                        source: source(m, "auto", &id, "/audio/auto"),
-                        id,
-                        kind: "auto",
-                        detail: design(m, words),
-                    });
+                    parts.push(part(
+                        &id,
+                        "auto",
+                        source(m, "auto", &id, "/audio/auto"),
+                        design(m, words),
+                        h.clone(),
+                    ));
+                    tracks.push(track(
+                        measure(&panned, 0, g, len),
+                        "/audio/auto".into(),
+                        true,
+                    ));
                 }
             }
         }
@@ -387,6 +452,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
     // 4. One-shot event sounds.
     let auto_gain = db_to_gain(audio.auto.gain_db);
     let mut pops = 0usize;
+    let mut sparks = Raw::default();
     let mut rng = Rng::new(scene.seed, 0x5EA7);
     for e in &auto {
         let mono = match e.kind {
@@ -405,15 +471,23 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             AutoKind::FireBed | AutoKind::RainBed => continue,
         };
         let s = procedural::pan(&mono, e.pan);
-        mix.mix_in(&s, samples(e.at_s), auto_gain * e.gain);
+        let (at, g) = (samples(e.at_s), auto_gain * e.gain);
+        mix.mix_in(&s, at, g);
+        let raw = measure(&s, at, g, len);
+        match (e.kind, drops) {
+            (AutoKind::DropPlop, Some(k)) => tracks[k].raw.merge(&raw),
+            _ => sparks.merge(&raw),
+        }
     }
     if pops > 0 {
-        parts.push(Part {
-            id: "auto:sparks".into(),
-            kind: "auto",
-            source: "procedural",
-            detail: format!("{pops} crackles"),
-        });
+        parts.push(part(
+            "auto:sparks",
+            "auto",
+            "procedural",
+            format!("{pops} crackles"),
+            None,
+        ));
+        tracks.push(track(sparks, "/audio/auto".into(), false));
     }
 
     // 5. Voice clips.
@@ -429,18 +503,37 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
         }
         let dry = crate::io::decode_mono(&path).map_err(|e| vec![e])?;
         let wet = crate::voice::apply(v.preset, &dry);
-        mix.mix_in(&wet, samples(v.at_s), db_to_gain(v.gain_db));
-        parts.push(Part {
-            id: v.id.clone(),
-            kind: "voice",
-            source: "file",
-            detail: v.preset.name().to_string(),
-        });
+        let (at, g) = (samples(v.at_s), db_to_gain(v.gain_db));
+        mix.mix_in(&wet, at, g);
+        parts.push(part(
+            &v.id,
+            "voice",
+            "file",
+            v.preset.name().to_string(),
+            None,
+        ));
+        tracks.push(track(
+            measure(&wet, at, g, len),
+            format!("/audio/voice/{i}"),
+            false,
+        ));
     }
 
     mix.fit(len, looped);
+    let before = loudness_of(&mix).integrated_lufs;
     let loudness = normalize(&mut mix).map_err(|e| vec![e])?;
     debug_assert_eq!(mix.len(), len);
+    // 6. Every part's levels in the delivered mix, and the parts QA should look at.
+    let norm_db = if before.is_finite() {
+        TARGET_LUFS - before
+    } else {
+        0.0
+    };
+    debug_assert_eq!(parts.len(), tracks.len());
+    for (p, t) in parts.iter_mut().zip(&tracks) {
+        p.levels = levels(&t.raw, norm_db);
+        warnings.extend(level_issues(p, t));
+    }
     Ok(Reported {
         data: (
             mix,
@@ -453,6 +546,110 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
         ),
         warnings,
     })
+}
+
+/// Where a part was placed in the mix.
+struct Track {
+    raw: Raw,
+    /// JSON pointer of the part in the scene.
+    path: String,
+    /// A bed or music, which should not fall silent.
+    continuous: bool,
+}
+
+fn part(
+    id: &str,
+    kind: &'static str,
+    source: &'static str,
+    detail: String,
+    listen: Option<Heard>,
+) -> Part {
+    Part {
+        id: id.to_string(),
+        kind,
+        source,
+        detail,
+        levels: levels(&Raw::default(), 0.0),
+        listen,
+    }
+}
+
+/// A delivered peak under this (dBFS) is a silent part.
+pub const EMPTY_DBFS: f64 = -60.0;
+/// A delivered peak under this (dBFS), 20 dB under the mix's loudness, is probably inaudible
+/// under the rest.
+pub const QUIET_DBFS: f64 = TARGET_LUFS - 20.0;
+/// A peak over this (dBFS) before the limiter is squashed by it.
+pub const LOUD_DBFS: f64 = 3.0;
+/// A bed or the music silent this long (s) has dropped out.
+pub const DROPOUT_S: f64 = 0.5;
+
+/// The warnings a part's levels call for: empty, out of level, or a bed that drops out.
+fn level_issues(p: &Part, t: &Track) -> Vec<Issue> {
+    let lv = &p.levels;
+    let name = format!("{} `{}`", p.kind, p.id);
+    let mut out = Vec::new();
+    if lv.peak_dbfs.is_nan() || lv.peak_dbfs < EMPTY_DBFS {
+        out.push(Issue::new(
+            "audio.part.empty",
+            t.path.clone(),
+            format!(
+                "{name} is silent in the mix (peak {:.0} dBFS)",
+                lv.peak_dbfs
+            ),
+            "Check its sound (`want`, file, time span) and `gain_db`; a silent part adds nothing.",
+        ));
+        return out;
+    }
+    if lv.peak_dbfs < QUIET_DBFS {
+        out.push(Issue::new(
+            "audio.part.level",
+            t.path.clone(),
+            format!(
+                "{name} peaks at {:.0} dBFS in the mix: probably inaudible",
+                lv.peak_dbfs
+            ),
+            "Raise its `gain_db` (or lower the other parts); the mix is normalized as a whole, so gains only set the balance.",
+        ));
+    } else if lv.peak_dbfs > LOUD_DBFS {
+        out.push(Issue::new(
+            "audio.part.level",
+            t.path.clone(),
+            format!(
+                "{name} peaks at +{:.1} dBFS before the limiter, which squashes it",
+                lv.peak_dbfs
+            ),
+            "Lower its `gain_db` (or raise the other parts) so the true-peak limiter does not flatten it.",
+        ));
+    }
+    if t.continuous
+        && let Some([a, b]) = lv.silences.iter().find(|[a, b]| b - a >= DROPOUT_S)
+    {
+        out.push(Issue::new(
+            "audio.part.dropout",
+            t.path.clone(),
+            format!("{name} drops out from {a} s to {b} s"),
+            "A bed or the music should run unbroken: listen to it, reword `want` or check the sound (its `levels.silences` lists every gap).",
+        ));
+    }
+    out
+}
+
+/// The warning of a made sound earshot hears as a poor match for its words.
+fn mismatch(r: &Request, m: &earshot::Made, h: &Heard) -> Issue {
+    let like = h
+        .heard_as
+        .as_ref()
+        .map_or_else(String::new, |t| format!("; it sounds most like \"{t}\""));
+    Issue::new(
+        "audio.listen.mismatch",
+        r.path.clone(),
+        format!(
+            "earshot hears its {} as a poor match for \"{}\" (z {:.1}, {}){like}",
+            m.design, r.want, h.z, h.verdict
+        ),
+        "Listen to it; if it is wrong, reword `want` as one physical sound (thing, action, material) or use a shipped recipe's words (see Audio in `zapframe docs`), then build again.",
+    )
 }
 
 #[cfg(test)]

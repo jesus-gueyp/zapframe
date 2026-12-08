@@ -1333,7 +1333,8 @@ after 0 and the previous section, before the clip end), `scene.audio.music.cross
 `scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
 `scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
 `audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing`,
-`audio.earshot_failed`, `audio.fallback` and `audio.earshot_guess`.
+`audio.earshot_failed`, `audio.fallback`, `audio.earshot_guess`, `audio.part.empty`, `audio.part.level`,
+`audio.part.dropout`, `audio.listen.mismatch` and `audio.listen.failed` (see "Audio QA" below).
 
 **Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
 report gives the snapped `tempo_bpm`; music with sections crossfades across the seam instead), drones hold whole cycles, and every sound that rings past the end is
@@ -1390,6 +1391,33 @@ So `"a child giggling"`, `"sipping hot tea"`, `"paper rustling on a desk"` and `
 get the recipes, while `"a person laughing"`, `"water poured into a glass"`, `"a sheet of paper torn in two"`
 and `"a busy restaurant"` go to earshot's own designs. The recipes live in `crates/zf-audio/recipes/`.
 
+**Audio QA.** Nobody in the pipeline listens to the mix, so the build measures every part where it sits in
+it (no models needed) and reports, per part, `levels`: `onset_s` (clip time where it first comes within 20 dB
+of its own peak), `peak_dbfs` and `rms_dbfs` (in the delivered mix: its `gain_db` and the loudness
+normalization included, before the true-peak limiter) and `silences` (gaps of at least 0.2 s, 30 dB under the
+part's own RMS or under -70 dBFS, as `[from, to]` clip seconds, at most 8). The warnings, at the part's path
+(`/audio/music`, `/audio/ambience/<i>`, `/audio/cues/<i>`, `/audio/voice/<i>`, `/audio/auto`):
+`audio.part.empty` (peak under -60 dBFS: silent), `audio.part.level` (peak under -35 dBFS, 20 dB under the
+mix's loudness: probably inaudible; or over +3 dBFS before the limiter, which then squashes it) and
+`audio.part.dropout` (the music or a bed silent for 0.5 s or more). A non-looping clip's music fades out over
+its last second, so its very end can list a short silence.
+
+When earshot's listening extra is installed (`zapframe doctor --install-listen`; `zapframe doctor` reports it
+as the optional `earshot_listen` check), every sound earshot made (fresh or cached) is also heard with `earshot
+match <file> "<want>" --json`: the part gets `listen` (`verdict`: `strong`, `plausible`, `weak` or `no match`,
+the calibrated score `z`, and `heard_as`, the description it sounds most like) and a `no match` is the warning
+`audio.listen.mismatch` with the score, at the `want` that asked for it. Verdicts are cached beside the sound
+(`<key>.match.json`), so a redraft does not load the models again; a `match` that fails is the warning
+`audio.listen.failed` and the sound is used unchecked. Procedural parts are never matched.
+`ZAPFRAME_EARSHOT_LISTEN=1` or `0` overrides the detection (tests use it with a fake earshot).
+
+`zapframe doctor --install-listen` runs `uv pip install --python <zapframe data dir>/earshot/.venv/bin/python
+"earshot[listen] @ git+https://github.com/Leonxlnx/earshot@v1.0.0"`, then `earshot doctor --fetch` for the
+models, and reports the venv size before and after, the size added, whether the models were fetched and the
+time taken (`install` in the doctor report). It fails with `doctor.install_listen.no_earshot` (earshot is not
+in zapframe's venv), `doctor.install_listen.no_uv` or `doctor.install_listen.failed`; a model download that
+fails is the warning `doctor.install_listen.models` (earshot fetches them on the first listening call).
+
 **Voice presets.** Every preset starts with a de-noise gate (threshold from the clip's own noise floor) and
 an 80 Hz high-pass. Pitch moves with TD-PSOLA on YIN-tracked pitch marks (consonants pass through); formants
 move independently by resampling and PSOLA back to the target pitch and length.
@@ -1404,7 +1432,7 @@ move independently by resampling and PSOLA back to the target pitch and length.
 
 **Commands.** `zapframe audio <scene> [--out out]` builds the soundtrack alone into `<out>/<name>.wav` and
 reports its `parts` (`id`, `kind`, `source`: `procedural`, `procedural (fallback)`, `earshot`,
-`earshot_cache` or `file`, and a detail such as earshot's design id), `loudness` and `tempo_bpm`. `zapframe audio --ab <clip> [--out out]`
+`earshot_cache` or `file`, a detail such as earshot's design id, its `levels` and, with listening, `listen`), `loudness` and `tempo_bpm`. `zapframe audio --ab <clip> [--out out]`
 runs one recorded clip through every preset into `<out>/<clip>-<preset>.wav`, each normalized to -15 LUFS so
 they compare fairly. `render` and `draft` mux the soundtrack (AAC-LC 48 kHz stereo: 320 kbps master,
 256 kbps social, 128 kbps draft); a draft carries its window's part of the full mix and, in Studio, the draft

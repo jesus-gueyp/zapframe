@@ -34,8 +34,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check every external dependency (Node, HyperFrames, ffmpeg, Python/uv, earshot, GPU).
-    Doctor,
+    /// Check every external dependency (Node, HyperFrames, ffmpeg, Python/uv, earshot and its
+    /// listening extra, GPU).
+    Doctor {
+        /// Install earshot's listening extra (torch, transformers, librosa: about 2-3 GB, plus
+        /// 1.1 GB of models) into zapframe's earshot venv with uv, then check again. With it, every
+        /// earshot sound of a soundtrack is checked against its `want` with `earshot match`.
+        #[arg(long)]
+        install_listen: bool,
+    },
     /// Print the JSON Schema of a zapframe format.
     Schema {
         #[arg(value_enum)]
@@ -395,14 +402,35 @@ fn main() -> ExitCode {
         Err(e) => return usage_error(&e),
     };
     match cli.command {
-        Command::Doctor => {
-            let report = zf_doctor::run();
-            let env = Envelope::with_data(
-                report.ok(),
-                report.clone(),
-                report.errors(),
-                report.warnings(),
-            );
+        Command::Doctor { install_listen } => {
+            let mut install = None;
+            let mut warnings = Vec::new();
+            if install_listen {
+                if !cli.json {
+                    eprintln!(
+                        "installing earshot's listening extra (about 2-3 GB, then 1.1 GB of models); this takes a few minutes..."
+                    );
+                }
+                match zf_doctor::install_listen() {
+                    Ok(r) => {
+                        install = Some(r.data);
+                        warnings = r.warnings;
+                    }
+                    Err(errors) => {
+                        let env = Envelope::<zf_doctor::DoctorReport>::with_data(
+                            false,
+                            zf_doctor::run(),
+                            errors,
+                            Vec::new(),
+                        );
+                        return emit(cli.json, &env, |r| r.human());
+                    }
+                }
+            }
+            let mut report = zf_doctor::run();
+            report.install = install;
+            warnings.extend(report.warnings());
+            let env = Envelope::with_data(report.ok(), report.clone(), report.errors(), warnings);
             emit(cli.json, &env, |r| r.human())
         }
         Command::Schema { name } => {

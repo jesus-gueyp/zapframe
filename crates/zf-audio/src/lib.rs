@@ -5,6 +5,7 @@
 pub mod earshot;
 pub mod events;
 pub mod io;
+pub mod levels;
 pub mod loudness;
 pub mod music;
 pub mod procedural;
