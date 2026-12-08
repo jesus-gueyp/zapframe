@@ -252,6 +252,13 @@
   "out_s": 1.0
  },
  "audio": {
+  "music": {
+   "style": "ambient",
+   "root": "D",
+   "mode": "dorian",
+   "tempo_bpm": 64,
+   "gain_db": -12
+  },
   "auto": {
    "enabled": true,
    "gain_db": -9
