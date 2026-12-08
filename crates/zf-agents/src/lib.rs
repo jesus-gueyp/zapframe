@@ -232,6 +232,8 @@ pub const ROLE_SOURCES: &[(&str, &str)] = &[
 
 /// Split `---\nkey: value\n---\nbody` into its keys and body.
 pub(crate) fn frontmatter(src: &str) -> Result<(BTreeMap<String, String>, String), String> {
+    // A checkout with CRLF line endings (Git on Windows) parses the same as LF.
+    let src = &src.replace("\r\n", "\n");
     let rest = src
         .strip_prefix("---\n")
         .ok_or("missing opening `---` line")?;
@@ -466,5 +468,12 @@ mod tests {
             .into(),
         };
         assert_eq!(ctx.detected(), [Runtime::Codex, Runtime::Pi]);
+    }
+
+    #[test]
+    fn frontmatter_accepts_crlf_line_endings() {
+        let (k, body) = frontmatter("---\r\nname: a\r\n---\r\nbody\r\n").unwrap();
+        assert_eq!(k.get("name").map(String::as_str), Some("a"));
+        assert_eq!(body.trim_end(), "body");
     }
 }
