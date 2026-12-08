@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use zf_core::{Issue, Outcome, Reported};
 
 /// Marker value of `package.json`'s `generator` key.
-const GENERATOR: &str = "zapframe-package";
+pub const GENERATOR: &str = "zapframe-package";
 
 /// What to write.
 pub struct PackInput<'a> {

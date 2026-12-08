@@ -6,4 +6,5 @@ pub mod copy;
 pub mod hook;
 pub mod networks;
 pub mod pack;
+pub mod publish;
 pub mod strategy;

@@ -16,6 +16,7 @@ mod hook_cmd;
 mod mcp_cmd;
 mod package_cmd;
 mod project_cmd;
+mod publish_cmd;
 mod reference_cmd;
 mod render_cmd;
 mod sprite_cmd;
@@ -44,6 +45,11 @@ enum Command {
         /// earshot sound of a soundtrack is checked against its `want` with `earshot match`.
         #[arg(long)]
         install_listen: bool,
+        /// Instead of the dependencies, print the dated network rules the social pack uses
+        /// (upload pages, text limits, AI-label rules, sources) and warn when they are older than
+        /// 90 days.
+        #[arg(long)]
+        network_rules: bool,
     },
     /// Print the JSON Schema of a zapframe format.
     Schema {
@@ -196,6 +202,21 @@ enum Command {
         /// Output folder; default `<dir>/out/package`.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Assisted publishing: write one local page per network with the video path, the texts to
+    /// paste (copy buttons) and the upload link. Nothing is uploaded or clicked for you.
+    PublishAssist {
+        /// The pack folder written by `zapframe package`.
+        #[arg(long, default_value = "out/package")]
+        package: PathBuf,
+        /// A network to publish to (repeatable); default every network in the pack.
+        #[arg(long = "network")]
+        networks: Vec<String>,
+        /// Also open the pages and upload pages in a browser on a temporary profile, and delete
+        /// the profile when the browser closes (waits until then). In T3 Code, open the upload
+        /// pages in the side panel instead.
+        #[arg(long)]
+        open: bool,
     },
 }
 
@@ -441,7 +462,24 @@ fn main() -> ExitCode {
         Err(e) => return usage_error(&e),
     };
     match cli.command {
-        Command::Doctor { install_listen } => {
+        Command::Doctor {
+            network_rules: true,
+            ..
+        } => {
+            let r = zf_social::networks::rules(zf_social::networks::today_days());
+            let env = Envelope::with_data(true, r.data, Vec::new(), r.warnings);
+            emit(cli.json, &env, |d| {
+                let mut s = format!(
+                    "network rules checked {} ({} days ago; stale after {}):\n",
+                    d.checked, d.age_days, d.stale_after_days
+                );
+                for n in &d.networks {
+                    s.push_str(&format!("  {:<16} {}\n", n.id, n.upload_url));
+                }
+                s.trim_end().to_string()
+            })
+        }
+        Command::Doctor { install_listen, .. } => {
             let mut install = None;
             let mut warnings = Vec::new();
             if install_listen {
@@ -687,6 +725,19 @@ fn main() -> ExitCode {
                 out: out.as_deref(),
             }));
             emit(cli.json, &env, package_cmd::human)
+        }
+        Command::PublishAssist {
+            package,
+            networks,
+            open,
+        } => {
+            let env =
+                Envelope::from_outcome(publish_cmd::publish_assist(publish_cmd::PublishArgs {
+                    package: &package,
+                    networks: &networks,
+                    open,
+                }));
+            emit(cli.json, &env, publish_cmd::human)
         }
     }
 }

@@ -6,7 +6,7 @@
 pub const CHECKED: &str = "2026-12-08";
 
 /// One numeric limit and whether a primary source states it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Limit {
     pub value: u32,
     /// True when a primary source (the network's own docs) states the value.
@@ -149,6 +149,98 @@ pub fn find(id: &str) -> Option<&'static Network> {
 /// Every id, in table order.
 pub fn ids() -> Vec<&'static str> {
     NETWORKS.iter().map(|n| n.id).collect()
+}
+
+/// After this many days the table is stale: networks change their limits and rules.
+pub const STALE_AFTER_DAYS: i64 = 90;
+
+/// Days since 1970-01-01 of an ISO date `YYYY-MM-DD` (proleptic Gregorian).
+pub fn days_from_iso(date: &str) -> Option<i64> {
+    let mut it = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Today, in days since 1970-01-01 (UTC).
+pub fn today_days() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    (secs / 86_400) as i64
+}
+
+/// One network's rules, as `zapframe doctor --network-rules` prints them.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NetworkRule {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub upload_url: &'static str,
+    pub upload_url_verified: bool,
+    pub caption: Limit,
+    pub title: Option<Limit>,
+    pub hashtags: Option<Limit>,
+    pub max_duration_s: Limit,
+    pub fps: (u32, u32),
+    pub ai_label: &'static str,
+    pub sources: &'static [&'static str],
+}
+
+/// The network table with its age.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NetworkRules {
+    pub checked: &'static str,
+    pub age_days: i64,
+    pub stale_after_days: i64,
+    pub networks: Vec<NetworkRule>,
+}
+
+/// The table as of `today` (days since 1970-01-01), with a warning once it is stale.
+pub fn rules(today: i64) -> zf_core::Reported<NetworkRules> {
+    let checked = days_from_iso(CHECKED).expect("CHECKED is an ISO date");
+    let age_days = today - checked;
+    let networks = NETWORKS
+        .iter()
+        .map(|n| NetworkRule {
+            id: n.id,
+            name: n.name,
+            upload_url: n.upload_url,
+            upload_url_verified: n.upload_url_verified,
+            caption: n.caption,
+            title: n.title,
+            hashtags: n.hashtags,
+            max_duration_s: n.max_duration_s,
+            fps: n.fps,
+            ai_label: n.ai_label,
+            sources: n.sources,
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    if age_days > STALE_AFTER_DAYS {
+        warnings.push(zf_core::Issue::new(
+            "doctor.network_rules_stale",
+            "",
+            format!("the network rules were checked on {CHECKED}, {age_days} days ago"),
+            "Check each network's limits, upload page and AI-label rule against the sources listed here, and update zapframe (or `crates/zf-social/src/networks.rs`).",
+        ));
+    }
+    zf_core::Reported {
+        data: NetworkRules {
+            checked: CHECKED,
+            age_days,
+            stale_after_days: STALE_AFTER_DAYS,
+            networks,
+        },
+        warnings,
+    }
 }
 
 #[cfg(test)]
