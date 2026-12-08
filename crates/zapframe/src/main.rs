@@ -188,7 +188,9 @@ enum SpriteCommand {
         /// Scene whose `palette` the colours are mapped to.
         #[arg(long)]
         scene: PathBuf,
-        /// Subject height in cells, 1 to 256 (the outline adds 2).
+        /// Subject height in cells, 1 to 960 (the outline adds 2), at most 540 cells wide: 60 to 160
+        /// for a character, up to 960 for a full-screen background of the 540x960 canvas (use
+        /// `--bg none --outline none` for a backdrop).
         #[arg(long)]
         height: usize,
         /// Output JSON file with one sprite object.
@@ -249,7 +251,7 @@ enum SpriteCommand {
         /// End of the range to analyse, in seconds (default: the end of the video).
         #[arg(long)]
         end: Option<f64>,
-        /// Height in cells of the tallest key pose, 1 to 256 (the outline adds 2); the other poses
+        /// Height in cells of the tallest key pose, 1 to 960 (the outline adds 2); the other poses
         /// keep the same scale.
         #[arg(long, default_value_t = 48)]
         height: usize,
@@ -278,8 +280,11 @@ enum SpriteCommand {
         facing: FacingArg,
     },
     /// Lint sprites: orphan pixels (no 4-neighbour of the same material or colour), materials
-    /// drawn with a single shade, unused materials, more than 16 colours. Findings are warnings;
-    /// an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
+    /// drawn with a single shade, unused materials, more than 16 colours (also on every part
+    /// variant), painterly fills cut off, empty, hidden or lit from opposite sides, parts on the
+    /// wrong bone (by region and by name: hair and ears on the head, hands on the forearm), and,
+    /// for each `sprite_instance`, parts uncovered or passed through once posed. Findings are
+    /// warnings; an invalid sprite is an error. Checks every sprite unless `--sprite` is given.
     Check {
         scene: PathBuf,
         /// Id of one sprite to check.

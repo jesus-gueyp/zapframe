@@ -571,6 +571,108 @@ plus the older `legend_key`, `unknown_char`, `row_width` and `empty`. Parts and 
 composite larger than 512 cells), `scene.sprite.mirror_with_parts` and `scene.sprite.detail_key`; row and legend
 errors inside a part have the same codes with the path `/parts/<i>/grid/<row>`.
 
+### Painterly fills (DSL v1.3)
+
+Dense, realistic pixel art (a landscape, a stone wall, a mossy rock, a dress) needs shaded forms, smooth gradients
+and texture over thousands of cells: too many to place by hand, and a script that generates them hides the art from
+the tools. **Fills** are those helpers inside the DSL. A sprite (with `grid` or `size`) or a part has a list of
+`fills`, painted in order (later on top), and then its `grid` is drawn over them: an opaque grid cell replaces the
+fill below it, a `null` cell keeps it. So a figure is a few fills for its forms plus a grid of hand-placed details on
+top, and a background is fills alone.
+`zapframe examples painterly` is a full-screen scene built this way: a sky of one radial dithered gradient with
+textured clouds, lit polygon mountains, textured tree canopies, a grass, path and rock ground, and a rigged character
+whose head, hair, torso and arms are lit fills under a small grid of eyes and mouth.
+
+```json
+{
+  "id": "backdrop",
+  "size": [270, 480],
+  "materials": {
+    "sky":   { "ramp": [2, 3, 4, 5, 6] },
+    "rock":  { "ramp": [10, 11, 12, 13] },
+    "grass": { "ramp": [20, 21, 22, 23] }
+  },
+  "legend": { ".": null },
+  "fills": [
+    { "type": "gradient", "material": "sky", "from": [0, 0], "to": [0, 330], "dither": "bayer8" },
+    { "type": "gradient", "material": "sky", "from": [210, 70], "to": [260, 70], "radial": true,
+      "shades": [4, 2], "region": [150, 10, 120, 120] },
+    { "type": "polygon", "material": "rock", "points": [[0, 340], [70, 250], [120, 290], [190, 230], [270, 330], [270, 360], [0, 360]],
+      "light": [1, -1], "bevel": 3, "texture": { "pattern": "foliage", "scale": 4, "seed": 2, "amount": 0.4 } },
+    { "type": "ellipse", "material": "rock", "center": [200, 400], "radius": [26, 14], "light": [1, -1],
+      "outline": "rock.0" },
+    { "type": "noise", "material": "grass", "region": [0, 360, 270, 120], "pattern": "foliage", "scale": 5, "seed": 7 }
+  ]
+}
+```
+
+Every fill names a `material` and paints only its ramp, so a fill never adds a colour that is not in the palette and
+never antialiases. It computes a value per cell (where the cell sits in the gradient, how much light its surface
+gets, the texture), spreads it over `shades` (default: the whole ramp, `[0, len - 1]`) and quantizes it with an
+**ordered dither** in sprite space (cells of the composite, so two parts of a sprite share one pattern): where the
+value falls between two shades the cells alternate in a Bayer pattern, where it sits on a shade they are solid.
+`dither` is `bayer4` (default), `bayer8` (finer steps for large skies and fog) or `none` (hard bands). Same input,
+same cells: there is no randomness outside the seeded textures.
+
+Coordinates are those of `at`, anchors and pivots: `[0, 0]` is the top-left **corner** of the canvas (the sprite, or
+the part when the fill is on a part), the centre of cell `(x, y)` is `(x + 0.5, y + 0.5)`, and a cell is painted
+when its centre is inside the shape. With `mirror`, fills paint the left half like the grid does (so the light is
+mirrored too: prefer `mirror` for flat, symmetric forms).
+
+| `type` | Fields | Paints |
+|---|---|---|
+| `gradient` | `from`, `to`, `radial`, `region`, `shades`, `dither`, `texture` | shade `shades[0]` at `from` to `shades[1]` at `to` along that direction (`radial`: outward from `from`, `to` on the rim); beyond the ends the end shade continues. Over `region` `[x, y, w, h]`, default the whole canvas |
+| `ellipse` | `center`, `radius` `[rx, ry]`, `light`, `outline`, `shades`, `dither`, `texture` | a lit ellipsoid: the normal of a dome, lit from `light` |
+| `rect` | `at`, `size`, `radius` (corners), `bevel`, `light`, `outline`, `shades`, `dither`, `texture` | a lit slab: the face turns slightly away from its centre and the edges within `bevel` cells (default 2) round off toward and away from the light |
+| `polygon` | `points` (3 to 256 corners, in order), `bevel`, `light`, `outline`, `shades`, `dither`, `texture` | a lit flat shape with bevelled edges (even-odd rule) |
+| `noise` | `pattern`, `scale`, `seed`, `region`, `shades`, `dither` | a texture alone over `region` (default the whole canvas) |
+
+- **Light.** `light` is the direction toward the light on screen, y down (`[-1, -1]` top-left, the default; `[1, -0.5]`
+  right and a little above). The shading is directional, never pillow: with `L = normalize(lx, ly, 1)` and the
+  surface normal `n`, the value is `clamp((n . L + 0.3) / 1.3, 0, 1)`, so the side facing the light reaches the top
+  shade, the flat front sits in the middle and the far side falls to `shades[0]`. Give every shape of a scene the
+  same side as its key light (`sprite check` warns when one sprite mixes opposite sides, `sprite.check.fill_light`).
+- **Outline.** `outline` (a colour: index, hex or `material.shade`, usually the darkest shade of the material) colours
+  the shape's own cells that touch the outside of the shape, 1 px, inside the shape (the shape does not grow). Where
+  the canvas cuts the shape off there is no outline. The sprite's `outline` still wraps the whole silhouette.
+- **Textures.** `pattern` is `foliage` (soft clumps: leaves, grass, moss, clouds), `wood` (grain along x: planks,
+  bark) or `fabric` (a woven checker of threads: cloth, a rug). `scale` (default 3) is the feature size in cells and
+  `seed` (default 0) picks the pattern, so the same seed always paints the same cells. A `noise` fill paints the
+  texture alone; on any other fill, `texture: { pattern, scale, seed, amount }` shifts its value by
+  `amount * (texture - 0.5)` (`amount` 0 to 2, default 0.5): a shaded ellipse with `foliage` is a bush, a `rect` with
+  `wood` a plank, a gradient with `foliage` a ground that is lighter at the front.
+- **Size.** A sprite or a part without a `grid` gives its canvas as `size: [width, height]` (cells; the left half with
+  `mirror`); with a `grid`, `size` may be left out or must match it. A sprite is at most 540x960 cells (the largest
+  canvas), so one sprite can be the whole background. Top-level `fills` and `size` belong to a sprite without
+  `parts`; with `parts`, each part has its own (its fills use the part's cells, and a part with `size` and `fills`
+  needs no `grid`). Variants have no fills.
+- **Lit sprites.** Fills bake their light into the albedo the way a pixel artist shades by hand: a fill's shades are
+  the sprite's colours, and the renderer then lights them like any other cells (`lit = albedo * light`, then the
+  palette). Painted cells are ordinary cells, so `normals`, `rim`, `lit_dither`, occlusion, `breath` and the rig treat
+  them exactly like grid cells (a test renders a painted sprite and the same cells as a grid, lit and rigged, byte for
+  byte). Point each fill's `light` at the scene's key light, keep `normals: flat` (or `bevel`) for a sprite whose fills
+  already shade its forms (`dome` on top of shaded ellipses shades them twice), and give a far backdrop `lit: false`.
+- **Cost.** Painting is done once when the scene loads: a 540x960 backdrop with a few fills takes well under a second.
+
+Validation codes (errors, with the path of the fill and a hint): `scene.sprite.fill_material` (the material is not
+defined; the hint lists the sprite's materials), `scene.sprite.fill_shades` (a shade outside the ramp),
+`scene.sprite.fill_value` (a radius, size, `scale`, `bevel`, `amount`, `light` or `region` out of range, a gradient with
+`from` equal to `to`, a polygon with fewer than 3 or more than 256 corners), the colour codes
+(`unknown_material`, `shade_range`, `hex_not_in_palette`, `legend_index`, `legend_value`) for `outline`,
+`scene.sprite.size_range` (`size` outside 1x1 to 540x960), `scene.sprite.size_mismatch` (`size` differs from the
+grid), `scene.sprite.fills_with_parts` and `scene.sprite.size_with_parts`. `sprite check` adds the warnings
+`sprite.check.fill_out_of_bounds` (a shape or region reaches outside its canvas and is cut off),
+`sprite.check.fill_empty` (it paints no cell), `sprite.check.fill_hidden` (later fills or the grid cover all of it)
+and `sprite.check.fill_light` (a shape lit from the opposite side of the sprite's first lit shape). Materials that only
+fills paint count as used, with the shades the fills painted.
+
+**Dense art.** For a dense, realistic look use the 540x960 canvas with a 48 to 64 colour palette of hue-shifted ramps
+(5 to 8 shades per material), paint the backdrop as a few layered sprites (sky, far hills, mid ground, foreground,
+each under 16 colours, so `sprite.check.many_colors` stays quiet and parallax is possible), and draw characters with
+fills for their big forms (torso, head, a cloak) and a grid on top for every edge and detail that must read: eyes,
+hands, the silhouette's key steps. A reference image can become a backdrop too (`sprite import --height 960`, see
+Starting from a reference image).
+
 ### Rig and motion (DSL v1.2)
 
 A character moves by a **bone rig** over its `parts`, plus procedural **motions** and optional **keyframes** on the
@@ -696,8 +798,10 @@ alternate grids, and the instance switches between them over time:
 - Without a track nothing changes: a sprite whose variants no track uses renders exactly like the same sprite
   without the variants (as long as they fit inside the composite the parts already make), and a part with `variants` costs nothing in a scene that has no `variant_tracks`. The outline is
   redrawn around the active picture; `dome` and `bevel` normals work on the active cells as on any posed frame.
-- `sprite check` lints the grid of the composite (the part grids): variants are not checked for orphan pixels, but their
-  legend keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
+- `sprite check` lints the composite (the part grids) and then the composite with each variant shown (that part swapped,
+  the outline redrawn): orphan pixels of the variant's own cells and more than 16 colours are reported with the
+  variant's path, `/parts/<i>/variants/<j>`, and a message that starts with `variant \`<part>.<variant>\``. Variant legend
+  keys count as drawn for the material lints. `sprite preview` adds a row with one dark panel per variant
   (`<part>.<variant>`, listed in `variant_panels` of its JSON), the whole sprite with that part swapped, so the author
   sees every picture before animating.
 
@@ -786,6 +890,37 @@ Authoring workflow: draw the parts at rest first (the rest pose is what `sprite 
 motion), checking that joints do not open (a pivot off the joint tears the part away from its parent) and that
 nothing reads as jitter. Combine two or three slow motions of different periods instead of one big one.
 
+**Bone and part coherence** (`sprite check`). A part on the wrong bone does not show at rest, only when the rig moves:
+back hair attached to `body` instead of `head` stays behind while the head turns, so the hair (and an ear drawn with
+it) shows twice. `sprite check` looks for it in two ways, each a warning with the path of the field to fix and a hint:
+
+- **At rest, from the rig** (on the sprite):
+  - `sprite.check.part_off_bone`: half or more of a part's cells sit inside the bounding box of another part's bone
+    `B` (1.5x larger in cells) that hangs **below** where the part is anchored: the part's parent bone is an ancestor
+    of `B`, or the part has no bone (it stays still) or is a root. The part belongs to `B` but will not follow it. The
+    path is the bone's `/bones/<b>/parent` (or `/parts/<i>` for a part without a bone). A part on a limb of its own
+    (a far hand behind the near one, a far leg behind the near leg) is layered, not misattached, and is not flagged.
+  - `sprite.check.part_bone_name`: the part id says what carries it, and its chain of bones (its own bone and every
+    parent up to the root) does not include that bone. Ids are split into words at `_`, `-` and digits. Head parts
+    (`hair`, `bangs`, `ponytail`, `braid`, `ear`, `eye`, `pupil`, `brow`, `lash`, `face`, `mouth`, `lip`, `tongue`,
+    `teeth`, `nose`, `snout`, `muzzle`, `beak`, `jaw`, `cheek`, `beard`, `mustache`, `whisker`, `hat`, `cap`, `hood`,
+    `helmet`, `crown`, `horn`, `antler` and plurals) go on the `head`/`skull` bone; hands (`hand`, `fist`, `finger`,
+    `thumb`, `palm`, `glove`, `mitten`) on the forearm (`forearm`, `lowerarm`, `wrist`, else `arm`); feet (`foot`,
+    `shoe`, `boot`, `hoof`, `toe`) on the lower leg (`shin`, `calf`, `lowerleg`, `ankle`, else `leg`, `thigh`). The rule
+    applies only when the sprite has such a bone, and a side word (`l`, `r`, `left`, `right`, `near`, `far`) must match
+    when a bone of that side exists (`hand_l` on `forearm_l`). A part is reported once, by the first rule that fires.
+- **Posed, from each `sprite_instance`** (its motions, keyframes and variant tracks, sampled at every keyframe key and
+  24 times over the clip; paths under the instance layer, `/layers/<i>/keyframes/<k>/keys/<j>` for the key nearest in
+  time on a track of either part, else `/layers/<i>/motions`; the message starts with `instance \`<id>\``). Only pairs of
+  parts on different chains (neither is the other's ancestor) count:
+  - `sprite.check.part_uncovered`: a part drawn over another at rest moves away and uncovers at least 3 cells and a
+    tenth of it, while the covered part never moves relative to the bone they share. This is the "shows twice" case.
+  - `sprite.check.part_overlap`: two parts whose boxes are apart at rest (not touching, with the variants shown at
+    that time) overlap once posed by at least 3 cells and half of the smaller part: one passes through the other (an
+    arm swung through the head). Parts that touch or overlap at rest are layered with `z` on purpose and may cross
+    (the near and far limbs of a side view), and a variant that reaches another part (a paw raised to the mouth) is
+    a drawing, not a collision.
+
 ### Sizes
 
 Sprites are never scaled: the renderer draws one grid cell as one internal pixel, so size is something you author,
@@ -800,15 +935,21 @@ not something you set on the instance. On the 270x480 canvas (a portrait frame):
   2x2 px, and a cat of 70 px has eyes about 3 px wide.
 
 Pick the height first (say which of the two cases applies), write the proportions below as pixel counts, and only then
-start drawing. Fewer than 16 distinct palette colours per sprite.
+start drawing. Fewer than 16 distinct palette colours per sprite. A full-screen background is the exception to the
+sizes above: a sprite of up to 540x960 cells (the canvas), painted with fills or imported, best split into a few
+layers of under 16 colours each.
 
 ### Hand-authoring (read this before drawing)
 
 **Author the grid rows by hand, pixel by pixel, like a pixel artist.** Decide every cell yourself, row by row, looking
-at the neighbours above and to the left. **Do not generate shapes or shading from math** (ellipse equations,
-distance-from-centre gradients, noise, loops that fill a region and shade it by a formula) with a script: it gives a
+at the neighbours above and to the left. **Do not generate shapes or shading from math in a script** (ellipse
+equations, distance-from-centre gradients, noise, loops that fill a region and shade it by a formula): it gives a
 geometric, CG, "virtualised" look (perfect curves, smooth even gradients, regular patterns, stiff legs), which is the
-failure a test agent produced. Scripts may only help with bookkeeping: mirroring a half, counting rows and columns,
+failure a test agent produced, and the tools cannot lint what the script decided. Where a large area needs
+gradients, lit forms or texture (a sky, a landscape, a stone wall, the base of a cloak), use **painterly fills**
+(above), which stay in the DSL, then break their perfection by hand: draw the silhouette's key steps, the edges that
+must read and every detail in the `grid` on top, and vary the shapes (several overlapping ellipses and polygons rather
+than one perfect one). Scripts may only help with bookkeeping: mirroring a half, counting rows and columns,
 checking that every row has the same width, validating that legend characters exist. They never decide which cell has
 which colour. Hand-drawn means irregular in the right places: a curve is a few steps of 3, 2, 2, 1, 1 px that you chose,
 not `sqrt` rounded.
@@ -870,8 +1011,9 @@ What it does, in order:
    plain white, grey or flat-colour ground goes, while a ground-coloured area inside the subject that the border cannot
    reach stays. `--bg #rrggbb` removes that colour everywhere (same 0.08 tolerance, holes included); `--bg none` keeps every
    opaque pixel. A gradient or photographic background does not flood cleanly: cut it out first or use alpha.
-2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 256, the outline adds 2),
-   keeping the aspect. Each cell is the area average of the source pixels under it in linear light, subject pixels only;
+2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 960, the outline adds 2),
+   keeping the aspect; the result is at most 540 cells wide (`sprite.import.width` otherwise). These are the sizes of
+   the largest canvas (540x960), so a reference can become a full-screen background (see Full-screen backgrounds). Each cell is the area average of the source pixels under it in linear light, subject pixels only;
    the cell is opaque when at least half of its area is subject. No dithering anywhere.
 3. **Colours.** `--colors N` first reduces the subject to at most N colours (deterministic k-means in OKLab), which gives clean
    clusters; every colour then maps to the nearest scene-palette colour in OKLab. The result can use fewer colours than N
@@ -894,6 +1036,14 @@ What it does, in order:
 filling the frame and fully visible (no cropped paws or tail), even lighting, no motion blur. Stylised illustrations
 with flat colours import far better than photographs: for a photo, use `--colors 6` to `10`. Illustrations or photos with
 a cast shadow on the ground leave the shadow in the subject; crop or paint it out first.
+
+**Full-screen backgrounds.** A landscape reference imports at the canvas size: `--height 480` on the 270x480 canvas,
+`--height 960` on 540x960, with `--bg none --outline none` (the whole picture is the subject, and a backdrop has no
+outline). It writes one sprite as big as the frame (a 540x960 import takes well under a second); place it with a
+`sprite_instance` at `x: 0, y: <canvas height>` (anchor `bottom_left`) and `lit: false` when it is a far backdrop.
+Up to 81 colours get a legend character (digits, letters, then `!#$%&*+-:;<=>?@^_|~`), so a 64-colour palette fits;
+use `--colors 16` to `32` for clean clusters. Repaint the result by hand, or draw the backdrop directly with
+painterly fills (see Painterly fills), which keep it editable.
 
 **Heights.** Use the ranges of Sizes: 60 to 90 px for a character in its environment, 120 to 160 for a close-up
 focal subject, 30 to 50 for secondary characters. Import at the final height, not larger: scaling by hand later
@@ -1201,7 +1351,11 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
   `sprite.check.orphan_pixels` for any opaque cell, outline and `details` cells excluded, with no 4-neighbour of the same group (same
   material, any shade, or the same palette colour); `sprite.check.single_shade` for a material with 2 or more ramp
   shades of which the grid draws only 1; `sprite.check.unused_material` for a material no legend character in the
-  grid and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours.
+  grid, no fill and no outline uses; `sprite.check.many_colors` for more than 16 distinct palette colours; the fill
+  lints `sprite.check.fill_out_of_bounds`, `fill_empty`, `fill_hidden` and `fill_light` (see Painterly fills); the rig
+  lints `sprite.check.part_off_bone`, `part_bone_name`, `part_uncovered` and `part_overlap` (see Bone and part
+  coherence under Rig and motion). Orphans and colours are also checked on every part variant (path
+  `/parts/<i>/variants/<j>`).
   `data.sprites[]` also has size, `opaque_cells`, `colors` (palette indices), `orphans` as `[x, y]`, material use and
   anchors in final coordinates.
 - Loop: write the sprite, run `preview`, look at the PNG against the brief (silhouette, proportions, light

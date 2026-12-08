@@ -151,3 +151,30 @@ fn part_errors_are_rooted_at_the_part() {
         Some("/sprites/0/parts/1/id")
     );
 }
+
+#[test]
+fn fill_errors_are_rooted_at_the_sprite_and_fills_are_in_the_schema() {
+    let mut v = load("examples/scenes/test/sprite-dsl.json");
+    v["sprites"][0]["fills"] = json!([
+        {"type": "gradient", "material": "chrome", "from": [0, 0], "to": [0, 4]}
+    ]);
+    let errs = validate(&scene(&v)).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.code == "scene.sprite.fill_material"
+                && e.path == "/sprites/0/fills/0/material"),
+        "{errs:?}"
+    );
+    let s = serde_json::to_string(&schema()).unwrap();
+    for word in [
+        "\"fills\"",
+        "\"gradient\"",
+        "\"ellipse\"",
+        "\"polygon\"",
+        "\"noise\"",
+        "\"bayer8\"",
+        "\"foliage\"",
+    ] {
+        assert!(s.contains(word), "{word} in the scene schema");
+    }
+}

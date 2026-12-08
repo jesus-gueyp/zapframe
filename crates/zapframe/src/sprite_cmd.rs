@@ -93,6 +93,7 @@ pub fn check(scene_path: &Path, sprite: Option<&str>) -> Outcome<CheckData> {
                 warnings.extend(r.warnings.iter().cloned().map(|w| rooted(i, w)));
                 r.warnings.clear();
                 reports.push(r);
+                warnings.extend(pose_warnings(&scene, sp));
             }
             Err(issues) => errors.extend(issues.into_iter().map(|e| rooted(i, e))),
         }
@@ -107,6 +108,41 @@ pub fn check(scene_path: &Path, sprite: Option<&str>) -> Outcome<CheckData> {
         },
         warnings,
     })
+}
+
+/// The posed-rig lints of every `sprite_instance` of `sprite`, rooted at its layer.
+fn pose_warnings(scene: &Scene, sprite: &Sprite) -> Vec<Issue> {
+    let cv = &scene.canvas;
+    let clip = zf_sprite::Clip {
+        duration_s: cv.duration_s,
+        fps: f64::from(cv.fps),
+        looped: cv.looped,
+    };
+    let mut out = Vec::new();
+    for (li, layer) in scene.layers.iter().enumerate() {
+        let Layer::SpriteInstance(inst) = layer else {
+            continue;
+        };
+        if inst.sprite != sprite.id {
+            continue;
+        }
+        let motions = zf_scene::snapped_motions(&inst.motions, cv.looped, cv.duration_s);
+        for w in zf_sprite::check_poses(
+            sprite,
+            &scene.palette,
+            &motions,
+            &inst.keyframes,
+            &inst.variant_tracks,
+            clip,
+        ) {
+            out.push(Issue {
+                path: format!("/layers/{li}{}", w.path),
+                message: format!("instance `{}`: {}", inst.id, w.message),
+                ..w
+            });
+        }
+    }
+    out
 }
 
 pub fn check_human(d: &CheckData) -> String {

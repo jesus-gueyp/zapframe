@@ -1,7 +1,8 @@
 //! Validation and expansion of a sprite into a plain palette-index grid.
 
-use crate::MAX_MIRRORED_WIDTH;
+use crate::fill::{self, Fill, FillStat, Ramp};
 use crate::model::{ColorRef, Mirror, Part, Sprite, Variant};
+use crate::{MAX_MIRRORED_WIDTH, MAX_SPRITE_HEIGHT, MAX_SPRITE_WIDTH};
 use std::collections::{BTreeMap, BTreeSet};
 use zf_core::Issue;
 
@@ -30,6 +31,8 @@ pub struct Expanded {
     pub parts: Vec<ExpandedPart>,
     /// Palette index of the automatic outline, when the sprite has one.
     pub outline: Option<u32>,
+    /// What each painterly fill painted, in authored order (sprite fills, then each part's).
+    pub fills: Vec<FillStat>,
 }
 
 /// One part of a composed sprite after `mirror`, placed in the final grid.
@@ -46,6 +49,8 @@ pub struct ExpandedPart {
     pub cells: Vec<Option<u32>>,
     /// Row-major group of each opaque cell, an index into [`Expanded::groups`].
     pub group_of: Vec<Option<usize>>,
+    /// Row-major: the cell comes from a `details` legend key.
+    pub is_detail: Vec<bool>,
     /// The part's alternate grids, in authored order (see [`crate::Variant`]).
     pub variants: Vec<ExpandedVariant>,
 }
@@ -62,6 +67,8 @@ pub struct ExpandedVariant {
     pub height: usize,
     pub cells: Vec<Option<u32>>,
     pub group_of: Vec<Option<usize>>,
+    /// Row-major: the cell comes from a `details` legend key.
+    pub is_detail: Vec<bool>,
 }
 
 impl Expanded {
@@ -211,6 +218,105 @@ fn mirrored_width(w: usize, mirror: Option<Mirror>) -> usize {
     }
 }
 
+/// Authored size of a canvas: its grid's, or `size` when it has no grid rows.
+fn canvas_size(rows: &[String], size: Option<[usize; 2]>) -> (usize, usize) {
+    match rows.first() {
+        Some(r) => (r.chars().count(), rows.len()),
+        None => size.map_or((0, 0), |[w, h]| (w, h)),
+    }
+}
+
+/// Checks of a canvas's `size` against its grid and the limits, and of its `fills`.
+fn canvas_issues(
+    cx: &Ctx,
+    rows: &[String],
+    size: Option<[usize; 2]>,
+    fills: &[Fill],
+    path: &str,
+    push: &mut impl FnMut(Fail, String),
+) {
+    if let Some([w, h]) = size {
+        if w == 0 || h == 0 || w > MAX_SPRITE_WIDTH || h > MAX_SPRITE_HEIGHT {
+            push(
+                (
+                    "scene.sprite.size_range",
+                    format!("size {w}x{h} is outside 1x1..{MAX_SPRITE_WIDTH}x{MAX_SPRITE_HEIGHT}"),
+                    format!(
+                        "Give `size` as [width, height] in cells, 1 to {MAX_SPRITE_WIDTH} wide and 1 to {MAX_SPRITE_HEIGHT} high (the largest canvas)."
+                    ),
+                ),
+                format!("{path}/size"),
+            );
+        }
+        if let Some(first) = rows.first() {
+            let (gw, gh) = (first.chars().count(), rows.len());
+            if (gw, gh) != (w, h) {
+                push(
+                    (
+                        "scene.sprite.size_mismatch",
+                        format!("size {w}x{h} does not match the {gw}x{gh} grid"),
+                        format!(
+                            "Set `size` to [{gw}, {gh}], or leave it out: a grid gives its own size."
+                        ),
+                    ),
+                    format!("{path}/size"),
+                );
+            }
+        }
+    }
+    for (k, f) in fills.iter().enumerate() {
+        let fp = format!("{path}/fills/{k}");
+        for (code, sub, msg, hint) in fill::fill_issues(f) {
+            push((code, msg, hint), format!("{fp}{sub}"));
+        }
+        let name = f.material();
+        let Some(m) = cx.sprite.materials.get(name) else {
+            let known: Vec<&str> = cx.sprite.materials.keys().map(String::as_str).collect();
+            push(
+                (
+                    "scene.sprite.fill_material",
+                    format!("fill {k} paints with material `{name}`, which is not defined"),
+                    if known.is_empty() {
+                        format!(
+                            "Define `{name}` under the sprite's `materials` with a ramp, darkest first: {{\"{name}\": {{\"ramp\": [..]}}}}."
+                        )
+                    } else {
+                        format!(
+                            "Use one of the sprite's materials: {}, or define `{name}` under `materials`.",
+                            known.join(" ")
+                        )
+                    },
+                ),
+                format!("{fp}/material"),
+            );
+            continue;
+        };
+        if let Some([a, b]) = f.shades()
+            && (a >= m.ramp.len() || b >= m.ramp.len())
+        {
+            push(
+                (
+                    "scene.sprite.fill_shades",
+                    format!(
+                        "shades [{a}, {b}] are outside the {}-entry ramp of material `{name}`",
+                        m.ramp.len()
+                    ),
+                    format!(
+                        "Use shades from 0 (darkest) to {} for `{name}`, or leave `shades` out for the whole ramp.",
+                        m.ramp.len().saturating_sub(1)
+                    ),
+                ),
+                format!("{fp}/shades"),
+            );
+        }
+        if let Some(c) = f.outline()
+            && let Err(e) = cx.colour(c)
+        {
+            push(e, format!("{fp}/outline"));
+        }
+    }
+}
+
 /// Row and legend checks of one grid; returns the width of its first row.
 fn grid_issues(
     sprite: &Sprite,
@@ -325,20 +431,45 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
             "/parts".to_string(),
         );
     }
-    if sprite.grid.is_empty() && sprite.parts.is_empty() {
+    if sprite.grid.is_empty() && sprite.parts.is_empty() && sprite.size.is_none() {
         push(
             (
                 "scene.sprite.empty",
-                "sprite has neither `grid` rows nor `parts`".to_string(),
-                "Add at least one row of characters to `grid`, or a list of `parts` (exactly one of the two)."
+                "sprite has neither `grid` rows nor `parts` nor a `size`".to_string(),
+                "Add at least one row of characters to `grid`, a list of `parts`, or a `size` with `fills` to paint."
                     .to_string(),
             ),
             "/grid".to_string(),
         );
     }
+    if !sprite.parts.is_empty() {
+        for (field, present) in [
+            ("fills", !sprite.fills.is_empty()),
+            ("size", sprite.size.is_some()),
+        ] {
+            if present {
+                push(
+                    (
+                        if field == "fills" {
+                            "scene.sprite.fills_with_parts"
+                        } else {
+                            "scene.sprite.size_with_parts"
+                        },
+                        format!("sprite-level `{field}` cannot be combined with `parts`"),
+                        format!(
+                            "Move `{field}` into the part it belongs to: each part has its own `size` and `fills`."
+                        ),
+                    ),
+                    format!("/{field}"),
+                );
+            }
+        }
+    }
     let (full_w, height);
     if sprite.parts.is_empty() {
-        let width = grid_issues(sprite, &sprite.grid, "/grid", &mut push);
+        grid_issues(sprite, &sprite.grid, "/grid", &mut push);
+        canvas_issues(&cx, &sprite.grid, sprite.size, &sprite.fills, "", &mut push);
+        let (width, rows) = canvas_size(&sprite.grid, sprite.size);
         full_w = mirrored_width(width, sprite.mirror);
         if sprite.mirror.is_some() && full_w > MAX_MIRRORED_WIDTH {
             push(
@@ -353,7 +484,7 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
                 "/mirror".to_string(),
             );
         }
-        height = sprite.grid.len();
+        height = rows;
     } else {
         if sprite.mirror.is_some() {
             push(
@@ -381,20 +512,21 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
                 );
             }
             seen.push(&part.id);
-            if part.grid.is_empty() {
+            if part.grid.is_empty() && part.size.is_none() {
                 push(
                     (
                         "scene.sprite.empty",
-                        format!("part `{}` has no grid rows", part.id),
-                        "Add at least one row of characters to the part's `grid`.".to_string(),
+                        format!("part `{}` has no grid rows and no `size`", part.id),
+                        "Add at least one row of characters to the part's `grid`, or a `size` with `fills` to paint."
+                            .to_string(),
                     ),
                     format!("{pp}/grid"),
                 );
             }
-            let pw = mirrored_width(
-                grid_issues(sprite, &part.grid, &format!("{pp}/grid"), &mut push),
-                part.mirror,
-            );
+            grid_issues(sprite, &part.grid, &format!("{pp}/grid"), &mut push);
+            canvas_issues(&cx, &part.grid, part.size, &part.fills, &pp, &mut push);
+            let (aw, ah) = canvas_size(&part.grid, part.size);
+            let pw = mirrored_width(aw, part.mirror);
             let [ax, ay] = part.at;
             if ax < 0 || ay < 0 {
                 push(
@@ -408,7 +540,7 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
                 );
             }
             w = w.max(ax.max(0) as usize + pw);
-            h = h.max(ay.max(0) as usize + part.grid.len());
+            h = h.max(ay.max(0) as usize + ah);
             let mut vseen: Vec<&str> = Vec::new();
             for (j, v) in part.variants.iter().enumerate() {
                 let vp = format!("{pp}/variants/{j}");
@@ -460,13 +592,15 @@ pub fn validate(sprite: &Sprite, palette: &[String]) -> Vec<Issue> {
                 h = h.max(vy.max(0) as usize + v.grid.len());
             }
         }
-        if w > MAX_MIRRORED_WIDTH || h > MAX_MIRRORED_WIDTH {
+        if w > MAX_SPRITE_WIDTH || h > MAX_SPRITE_HEIGHT {
             push(
                 (
                     "scene.sprite.part_bounds",
-                    format!("the parts span {w}x{h} cells, over the {MAX_MIRRORED_WIDTH} limit"),
                     format!(
-                        "Keep every part's `at` plus its size within {MAX_MIRRORED_WIDTH} cells."
+                        "the parts span {w}x{h} cells, over the {MAX_SPRITE_WIDTH}x{MAX_SPRITE_HEIGHT} limit"
+                    ),
+                    format!(
+                        "Keep every part's `at` plus its size within {MAX_SPRITE_WIDTH} cells across and {MAX_SPRITE_HEIGHT} down (the largest canvas)."
                     ),
                 ),
                 "/parts".to_string(),
@@ -543,44 +677,131 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
         legend.insert(ch, cell);
     }
 
+    // Ramps and outline colours of the fills, resolved once (their groups come after the
+    // legend's, so a sprite without fills keeps its group order).
+    let all_fills = || {
+        sprite
+            .fills
+            .iter()
+            .chain(sprite.parts.iter().flat_map(|p| p.fills.iter()))
+    };
+    let mut ramps: BTreeMap<String, (Vec<u32>, usize)> = BTreeMap::new();
+    let mut lines: Vec<(ColorRef, (u32, usize))> = Vec::new();
+    for f in all_fills() {
+        let name = f.material();
+        if !ramps.contains_key(name) {
+            let m = &sprite.materials[name];
+            let index = m
+                .ramp
+                .iter()
+                .map(|c| cx.plain(c).expect("validated ramp").index)
+                .collect();
+            ramps.insert(name.to_string(), (index, group(name.to_string())));
+        }
+        if let Some(c) = f.outline()
+            && !lines.iter().any(|(l, _)| l == c)
+        {
+            let r = cx.colour(c).expect("validated fill outline");
+            let g = group(
+                r.material
+                    .map_or_else(|| format!("palette:{}", r.index), |(m, _)| m),
+            );
+            lines.push((c.clone(), (r.index, g)));
+        }
+    }
+    let ramp_of = |name: &str| -> Ramp {
+        let (index, group) = &ramps[name];
+        Ramp {
+            index: index.clone(),
+            group: *group,
+        }
+    };
+    let line_of = |c: &ColorRef| -> (u32, usize) {
+        lines
+            .iter()
+            .find(|(l, _)| l == c)
+            .map(|(_, v)| *v)
+            .expect("resolved fill outline")
+    };
+
     let detail: BTreeSet<char> = sprite
         .details
         .iter()
         .filter_map(|k| k.chars().next())
         .collect();
-    let layout = |rows: &[String], mirror: Option<Mirror>| -> (usize, usize, Vec<Cell>) {
-        let aw = rows.first().map_or(0, |r| r.chars().count());
-        let mut cells = Vec::with_capacity(mirrored_width(aw, mirror) * rows.len());
-        for row in rows {
-            let left: Vec<Cell> = row
-                .chars()
-                .map(|ch| legend[&ch].map(|(i, g)| (i, g, detail.contains(&ch))))
-                .collect();
-            cells.extend(&left);
+    let mut fill_stats: Vec<FillStat> = Vec::new();
+    let mut layout = |rows: &[String],
+                      size: Option<[usize; 2]>,
+                      fills: &[Fill],
+                      mirror: Option<Mirror>,
+                      origin: [i32; 2],
+                      path: &str|
+     -> (usize, usize, Vec<Cell>) {
+        let (aw, ah) = canvas_size(rows, size);
+        let (mut painted, mut stats) = if fills.is_empty() {
+            (vec![None; aw * ah], Vec::new())
+        } else {
+            fill::paint(fills, aw, ah, origin, &ramp_of, &line_of, path)
+        };
+        let mut base: Vec<Cell> = painted
+            .iter()
+            .map(|c| c.map(|(i, g, _)| (i, g, false)))
+            .collect();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                if let Some((i, g)) = legend[&ch] {
+                    base[y * aw + x] = Some((i, g, detail.contains(&ch)));
+                    painted[y * aw + x] = None;
+                }
+            }
+        }
+        for (.., k) in painted.iter().flatten() {
+            stats[*k].visible += 1;
+        }
+        fill_stats.extend(stats);
+        let mut cells = Vec::with_capacity(mirrored_width(aw, mirror) * ah);
+        for y in 0..ah {
+            let left = &base[y * aw..(y + 1) * aw];
+            cells.extend(left);
             match mirror {
                 None => {}
                 Some(Mirror::X) => cells.extend(left.iter().rev()),
                 Some(Mirror::XCentre) => cells.extend(left[..left.len() - 1].iter().rev()),
             }
         }
-        (mirrored_width(aw, mirror), rows.len(), cells)
+        (mirrored_width(aw, mirror), ah, cells)
     };
     type Laid<'a> = (&'a Part, usize, usize, Vec<Cell>, Vec<LaidVariant<'a>>);
     type LaidVariant<'a> = (&'a Variant, usize, usize, Vec<Cell>);
     let (w, h, body, laid) = if sprite.parts.is_empty() {
-        let (w, h, body) = layout(&sprite.grid, sprite.mirror);
+        let (w, h, body) = layout(
+            &sprite.grid,
+            sprite.size,
+            &sprite.fills,
+            sprite.mirror,
+            [0, 0],
+            "/fills",
+        );
         (w, h, body, Vec::new())
     } else {
         let mut laid: Vec<Laid> = sprite
             .parts
             .iter()
-            .map(|p| {
-                let (pw, ph, cells) = layout(&p.grid, p.mirror);
+            .enumerate()
+            .map(|(i, p)| {
+                let (pw, ph, cells) = layout(
+                    &p.grid,
+                    p.size,
+                    &p.fills,
+                    p.mirror,
+                    p.at,
+                    &format!("/parts/{i}/fills"),
+                );
                 let variants = p
                     .variants
                     .iter()
                     .map(|v| {
-                        let (vw, vh, vcells) = layout(&v.grid, v.mirror);
+                        let (vw, vh, vcells) = layout(&v.grid, None, &[], v.mirror, [0, 0], "");
                         (v, vw, vh, vcells)
                     })
                     .collect();
@@ -673,6 +894,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
             height: *ph,
             cells: cells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
             group_of: cells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
+            is_detail: cells.iter().map(|c| c.is_some_and(|(.., d)| d)).collect(),
             variants: vs
                 .iter()
                 .map(|(v, vw, vh, vcells)| ExpandedVariant {
@@ -683,6 +905,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
                     height: *vh,
                     cells: vcells.iter().map(|c| c.map(|(i, ..)| i)).collect(),
                     group_of: vcells.iter().map(|c| c.map(|(_, g, _)| g)).collect(),
+                    is_detail: vcells.iter().map(|c| c.is_some_and(|(.., d)| d)).collect(),
                 })
                 .collect(),
         })
@@ -702,6 +925,7 @@ pub fn expand(sprite: &Sprite, palette: &[String]) -> Result<Expanded, Vec<Issue
         is_detail: cells.iter().map(|c| c.is_some_and(|(.., d)| d)).collect(),
         parts,
         outline: outline_index,
+        fills: fill_stats,
     })
 }
 
