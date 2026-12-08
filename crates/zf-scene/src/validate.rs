@@ -1649,25 +1649,9 @@ impl Validator<'_> {
             }
         };
         if let Some(m) = &a.music {
-            if crate::audio::root_semitone(&m.root).is_none() {
-                self.err(
-                    "scene.audio.music.root",
-                    "/audio/music/root",
-                    format!("`{}` is not a note name", m.root),
-                    "Use one of C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B.",
-                );
-            }
-            if let Some(bpm) = m.tempo_bpm
-                && !(40.0..=200.0).contains(&bpm)
-            {
-                self.err(
-                    "scene.audio.music.tempo",
-                    "/audio/music/tempo_bpm",
-                    format!("tempo_bpm {bpm} is outside 40..200"),
-                    "Set `tempo_bpm` between 40 and 200, or leave it out for the style's default.",
-                );
-            }
+            self.music_key("/audio/music", Some(&m.root), m.tempo_bpm);
             gains.push(("/audio/music/gain_db".into(), m.gain_db, 0.0));
+            self.music_sections(m, duration, &mut gains);
         }
         for (i, b) in a.ambience.iter().enumerate() {
             let at = |f: &str| format!("/audio/ambience/{i}/{f}");
@@ -1725,6 +1709,69 @@ impl Validator<'_> {
                     format!("gain_db {db} is outside -40..{max}"),
                     format!("Set `gain_db` between -40 and {max}; the mix is normalized to -15 LUFS, so gains only set the balance."),
                 );
+            }
+        }
+    }
+
+    /// The key and tempo of the music, or of one of its sections, at `base`.
+    fn music_key(&mut self, base: &str, root: Option<&str>, tempo_bpm: Option<f64>) {
+        if let Some(root) = root
+            && crate::audio::root_semitone(root).is_none()
+        {
+            self.err(
+                "scene.audio.music.root",
+                format!("{base}/root"),
+                format!("`{root}` is not a note name"),
+                "Use one of C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B.",
+            );
+        }
+        if let Some(bpm) = tempo_bpm
+            && !(40.0..=200.0).contains(&bpm)
+        {
+            self.err(
+                "scene.audio.music.tempo",
+                format!("{base}/tempo_bpm"),
+                format!("tempo_bpm {bpm} is outside 40..200"),
+                "Set `tempo_bpm` between 40 and 200, or leave it out for the style's default.",
+            );
+        }
+    }
+
+    /// `music.crossfade_s` and `music.sections`: starts inside the clip and increasing.
+    fn music_sections(
+        &mut self,
+        m: &crate::audio::Music,
+        duration: f64,
+        gains: &mut Vec<(String, f64, f64)>,
+    ) {
+        if let Some(x) = m.crossfade_s
+            && !(0.1..=4.0).contains(&x)
+        {
+            self.err(
+                "scene.audio.music.crossfade",
+                "/audio/music/crossfade_s",
+                format!("crossfade_s {x} is outside 0.1..4"),
+                "Set `crossfade_s` between 0.1 and 4 seconds, or leave it out for 1 s.",
+            );
+        }
+        let mut prev = 0.0_f64;
+        for (i, s) in m.sections.iter().enumerate() {
+            let base = format!("/audio/music/sections/{i}");
+            if !(s.start_s > prev && s.start_s < duration) {
+                self.err(
+                    "scene.audio.music.section.start",
+                    format!("{base}/start_s"),
+                    format!(
+                        "start_s {} must be after {prev} and before the clip end ({duration})",
+                        s.start_s
+                    ),
+                    format!("Give sections increasing `start_s` values between 0 and {duration} (exclusive); the music fields above play from 0 until the first section."),
+                );
+            }
+            prev = prev.max(s.start_s);
+            self.music_key(&base, s.root.as_deref(), s.tempo_bpm);
+            if let Some(g) = s.gain_db {
+                gains.push((format!("{base}/gain_db"), g, 0.0));
             }
         }
     }

@@ -73,6 +73,73 @@ pub struct Music {
     /// Level in dB relative to the other parts, -40 to 0. Defaults to -10.
     #[serde(default = "default_music_gain")]
     pub gain_db: f64,
+    /// Changes of the music over time, in order of `start_s`. The fields above play from 0 until
+    /// the first section; each section plays from its `start_s` until the next one (or the clip
+    /// end) and changes only the fields it sets (the rest come from the fields above). Every
+    /// boundary crossfades over `crossfade_s`; in a looping scene the last section crossfades into
+    /// the music above at the loop seam. Empty (the default): one piece, as without sections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<MusicSection>,
+    /// Length of the crossfade at each section boundary in seconds, 0.1 to 4. Defaults to 1. Only
+    /// used with `sections`; a crossfade never runs longer than the sections on either side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade_s: Option<f64>,
+}
+
+/// One section of the music: from `start_s` on, the music changes to the fields set here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicSection {
+    /// When the section starts (seconds): after 0 and after the previous section, before the clip
+    /// end.
+    pub start_s: f64,
+    /// Music style from here on. Defaults to the music's `style`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<MusicStyle>,
+    /// Root note from here on (same names as the music's `root`). Defaults to the music's `root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Mode from here on. Defaults to the music's `mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Tempo from here on, 40 to 200. Defaults to the music's `tempo_bpm` (or the style's
+    /// default). Sections keep their tempo as written: only music without sections snaps its
+    /// tempo to a loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_bpm: Option<f64>,
+    /// Level from here on in dB, -40 to 0. Defaults to the music's `gain_db`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain_db: Option<f64>,
+}
+
+impl Music {
+    /// Crossfade at a section boundary in seconds (`crossfade_s`, or 1).
+    pub fn crossfade(&self) -> f64 {
+        self.crossfade_s.unwrap_or(1.0)
+    }
+
+    /// The music that plays in section `i`: its fields over this music's, without sections.
+    pub fn section_music(&self, i: usize) -> Music {
+        let s = &self.sections[i];
+        Music {
+            style: s.style.unwrap_or(self.style),
+            root: s.root.clone().unwrap_or_else(|| self.root.clone()),
+            mode: s.mode.unwrap_or(self.mode),
+            tempo_bpm: s.tempo_bpm.or(self.tempo_bpm),
+            gain_db: s.gain_db.unwrap_or(self.gain_db),
+            sections: Vec::new(),
+            crossfade_s: None,
+        }
+    }
+
+    /// This music before its first section (the fields above, without sections).
+    pub fn base(&self) -> Music {
+        Music {
+            sections: Vec::new(),
+            crossfade_s: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// An earshot ambience bed, looped over `start_s..end_s` with short fades.

@@ -1308,15 +1308,35 @@ true peak, hence the 0.5 dB margin.
 | `auto` | Sounds the scene's own events trigger: a plop at every water drop `t_impact` (its peak on the impact, pitch varied, panned by x), crackles under `sparks` particles (about 0.4 per spark birth, at most 14 per second, procedural), a crackle bed under each `fire` layer (scaled by `source.strength`) and a rain bed under `rain` particles (scaled by `rate_per_s`). Deeper layers are quieter. `embers` and `snow` are silent. | on, -9 dB |
 | `voice` | The user's own recorded clips (zapframe never records or synthesizes a voice): `file` is relative to the scene file's folder, any format ffmpeg reads. `preset`: `none` (de-noise gate and an 80 Hz high-pass only), `deep`, `high`, `radio`, `monster`, `robot`. A clip running past the clip end is cut with a short fade. | `none`, 0 dB (range -40…12) |
 
+**Music sections.** `music.sections` changes the music over time, for a clip with two moods (happy, then
+lonely). The music's own fields play from 0 until the first section; each section plays from its `start_s`
+until the next one (or the clip end) and changes only the fields it sets: `style`, `root`, `mode`,
+`tempo_bpm` and `gain_db` (the others come from the music's fields, not from the previous section). Each
+part is its own seeded piece; at every boundary the two cross over with equal-power curves for
+`crossfade_s` (default 1 s, 0.1–4, centred on the boundary and never longer than the sections on either
+side). In a looping scene the last section crossfades into the first part across the loop seam, so the
+music still loops with the picture; sections keep their written tempo (only music without sections snaps).
+Without `sections` the music is exactly what it was before sections existed.
+
+```json
+"music": {
+  "style": "chiptune", "root": "C", "mode": "major", "tempo_bpm": 132,
+  "crossfade_s": 1.5,
+  "sections": [{ "start_s": 6, "style": "ambient", "mode": "minor", "tempo_bpm": 64, "gain_db": -12 }]
+}
+```
+
 Ids of ambience, cues and voice clips are unique among themselves. The gains range from -40 to 0 dB (voice
 up to 12). Validation codes: `scene.audio.duplicate_id`, `scene.audio.music.root`, `scene.audio.music.tempo`
-(40–200), `scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
+(40–200; both also at `/audio/music/sections/<i>/…`), `scene.audio.music.section.start` (each `start_s`
+after 0 and the previous section, before the clip end), `scene.audio.music.crossfade` (0.1–4),
+`scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
 `scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
 `audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing` and
 `audio.earshot_failed`.
 
 **Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
-report gives the snapped `tempo_bpm`), drones hold whole cycles, and every sound that rings past the end is
+report gives the snapped `tempo_bpm`; music with sections crossfades across the seam instead), drones hold whole cycles, and every sound that rings past the end is
 folded back onto the start, so the audio loops with the picture.
 
 **earshot.** Ambience, cues and the auto plop and beds come from [earshot](https://github.com/Leonxlnx/earshot)

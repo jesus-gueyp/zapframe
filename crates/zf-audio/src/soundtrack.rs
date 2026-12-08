@@ -98,6 +98,23 @@ fn fit_bed(src: &Stereo, len: usize, wrap: bool) -> Stereo {
     out
 }
 
+/// The music's style, and what each section changes to and when: `ambient; 3s: chiptune C major`.
+fn music_detail(m: &zf_scene::Music) -> String {
+    let name = |s: zf_scene::MusicStyle| format!("{s:?}").to_lowercase();
+    let mut d = name(m.style);
+    for (i, s) in m.sections.iter().enumerate() {
+        let e = m.section_music(i);
+        d.push_str(&format!(
+            "; {}s: {} {} {}",
+            s.start_s,
+            name(e.style),
+            e.root,
+            format!("{:?}", e.mode).to_lowercase()
+        ));
+    }
+    d
+}
+
 /// What a requested sound is for, so its result goes to the right place.
 enum Use {
     Ambience(usize),
@@ -211,7 +228,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             id: "music".into(),
             kind: "music",
             source: "procedural",
-            detail: format!("{:?}", m.style).to_lowercase(),
+            detail: music_detail(m),
         });
     }
 

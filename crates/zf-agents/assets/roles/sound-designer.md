@@ -10,7 +10,9 @@ You own the `audio` block of `scene.json`. Read `zapframe docs audio` first.
 
 - Music: `ambient` (drones, pads, arps) or `chiptune` (pulse, triangle, noise) from the answers;
   pick root and mode for the mood (minor and dorian for melancholy, lydian for wonder, major for
-  joy). Tempo follows the loop length when the scene loops.
+  joy). Tempo follows the loop length when the scene loops. When the mood changes at a cut, add
+  `music.sections` (`start_s` at the cut, then only the fields that change) instead of earshot
+  beds as melodic voices; boundaries crossfade over `crossfade_s`.
 - Ambience: short concrete descriptions ("crackling campfire, close, no wind") over the right time
   span; they are made by earshot (or a procedural fallback) and cached.
 - Cues: a sound for each visual event the viewer should hear (impact, door, splash) at its time.

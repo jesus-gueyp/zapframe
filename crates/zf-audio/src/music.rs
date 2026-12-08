@@ -7,6 +7,8 @@
 
 use crate::{Rng, SR, Stereo, samples};
 use std::f64::consts::{PI, TAU};
+#[cfg(test)]
+use zf_scene::MusicSection;
 use zf_scene::{Mode, Music, MusicStyle, root_semitone};
 
 /// Peak of the finished clip (about -2 dBFS); the mixer normalizes the loudness later.
@@ -15,14 +17,15 @@ const PEAK: f32 = 0.8;
 const DEFAULT_ROOT: u8 = 9;
 
 /// The effective tempo in beats per minute: `m.tempo_bpm`, or 72 (ambient) / 120 (chiptune). In a
-/// loop it snaps so a whole number of 4/4 bars fills `duration_s`.
+/// loop it snaps so a whole number of 4/4 bars fills `duration_s` (not with `sections`: each
+/// section keeps its written tempo and the crossfades carry the seams).
 pub fn tempo(m: &Music, duration_s: f64, looped: bool) -> f64 {
     let default = match m.style {
         MusicStyle::Ambient => 72.0,
         MusicStyle::Chiptune => 120.0,
     };
     let bpm = m.tempo_bpm.unwrap_or(default).clamp(20.0, 400.0);
-    if looped && duration_s > 0.0 {
+    if looped && duration_s > 0.0 && m.sections.is_empty() {
         let bars = (duration_s * bpm / 240.0).round().max(1.0);
         bars * 240.0 / duration_s
     } else {
@@ -31,18 +34,109 @@ pub fn tempo(m: &Music, duration_s: f64, looped: bool) -> f64 {
 }
 
 /// The music of `m` for a clip of `duration_s` seconds, seeded by the scene `seed`. Exactly
-/// `samples(duration_s)` samples long; with `looped`, its end flows into its start.
+/// `samples(duration_s)` samples long; with `looped`, its end flows into its start. With
+/// `sections`, each section is its own piece and the boundaries crossfade (see [`sections`]).
 pub fn render(m: &Music, seed: u32, duration_s: f64, looped: bool) -> Stereo {
     let len = samples(duration_s);
     if len == 0 {
         return Stereo::silence(0);
     }
+    if !m.sections.is_empty() {
+        return sections(m, seed, len, looped);
+    }
     let plan = Plan::new(m, seed, duration_s, looped);
-    let mut out = match m.style {
-        MusicStyle::Ambient => ambient(&plan, seed),
-        MusicStyle::Chiptune => chiptune(&plan, seed),
-    };
+    let mut out = voices(m.style, &plan, seed);
     out.fit(len, looped);
+    finish(&mut out, looped);
+    out
+}
+
+fn voices(style: MusicStyle, plan: &Plan, seed: u32) -> Stereo {
+    match style {
+        MusicStyle::Ambient => ambient(plan, seed),
+        MusicStyle::Chiptune => chiptune(plan, seed),
+    }
+}
+
+/// The seed of piece `k` of a music with sections (piece 0 plays before the first section).
+fn piece_seed(seed: u32, k: usize) -> u32 {
+    seed.wrapping_add((k as u32).wrapping_mul(0x9E37_79B9))
+}
+
+/// Music with sections, `len` samples long. Piece 0 (the music's own fields) plays from 0, piece
+/// `k` from section `k - 1`'s start. Each piece is written over its span plus half a crossfade on
+/// either side, scaled to the same peak and then to its `gain_db` relative to the music's, and
+/// faded with equal-power curves across each boundary. In a loop the timeline is a circle: the
+/// last piece crossfades into piece 0 across the seam, and the samples written before 0 or past
+/// the end land on the other side of it. Without a loop piece 0 starts at 0 and the last piece
+/// closes on its root and fades out like music without sections.
+fn sections(m: &Music, seed: u32, len: usize, looped: bool) -> Stereo {
+    let mut pieces = vec![(0usize, m.base())];
+    for (i, s) in m.sections.iter().enumerate() {
+        let at = samples(s.start_s).min(len);
+        pieces.push((at, m.section_music(i)));
+    }
+    let n = pieces.len();
+    let span = |k: usize| {
+        let end = if k + 1 < n { pieces[k + 1].0 } else { len };
+        end.saturating_sub(pieces[k].0)
+    };
+    let want = samples(m.crossfade());
+    // xf[k]: the crossfade into piece k (xf[0] is the loop seam, none without a loop), never
+    // longer than the piece before or the piece itself.
+    let xf: Vec<usize> = (0..n)
+        .map(|k| {
+            let prev = if k == 0 { n - 1 } else { k - 1 };
+            if k == 0 && !looped {
+                0
+            } else {
+                want.min(span(prev)).min(span(k))
+            }
+        })
+        .collect();
+    let mut out = Stereo::silence(len);
+    for (k, (at, music)) in pieces.iter().enumerate() {
+        let fade_in = xf[k];
+        let fade_out = if k + 1 < n { xf[k + 1] } else { xf[0] };
+        let from = *at as i64 - (fade_in / 2) as i64;
+        let n_k = span(k) + fade_in / 2 + fade_out.div_ceil(2);
+        if n_k == 0 {
+            continue;
+        }
+        let closes = !looped && k + 1 == n;
+        let seed_k = piece_seed(seed, k);
+        let plan = Plan::with_len(music, seed_k, n_k, closes);
+        let mut piece = voices(music.style, &plan, seed_k);
+        piece.fit(n_k, false);
+        let peak = piece.peak();
+        let g = if peak > 1e-9 {
+            PEAK / peak * crate::db_to_gain(music.gain_db - m.gain_db)
+        } else {
+            0.0
+        };
+        for i in 0..n_k {
+            let mut e = 1.0;
+            if i < fade_in {
+                e *= ((i as f64 + 0.5) / fade_in as f64 * PI / 2.0).sin();
+            }
+            // The mirror of the next piece's fade-in, so the two sum to constant power.
+            let left = n_k - i;
+            if left <= fade_out {
+                e *= ((left as f64 - 0.5) / fade_out as f64 * PI / 2.0).sin();
+            }
+            let t = from + i as i64;
+            let j = if looped {
+                t.rem_euclid(len as i64) as usize
+            } else if (0..len as i64).contains(&t) {
+                t as usize
+            } else {
+                continue;
+            };
+            let gain = g * e as f32;
+            out.l[j] += piece.l[i] * gain;
+            out.r[j] += piece.r[i] * gain;
+        }
+    }
     finish(&mut out, looped);
     out
 }
@@ -53,7 +147,10 @@ pub fn render(m: &Music, seed: u32, duration_s: f64, looped: bool) -> Stereo {
 /// Everything the voices share: timing, key and chord progression.
 struct Plan {
     len: usize,
+    /// The piece is periodic: its end flows into its start (drone and filter included).
     looped: bool,
+    /// The last bar resolves to the root (a clip that ends).
+    closes: bool,
     /// MIDI note of the tonic in the octave starting at C3.
     tonic: i32,
     scale: [i32; 7],
@@ -98,9 +195,28 @@ impl Plan {
         Plan {
             len,
             looped,
+            closes: !looped,
             tonic: 48 + i32::from(semi),
             scale: scale_of(m.mode),
             bars,
+            bar,
+            prog: progression(&mut rng, m.mode),
+        }
+    }
+
+    /// A piece of `len` samples that does not loop by itself, at its written tempo; `closes`
+    /// makes its last bar resolve to the root.
+    fn with_len(m: &Music, seed: u32, len: usize, closes: bool) -> Plan {
+        let bar = sr() * 240.0 / tempo(m, 0.0, false);
+        let semi = root_semitone(&m.root).unwrap_or(DEFAULT_ROOT);
+        let mut rng = Rng::new(seed, 0);
+        Plan {
+            len,
+            looped: false,
+            closes,
+            tonic: 48 + i32::from(semi),
+            scale: scale_of(m.mode),
+            bars: ((len as f64 / bar).ceil() as usize).max(1),
             bar,
             prog: progression(&mut rng, m.mode),
         }
@@ -114,7 +230,7 @@ impl Plan {
     /// Chord degree of `bar`: the progression, resolving to the root in the last bar of a clip
     /// that does not loop.
     fn degree(&self, bar: usize) -> i32 {
-        if !self.looped && bar + 1 == self.bars {
+        if self.closes && bar + 1 == self.bars {
             0
         } else {
             self.prog[bar % self.prog.len()]
@@ -408,7 +524,7 @@ fn plucks(plan: &Plan, rng: &mut Rng) -> Stereo {
             c[1] + 24,
             c[2] + 24,
         ];
-        let closing = !plan.looped && b + 1 == plan.bars;
+        let closing = plan.closes && b + 1 == plan.bars;
         for s in 0..8 {
             let play = (b == 0 && s == 0) || rng.f64() < 0.4;
             let r = rng.f64();
@@ -645,7 +761,7 @@ fn chiptune(plan: &Plan, seed: u32) -> Stereo {
     };
 
     for b in 0..plan.bars {
-        let last = !plan.looped && b + 1 == plan.bars;
+        let last = plan.closes && b + 1 == plan.bars;
         let c = plan.chord(b);
         let at = |step: usize| plan.start(b, step);
         let dur = |step: usize, len: usize| ((at(step + len) - at(step)) as f64 * 0.9) as usize;
@@ -711,7 +827,112 @@ mod tests {
             mode,
             tempo_bpm,
             gain_db: -10.0,
+            sections: Vec::new(),
+            crossfade_s: None,
         }
+    }
+
+    fn section(start_s: f64) -> MusicSection {
+        MusicSection {
+            start_s,
+            style: None,
+            root: None,
+            mode: None,
+            tempo_bpm: None,
+            gain_db: None,
+        }
+    }
+
+    /// Ambient A minor, then chiptune C major from 3 s.
+    fn two_moods() -> Music {
+        let mut m = music(MusicStyle::Ambient, Mode::Minor, None);
+        m.sections.push(MusicSection {
+            style: Some(MusicStyle::Chiptune),
+            root: Some("C".into()),
+            mode: Some(Mode::Major),
+            ..section(3.0)
+        });
+        m
+    }
+
+    fn window_rms(s: &Stereo, from_s: f64, to_s: f64) -> f32 {
+        let (a, b) = (samples(from_s), samples(to_s));
+        let sum: f32 = s.l[a..b].iter().chain(&s.r[a..b]).map(|v| v * v).sum();
+        (sum / (2 * (b - a)) as f32).sqrt()
+    }
+
+    #[test]
+    fn sections_keep_the_length_are_seeded_and_change_the_music() {
+        let m = two_moods();
+        for looped in [false, true] {
+            for d in [4.0, 7.3] {
+                let s = render(&m, 3, d, looped);
+                assert_eq!(s.len(), samples(d), "looped={looped} d={d}");
+                assert_eq!(s, render(&m, 3, d, looped), "same seed, same music");
+                assert_ne!(s, render(&m, 4, d, looped), "another seed differs");
+                assert!(s.peak() <= 0.9, "peak {}", s.peak());
+            }
+        }
+        // Before the boundary's crossfade it is the ambient piece (up to the overall level);
+        // after it, something else.
+        let plain = render(&m.base(), 3, 8.0, false);
+        let both = render(&m, 3, 8.0, false);
+        let corr = |a: &Stereo, b: &Stereo, from: f64, to: f64| {
+            let (i, j) = (samples(from), samples(to));
+            let dot: f32 = (i..j).map(|k| a.l[k] * b.l[k]).sum();
+            let na: f32 = (i..j).map(|k| a.l[k] * a.l[k]).sum::<f32>().sqrt();
+            let nb: f32 = (i..j).map(|k| b.l[k] * b.l[k]).sum::<f32>().sqrt();
+            dot / (na * nb).max(1e-9)
+        };
+        assert!(
+            corr(&plain, &both, 0.5, 2.4) > 0.99,
+            "first section is the base music"
+        );
+        assert!(
+            corr(&plain, &both, 4.0, 6.5) < 0.5,
+            "second section is new music"
+        );
+    }
+
+    #[test]
+    fn a_section_boundary_has_no_click_and_its_gain_sets_its_level() {
+        let mut m = two_moods();
+        m.sections[0].style = None;
+        m.sections[0].gain_db = Some(-30.0);
+        let s = render(&m, 5, 8.0, false);
+        let before = window_rms(&s, 0.5, 2.4);
+        let after = window_rms(&s, 4.0, 6.5);
+        assert!(after < before * 0.1, "before {before} after {after}");
+        // The crossfade spans 2.5..3.5 s: no sample step there larger than anywhere in the body.
+        let body = max_jump(&s.l[samples(0.5)..samples(2.4)]);
+        let seam = max_jump(&s.l[samples(2.4)..samples(3.6)]);
+        assert!(seam <= body * 1.5, "seam {seam} body {body}");
+    }
+
+    #[test]
+    fn a_looping_scene_with_sections_flows_from_its_last_section_into_its_first() {
+        let m = two_moods();
+        let s = render(&m, 9, 8.0, true);
+        for ch in [&s.l, &s.r] {
+            let jump = (ch[ch.len() - 1] - ch[0]).abs();
+            assert!(jump <= max_jump(ch), "seam jump {jump}");
+        }
+        // The seam is a crossfade, not a fade to silence.
+        assert!(window_rms(&s, 7.9, 8.0) > 0.01 && window_rms(&s, 0.0, 0.1) > 0.01);
+        // The last section's music is still sounding into the start: the start differs from the
+        // same music without the loop.
+        let open = render(&m, 9, 8.0, false);
+        assert_ne!(&s.l[..samples(0.3)], &open.l[..samples(0.3)]);
+    }
+
+    #[test]
+    fn crossfades_never_run_longer_than_a_section() {
+        let mut m = two_moods();
+        m.crossfade_s = Some(4.0);
+        m.sections.push(section(3.4));
+        let s = render(&m, 1, 6.0, true);
+        assert_eq!(s.len(), samples(6.0));
+        assert!(s.l.iter().all(|v| v.is_finite()));
     }
 
     const STYLES: [MusicStyle; 2] = [MusicStyle::Ambient, MusicStyle::Chiptune];
@@ -826,6 +1047,43 @@ mod tests {
             assert!(tail < body, "{style:?} tail {tail} body {body}");
         }
     }
+
+    /// FNV-1a 64 over the sample bits of both channels.
+    fn hash(s: &Stereo) -> u64 {
+        s.l.iter()
+            .chain(&s.r)
+            .flat_map(|v| v.to_bits().to_le_bytes())
+            .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
+
+    /// Music without `sections` must stay bit-identical to the output before sections existed
+    /// (hashes taken on that code, on macOS: `sin`/`exp`/`powf` come from the platform's libm, so
+    /// the last bits may differ on other systems).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn music_without_sections_is_pinned() {
+        let cases = [
+            (MusicStyle::Ambient, Mode::Minor, false),
+            (MusicStyle::Ambient, Mode::Lydian, true),
+            (MusicStyle::Chiptune, Mode::Major, false),
+            (MusicStyle::Chiptune, Mode::Dorian, true),
+        ];
+        let got: Vec<u64> = cases
+            .iter()
+            .map(|&(style, mode, looped)| hash(&render(&music(style, mode, None), 7, 5.5, looped)))
+            .collect();
+        assert_eq!(got, PINNED, "{got:#018x?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    const PINNED: [u64; 4] = [
+        0xabd0_0c40_c1c9_ecb8,
+        0x7f0d_7c49_3635_feb2,
+        0x49b5_2131_ec65_a54f,
+        0x81b1_1631_85ab_34f4,
+    ];
 
     fn write_wav(path: &std::path::Path, s: &Stereo) {
         let data = (s.len() * 4) as u32;
