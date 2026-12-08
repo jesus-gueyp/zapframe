@@ -564,6 +564,14 @@ fn peak(m: &Stereo, a: f64, b: f64) -> f32 {
         .fold(0.0f32, |p, v| p.max(v.abs()))
 }
 
+/// RMS level of the mix between `a` and `b` seconds: unlike the peak, the loudness limiter barely
+/// moves it.
+fn rms(m: &Stereo, a: f64, b: f64) -> f32 {
+    let (i, j) = ((a * SR as f64) as usize, (b * SR as f64) as usize);
+    let sum: f32 = m.l[i..j].iter().chain(&m.r[i..j]).map(|v| v * v).sum();
+    (sum / (2 * (j - i)) as f32).sqrt()
+}
+
 #[test]
 fn auto_beds_play_only_inside_their_layer_window() {
     let dir = tempfile::tempdir().unwrap();
@@ -586,5 +594,5 @@ fn auto_beds_play_only_inside_their_layer_window() {
     s.layers = vec![fire(serde_json::json!({ "start_s": 3.0, "fade_s": 1.0 }))];
     let (m, _) = build(&s, &opts(dir.path())).unwrap().data;
     assert_eq!(peak(&m, 0.0, 2.95), 0.0, "the bed plays before start_s");
-    assert!(peak(&m, 3.0, 3.3) < peak(&m, 4.5, 5.0) * 0.6, "no fade in");
+    assert!(rms(&m, 3.0, 3.3) < rms(&m, 4.5, 5.0) * 0.5, "no fade in");
 }
