@@ -41,7 +41,7 @@ pub fn measure(s: &Stereo) -> Loudness {
 /// Normalize `s` in place to [`TARGET_LUFS`] with true peaks at or below [`CEILING_DBTP`], and
 /// return the result's loudness. Fails on a silent buffer.
 pub fn normalize(s: &mut Stereo) -> Result<Loudness, Issue> {
-    let mut l = measure(s);
+    let l = measure(s);
     if !l.integrated_lufs.is_finite() {
         return Err(Issue::new(
             "audio.silent",
@@ -50,18 +50,51 @@ pub fn normalize(s: &mut Stereo) -> Result<Loudness, Issue> {
             "Add music, ambience, cues or voice to `audio`, or remove the `audio` block.",
         ));
     }
-    for _ in 0..6 {
-        let g = db_to_gain(TARGET_LUFS - l.integrated_lufs);
-        for v in s.l.iter_mut().chain(s.r.iter_mut()) {
-            *v *= g;
-        }
-        limit(s, CEILING_DBTP);
-        l = measure(s);
-        if (l.integrated_lufs - TARGET_LUFS).abs() < 0.2 {
-            break;
+    Ok(reach_target(s, CEILING_DBTP))
+}
+
+/// Release of the limiter: long enough not to pump a mix.
+const RELEASE_S: f64 = 0.08;
+/// Release for sparse sharp transients (fire crackle, clicks): with [`RELEASE_S`] every click holds
+/// the whole mix down, so the gain loop cannot reach the target.
+const TRANSIENT_RELEASE_S: f64 = 0.005;
+
+/// Gain toward [`TARGET_LUFS`] and limit to `ceiling_dbtp`, repeated until the loudness is within
+/// 0.2 LU of the target (limited first, so peaks over the ceiling never pass unlimited). When the slow limiter holds the mix down, a pass with the transient
+/// release follows.
+fn reach_target(s: &mut Stereo, ceiling_dbtp: f64) -> Loudness {
+    limit(s, ceiling_dbtp, RELEASE_S);
+    let mut l = measure(s);
+    for release in [RELEASE_S, TRANSIENT_RELEASE_S] {
+        for _ in 0..6 {
+            if (l.integrated_lufs - TARGET_LUFS).abs() < 0.2 {
+                return l;
+            }
+            let g = db_to_gain(TARGET_LUFS - l.integrated_lufs);
+            for v in s.l.iter_mut().chain(s.r.iter_mut()) {
+                *v *= g;
+            }
+            limit(s, ceiling_dbtp, release);
+            l = measure(s);
         }
     }
-    Ok(l)
+    l
+}
+
+/// Warning when the delivered mix ends more than 0.5 LU under [`TARGET_LUFS`]: its peaks leave
+/// no room under the ceiling (`verify` fails under -16 LUFS).
+pub fn short_of_target(l: &Loudness) -> Option<Issue> {
+    (l.integrated_lufs < TARGET_LUFS - 0.5).then(|| {
+        Issue::new(
+            "audio.loudness_short",
+            "/audio",
+            format!(
+                "the mix reaches only {:.1} LUFS (target {TARGET_LUFS}): its peaks leave no room under the {CEILING_DBTP} dBTP ceiling",
+                l.integrated_lufs
+            ),
+            "Add a steadier layer (ambience or music), or raise `auto.gain_db` or the quiet parts' `gain_db`.",
+        )
+    })
 }
 
 /// Bitrate of the AAC round trip in [`aac_safe`]: the social profile, the lowest bitrate whose
@@ -123,7 +156,8 @@ pub fn aac_safe(s: &mut Stereo) -> Result<Loudness, Issue> {
         match aac_true_peak(s)? {
             Some(tp) if tp > AAC_MAX_DBTP => {
                 ceiling -= tp - AAC_MAX_DBTP + 0.1;
-                limit(s, ceiling);
+                // The lower ceiling costs loudness: bring it back up under that ceiling.
+                reach_target(s, ceiling);
             }
             _ => break,
         }
@@ -181,8 +215,8 @@ fn true_peaks(s: &Stereo) -> Vec<f32> {
 }
 
 /// Look-ahead limiter: the gain is at most `ceiling / peak` at every peak, reaches it over a 2 ms
-/// ramp before the peak and recovers over about 80 ms.
-fn limit(s: &mut Stereo, ceiling_dbtp: f64) {
+/// ramp before the peak and recovers over about `release_s`.
+fn limit(s: &mut Stereo, ceiling_dbtp: f64, release_s: f64) {
     let ceil = db_to_gain(ceiling_dbtp);
     let tp = true_peaks(s);
     if tp.iter().all(|&p| p <= ceil) {
@@ -216,12 +250,13 @@ fn limit(s: &mut Stereo, ceiling_dbtp: f64) {
             sum -= f64::from(m[i - w]);
         }
         let count = (i + 1).min(w) as f64;
-        // Before the window fills, pad with unity gain on the left.
-        let pad = (w as f64 - count).max(0.0);
+        // Before the window fills, pad on the left with m[0], the strictest gain of the first
+        // window: unity there would let a transient at the very start through.
+        let pad = (w as f64 - count).max(0.0) * f64::from(m[0]);
         g[i] = ((sum + pad) / w as f64) as f32;
     }
     // Release: the gain may fall at once (it is already ramped) but rises slowly.
-    let rel = 1.0 - (-1.0 / (0.08 * f64::from(SR))).exp() as f32;
+    let rel = 1.0 - (-1.0 / (release_s * f64::from(SR))).exp() as f32;
     let mut cur = 1.0_f32;
     for (i, gi) in g.iter().enumerate() {
         cur = if *gi < cur {
@@ -309,5 +344,71 @@ mod tests {
         assert!(tp <= AAC_MAX_DBTP + 0.05, "true peak after AAC {tp}");
         let l = measure(&s).integrated_lufs;
         assert!((-16.0..=-14.0).contains(&l), "loudness {l}");
+    }
+
+    /// Fire crackle: sparse, very sharp clicks over a faint hiss (issue #23).
+    fn crackle(seconds: f64) -> Stereo {
+        let n = crate::samples(seconds);
+        let mut rng = 0x2545_f491_u32;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            f64::from(rng) / f64::from(u32::MAX)
+        };
+        let mut m = vec![0.0_f32; n];
+        for v in m.iter_mut() {
+            *v = 0.004 * (next() as f32 * 2.0 - 1.0);
+        }
+        let mut i = 0;
+        while i < n {
+            let amp = 0.3 + 0.7 * next() as f32;
+            let sign = if next() < 0.5 { -1.0 } else { 1.0 };
+            for k in 0..96.min(n - i) {
+                let decay = (-(k as f32) / 12.0).exp();
+                let ring = if k % 2 == 0 { 1.0 } else { -0.8 };
+                m[i + k] += sign * amp * decay * ring;
+            }
+            i += 600 + (next() * 4000.0) as usize;
+        }
+        Stereo::from_mono(&m)
+    }
+
+    #[test]
+    fn a_mix_short_of_the_target_warns_with_a_hint() {
+        let l = |lufs| Loudness {
+            integrated_lufs: lufs,
+            true_peak_dbtp: -1.5,
+        };
+        let w = short_of_target(&l(-16.4)).unwrap();
+        assert_eq!(w.code, "audio.loudness_short");
+        assert!(w.message.contains("-16.4"), "{}", w.message);
+        assert!(w.hint.contains("ambience"), "{}", w.hint);
+        assert!(short_of_target(&l(-15.3)).is_none());
+    }
+
+    #[test]
+    fn a_click_on_the_first_sample_is_limited() {
+        let mut s = tone(220.0, 0.05, 1.0);
+        s.l[0] = 0.95;
+        s.r[0] = 0.95;
+        limit(&mut s, CEILING_DBTP, RELEASE_S);
+        assert!(s.l[0] <= db_to_gain(CEILING_DBTP) + 1e-6, "{}", s.l[0]);
+    }
+
+    #[test]
+    fn crackle_reaches_the_target_after_aac() {
+        if zf_export::find_ffmpeg().is_err() {
+            return;
+        }
+        let mut s = crackle(8.0);
+        normalize(&mut s).unwrap();
+        let l = aac_safe(&mut s).unwrap();
+        let tp = aac_true_peak(&s).unwrap().unwrap();
+        assert!(tp <= AAC_MAX_DBTP + 0.05, "true peak after AAC {tp}");
+        assert!(
+            (l.integrated_lufs - TARGET_LUFS).abs() < 0.5,
+            "loudness {l:?}"
+        );
     }
 }
