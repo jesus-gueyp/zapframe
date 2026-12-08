@@ -16,16 +16,20 @@ use zf_core::Issue;
 pub const BG_TOLERANCE: f64 = 0.08;
 /// A target cell is opaque when at least this share of its source area is subject.
 pub const COVERAGE_THRESHOLD: f64 = 0.5;
-/// Largest target height in cells.
-pub const MAX_HEIGHT: usize = 256;
-/// Largest target width in cells.
-pub const MAX_WIDTH: usize = 512;
+/// Largest target height in cells: the height of the tallest canvas (540x960), so a reference can
+/// become a full-screen background.
+pub const MAX_HEIGHT: usize = 960;
+/// Largest target width in cells: the width of the widest canvas (540x960).
+pub const MAX_WIDTH: usize = 540;
 /// Chroma under which a colour is neutral (no hue) when grouping materials.
 const NEUTRAL_CHROMA: f64 = 0.03;
 /// Hue gap in degrees that separates two materials.
 const HUE_GAP: f64 = 25.0;
 /// Legend characters handed out in order, after `.` for transparent.
-const LEGEND_CHARS: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/// The digits and letters come first, so a sprite of up to 62 colours keeps the legend it always had;
+/// the symbols after them let a full-screen import use a whole 64-colour palette.
+const LEGEND_CHARS: &str =
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&*+-:;<=>?@^_|~";
 
 /// A decoded image: row-major straight-alpha sRGB.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -664,7 +668,9 @@ fn import_with(
             "sprite.import.height",
             "--height",
             format!("height {} is outside 1..{MAX_HEIGHT}", opts.height),
-            format!("Pass --height between 1 and {MAX_HEIGHT} cells."),
+            format!(
+                "Pass --height between 1 and {MAX_HEIGHT} cells: 60 to 160 for a character, up to {MAX_HEIGHT} (the 540x960 canvas) for a full-screen background."
+            ),
         ));
     }
     if opts.colors == Some(0) {
@@ -719,8 +725,10 @@ fn import_with(
         return Err(fail(
             "sprite.import.width",
             "--height",
-            format!("the subject would be {w} cells wide (limit {MAX_WIDTH})"),
-            "Use a smaller --height or a reference with a less extreme aspect ratio.",
+            format!("the subject would be {w} cells wide (limit {MAX_WIDTH}, the widest canvas)"),
+            format!(
+                "Use a smaller --height, or crop the reference so the subject is at most {MAX_WIDTH} cells wide at that height."
+            ),
         ));
     }
     let mut px = pixelize(&crop, &cmask, w, h);

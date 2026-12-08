@@ -439,3 +439,41 @@ fn import_output_is_unchanged_by_the_shared_palette_pipeline() {
         assert_eq!(got, want, "{args:?}");
     }
 }
+
+/// A 540x960 landscape: a sky gradient over green hills, every pixel a full-screen backdrop.
+fn landscape(w: u32, h: u32) -> RgbImage {
+    RgbImage::from_fn(w, h, |x, y| {
+        let hill = h as f64 * 0.6 + 40.0 * (x as f64 / 60.0).sin();
+        if (y as f64) < hill {
+            let t = y as f64 / hill;
+            Rgb([(30.0 + 200.0 * t) as u8, (60.0 + 150.0 * t) as u8, 200])
+        } else {
+            Rgb([40, (120.0 + 60.0 * ((x + y) % 7) as f64 / 7.0) as u8, 50])
+        }
+    })
+}
+
+#[test]
+fn imports_a_full_screen_background_up_to_960_cells_high() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = save_png(dir.path(), &landscape(540, 960));
+    let args = ["--height", "960", "--bg", "none", "--outline", "none"];
+    let (_, a) = import_args(dir.path(), &img, &args);
+    assert_eq!(a.code, 0, "{}", a.v);
+    assert_eq!(a.v["data"]["width"], 540);
+    assert_eq!(a.v["data"]["height"], 960);
+    let g = grid(&a.sprite);
+    assert_eq!(g.len(), 960);
+    assert!(g.iter().all(|r| r.chars().count() == 540));
+    let (_, b) = import_args(dir.path(), &img, &args);
+    assert_eq!(a.sprite, b.sprite, "deterministic");
+
+    // Over 960 cells high, or wider than the 540 px canvas, is refused with the limits in the hint.
+    let (_, r) = import_args(dir.path(), &img, &["--height", "961", "--bg", "none"]);
+    assert_eq!(r.v["errors"][0]["code"], "sprite.import.height");
+    assert!(r.v["errors"][0]["hint"].as_str().unwrap().contains("960"));
+    let wide = save_png(dir.path(), &landscape(600, 300));
+    let (_, r) = import_args(dir.path(), &wide, &["--height", "300", "--bg", "none"]);
+    assert_eq!(r.v["errors"][0]["code"], "sprite.import.width");
+    assert!(r.v["errors"][0]["hint"].as_str().unwrap().contains("540"));
+}

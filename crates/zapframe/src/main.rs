@@ -188,7 +188,9 @@ enum SpriteCommand {
         /// Scene whose `palette` the colours are mapped to.
         #[arg(long)]
         scene: PathBuf,
-        /// Subject height in cells, 1 to 256 (the outline adds 2).
+        /// Subject height in cells, 1 to 960 (the outline adds 2), at most 540 cells wide: 60 to 160
+        /// for a character, up to 960 for a full-screen background of the 540x960 canvas (use
+        /// `--bg none --outline none` for a backdrop).
         #[arg(long)]
         height: usize,
         /// Output JSON file with one sprite object.
@@ -249,7 +251,7 @@ enum SpriteCommand {
         /// End of the range to analyse, in seconds (default: the end of the video).
         #[arg(long)]
         end: Option<f64>,
-        /// Height in cells of the tallest key pose, 1 to 256 (the outline adds 2); the other poses
+        /// Height in cells of the tallest key pose, 1 to 960 (the outline adds 2); the other poses
         /// keep the same scale.
         #[arg(long, default_value_t = 48)]
         height: usize,

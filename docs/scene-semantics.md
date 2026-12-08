@@ -870,8 +870,9 @@ What it does, in order:
    plain white, grey or flat-colour ground goes, while a ground-coloured area inside the subject that the border cannot
    reach stays. `--bg #rrggbb` removes that colour everywhere (same 0.08 tolerance, holes included); `--bg none` keeps every
    opaque pixel. A gradient or photographic background does not flood cleanly: cut it out first or use alpha.
-2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 256, the outline adds 2),
-   keeping the aspect. Each cell is the area average of the source pixels under it in linear light, subject pixels only;
+2. **Crop and pixelize.** The subject's bounding box is scaled to `--height` cells (1 to 960, the outline adds 2),
+   keeping the aspect; the result is at most 540 cells wide (`sprite.import.width` otherwise). These are the sizes of
+   the largest canvas (540x960), so a reference can become a full-screen background (see Full-screen backgrounds). Each cell is the area average of the source pixels under it in linear light, subject pixels only;
    the cell is opaque when at least half of its area is subject. No dithering anywhere.
 3. **Colours.** `--colors N` first reduces the subject to at most N colours (deterministic k-means in OKLab), which gives clean
    clusters; every colour then maps to the nearest scene-palette colour in OKLab. The result can use fewer colours than N
@@ -894,6 +895,14 @@ What it does, in order:
 filling the frame and fully visible (no cropped paws or tail), even lighting, no motion blur. Stylised illustrations
 with flat colours import far better than photographs: for a photo, use `--colors 6` to `10`. Illustrations or photos with
 a cast shadow on the ground leave the shadow in the subject; crop or paint it out first.
+
+**Full-screen backgrounds.** A landscape reference imports at the canvas size: `--height 480` on the 270x480 canvas,
+`--height 960` on 540x960, with `--bg none --outline none` (the whole picture is the subject, and a backdrop has no
+outline). It writes one sprite as big as the frame (a 540x960 import takes well under a second); place it with a
+`sprite_instance` at `x: 0, y: <canvas height>` (anchor `bottom_left`) and `lit: false` when it is a far backdrop.
+Up to 81 colours get a legend character (digits, letters, then `!#$%&*+-:;<=>?@^_|~`), so a 64-colour palette fits;
+use `--colors 16` to `32` for clean clusters. Repaint the result by hand, or draw the backdrop directly with
+painterly fills (see Painterly fills), which keep it editable.
 
 **Heights.** Use the ranges of Sizes: 60 to 90 px for a character in its environment, 120 to 160 for a close-up
 focal subject, 30 to 50 for secondary characters. Import at the final height, not larger: scaling by hand later
