@@ -1,0 +1,1502 @@
+{
+ "version": 0,
+ "name": "painterly",
+ "seed": 7,
+ "canvas": {
+  "internal_w": 540,
+  "internal_h": 960,
+  "scale": 2,
+  "fps": 30,
+  "duration_s": 6,
+  "loop": true
+ },
+ "palette": [
+  "#1b1d3a",
+  "#2d3561",
+  "#4d5d8f",
+  "#8d86b0",
+  "#d9a48c",
+  "#f2c894",
+  "#fbe3b0",
+  "#2a2c4e",
+  "#3b4170",
+  "#56608f",
+  "#7b84ad",
+  "#14261f",
+  "#1f3a2a",
+  "#2f5536",
+  "#4a7340",
+  "#77994f",
+  "#1d2f1c",
+  "#2e4a26",
+  "#4a6b2f",
+  "#6f8f3a",
+  "#a3b24c",
+  "#2a2630",
+  "#4a4450",
+  "#716a72",
+  "#a39a9a",
+  "#3a2418",
+  "#5e3a22",
+  "#8a5a32",
+  "#b88350",
+  "#5a3428",
+  "#8e5a3e",
+  "#c4865e",
+  "#eab48a",
+  "#4a1a2a",
+  "#7a2834",
+  "#b03c3c",
+  "#e06a4a",
+  "#1e1420",
+  "#3c2430",
+  "#5e3a3a",
+  "#120c16",
+  "#f0e8d8"
+ ],
+ "layers": [
+  {
+   "type": "sprite_instance",
+   "id": "sky",
+   "sprite": "sky",
+   "x": 0,
+   "y": 620,
+   "lit": false
+  },
+  {
+   "type": "sprite_instance",
+   "id": "mountains",
+   "sprite": "mountains",
+   "x": 0,
+   "y": 700,
+   "lit": false,
+   "depth": 0.3
+  },
+  {
+   "type": "sprite_instance",
+   "id": "hills",
+   "sprite": "hills",
+   "x": 0,
+   "y": 760,
+   "lit": false
+  },
+  {
+   "type": "sprite_instance",
+   "id": "ground",
+   "sprite": "ground",
+   "x": 0,
+   "y": 960,
+   "lit": false
+  },
+  {
+   "type": "sprite_instance",
+   "id": "wanderer",
+   "sprite": "wanderer",
+   "x": 300,
+   "y": 880,
+   "lit": true,
+   "normals": "flat",
+   "motions": [
+    {
+     "type": "sway",
+     "bone": "head",
+     "amplitude_deg": 2,
+     "period_s": 3
+    },
+    {
+     "type": "sway",
+     "bone": "arm_r",
+     "amplitude_deg": 5,
+     "period_s": 3,
+     "phase": 0.25
+    },
+    {
+     "type": "sway",
+     "bone": "arm_l",
+     "amplitude_deg": 4,
+     "period_s": 3,
+     "phase": 0.75
+    },
+    {
+     "type": "follow",
+     "bone": "hair_back",
+     "lag_s": 0.3,
+     "damping": 0.5
+    }
+   ]
+  }
+ ],
+ "lights": [
+  {
+   "type": "ambient",
+   "id": "sky-fill",
+   "color": 3,
+   "strength": 0.55
+  },
+  {
+   "type": "directional",
+   "id": "sun",
+   "dir": [
+    0.6,
+    -0.5,
+    0.6
+   ],
+   "color": 6,
+   "strength": 0.6
+  }
+ ],
+ "sprites": [
+  {
+   "id": "sky",
+   "size": [
+    540,
+    620
+   ],
+   "materials": {
+    "sky": {
+     "ramp": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+     ]
+    }
+   },
+   "legend": {
+    ".": null
+   },
+   "fills": [
+    {
+     "type": "gradient",
+     "material": "sky",
+     "from": [
+      400,
+      520
+     ],
+     "to": [
+      330,
+      -40
+     ],
+     "radial": true,
+     "shades": [
+      6,
+      0
+     ],
+     "dither": "bayer8"
+    },
+    {
+     "type": "ellipse",
+     "material": "sky",
+     "center": [
+      400,
+      470
+     ],
+     "radius": [
+      34,
+      34
+     ],
+     "shades": [
+      5,
+      6
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "ellipse",
+     "material": "sky",
+     "center": [
+      130,
+      210
+     ],
+     "radius": [
+      90,
+      18
+     ],
+     "shades": [
+      2,
+      4
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 6,
+      "seed": 3,
+      "amount": 0.6
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "sky",
+     "center": [
+      205,
+      228
+     ],
+     "radius": [
+      60,
+      12
+     ],
+     "shades": [
+      2,
+      4
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 5,
+      "seed": 8,
+      "amount": 0.6
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "sky",
+     "center": [
+      470,
+      150
+     ],
+     "radius": [
+      64,
+      14
+     ],
+     "shades": [
+      1,
+      3
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 5,
+      "seed": 5,
+      "amount": 0.6
+     }
+    }
+   ]
+  },
+  {
+   "id": "mountains",
+   "size": [
+    540,
+    360
+   ],
+   "materials": {
+    "mount": {
+     "ramp": [
+      7,
+      8,
+      9,
+      10
+     ]
+    }
+   },
+   "legend": {
+    ".": null
+   },
+   "fills": [
+    {
+     "type": "polygon",
+     "material": "mount",
+     "shades": [
+      1,
+      3
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "bevel": 6,
+     "points": [
+      [
+       0,
+       150
+      ],
+      [
+       60,
+       95
+      ],
+      [
+       110,
+       120
+      ],
+      [
+       190,
+       40
+      ],
+      [
+       250,
+       105
+      ],
+      [
+       300,
+       80
+      ],
+      [
+       380,
+       150
+      ],
+      [
+       440,
+       110
+      ],
+      [
+       540,
+       170
+      ],
+      [
+       540,
+       360
+      ],
+      [
+       0,
+       360
+      ]
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 7,
+      "seed": 11,
+      "amount": 0.35
+     }
+    },
+    {
+     "type": "polygon",
+     "material": "mount",
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "bevel": 5,
+     "points": [
+      [
+       0,
+       230
+      ],
+      [
+       80,
+       170
+      ],
+      [
+       150,
+       210
+      ],
+      [
+       240,
+       150
+      ],
+      [
+       330,
+       220
+      ],
+      [
+       420,
+       175
+      ],
+      [
+       540,
+       240
+      ],
+      [
+       540,
+       360
+      ],
+      [
+       0,
+       360
+      ]
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 5,
+      "seed": 12,
+      "amount": 0.4
+     }
+    }
+   ]
+  },
+  {
+   "id": "hills",
+   "size": [
+    540,
+    300
+   ],
+   "materials": {
+    "leaf": {
+     "ramp": [
+      11,
+      12,
+      13,
+      14,
+      15
+     ]
+    },
+    "wood": {
+     "ramp": [
+      25,
+      26,
+      27,
+      28
+     ]
+    }
+   },
+   "legend": {
+    ".": null
+   },
+   "fills": [
+    {
+     "type": "polygon",
+     "material": "leaf",
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "bevel": 8,
+     "points": [
+      [
+       0,
+       170
+      ],
+      [
+       120,
+       150
+      ],
+      [
+       270,
+       175
+      ],
+      [
+       400,
+       148
+      ],
+      [
+       540,
+       165
+      ],
+      [
+       540,
+       300
+      ],
+      [
+       0,
+       300
+      ]
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 5,
+      "seed": 30,
+      "amount": 0.5
+     }
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      42,
+      146
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      91,
+      135
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      156,
+      157
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      246,
+      140
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      326,
+      156
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      416,
+      138
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "rect",
+     "material": "wood",
+     "at": [
+      490,
+      151
+     ],
+     "size": [
+      8,
+      40
+     ],
+     "radius": 2,
+     "shades": [
+      0,
+      2
+     ],
+     "light": [
+      1,
+      -1
+     ]
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      46,
+      120
+     ],
+     "radius": [
+      44,
+      40
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 21,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      95,
+      105
+     ],
+     "radius": [
+      40,
+      44
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 22,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      160,
+      135
+     ],
+     "radius": [
+      52,
+      36
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 23,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      250,
+      120
+     ],
+     "radius": [
+      38,
+      34
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 24,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      330,
+      140
+     ],
+     "radius": [
+      44,
+      30
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 25,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      420,
+      110
+     ],
+     "radius": [
+      50,
+      42
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 26,
+      "amount": 0.7
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "leaf",
+     "center": [
+      494,
+      125
+     ],
+     "radius": [
+      44,
+      40
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "leaf.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 27,
+      "amount": 0.7
+     }
+    }
+   ]
+  },
+  {
+   "id": "ground",
+   "size": [
+    540,
+    330
+   ],
+   "materials": {
+    "grass": {
+     "ramp": [
+      16,
+      17,
+      18,
+      19,
+      20
+     ]
+    },
+    "earth": {
+     "ramp": [
+      25,
+      26,
+      27,
+      28
+     ]
+    },
+    "rock": {
+     "ramp": [
+      21,
+      22,
+      23,
+      24
+     ]
+    }
+   },
+   "legend": {
+    ".": null
+   },
+   "fills": [
+    {
+     "type": "gradient",
+     "material": "grass",
+     "from": [
+      0,
+      0
+     ],
+     "to": [
+      0,
+      330
+     ],
+     "shades": [
+      1,
+      3
+     ],
+     "texture": {
+      "pattern": "foliage",
+      "scale": 4,
+      "seed": 41,
+      "amount": 0.8
+     }
+    },
+    {
+     "type": "polygon",
+     "material": "earth",
+     "light": [
+      1,
+      -1
+     ],
+     "bevel": 4,
+     "shades": [
+      0,
+      3
+     ],
+     "points": [
+      [
+       250,
+       0
+      ],
+      [
+       290,
+       0
+      ],
+      [
+       330,
+       110
+      ],
+      [
+       420,
+       330
+      ],
+      [
+       160,
+       330
+      ],
+      [
+       230,
+       110
+      ]
+     ],
+     "texture": {
+      "pattern": "wood",
+      "scale": 3,
+      "seed": 42,
+      "amount": 0.4
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "rock",
+     "center": [
+      90,
+      250
+     ],
+     "radius": [
+      44,
+      26
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "rock.0",
+     "texture": {
+      "pattern": "foliage",
+      "scale": 3,
+      "seed": 43,
+      "amount": 0.35
+     }
+    },
+    {
+     "type": "ellipse",
+     "material": "rock",
+     "center": [
+      168,
+      272
+     ],
+     "radius": [
+      20,
+      14
+     ],
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "rock.0"
+    },
+    {
+     "type": "polygon",
+     "material": "rock",
+     "light": [
+      1,
+      -1
+     ],
+     "outline": "rock.0",
+     "bevel": 3,
+     "points": [
+      [
+       450,
+       230
+      ],
+      [
+       478,
+       196
+      ],
+      [
+       510,
+       204
+      ],
+      [
+       530,
+       250
+      ],
+      [
+       446,
+       254
+      ]
+     ]
+    },
+    {
+     "type": "noise",
+     "material": "grass",
+     "region": [
+      0,
+      0,
+      540,
+      24
+     ],
+     "pattern": "foliage",
+     "scale": 2,
+     "seed": 44,
+     "shades": [
+      0,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "id": "wanderer",
+   "materials": {
+    "skin": {
+     "ramp": [
+      29,
+      30,
+      31,
+      32
+     ]
+    },
+    "cloth": {
+     "ramp": [
+      33,
+      34,
+      35,
+      36
+     ]
+    },
+    "hair": {
+     "ramp": [
+      37,
+      38,
+      39
+     ]
+    },
+    "boot": {
+     "ramp": [
+      25,
+      26
+     ]
+    }
+   },
+   "legend": {
+    ".": null,
+    "e": 40,
+    "w": 41,
+    "m": "cloth.1"
+   },
+   "details": [
+    "w"
+   ],
+   "outline": {
+    "color": 40
+   },
+   "parts": [
+    {
+     "id": "arm_l",
+     "at": [
+      6,
+      36
+     ],
+     "size": [
+      10,
+      34
+     ],
+     "fills": [
+      {
+       "type": "rect",
+       "material": "cloth",
+       "at": [
+        0,
+        0
+       ],
+       "size": [
+        10,
+        26
+       ],
+       "radius": 3,
+       "shades": [
+        0,
+        2
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      },
+      {
+       "type": "rect",
+       "material": "skin",
+       "at": [
+        1,
+        25
+       ],
+       "size": [
+        8,
+        9
+       ],
+       "radius": 3,
+       "shades": [
+        0,
+        2
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      }
+     ]
+    },
+    {
+     "id": "hair_back",
+     "at": [
+      14,
+      3
+     ],
+     "size": [
+      32,
+      36
+     ],
+     "fills": [
+      {
+       "type": "ellipse",
+       "material": "hair",
+       "center": [
+        16,
+        17
+       ],
+       "radius": [
+        15.5,
+        17
+       ],
+       "light": [
+        1,
+        -1
+       ],
+       "texture": {
+        "pattern": "wood",
+        "scale": 2,
+        "seed": 5,
+        "amount": 0.5
+       }
+      }
+     ]
+    },
+    {
+     "id": "legs",
+     "at": [
+      17,
+      72
+     ],
+     "size": [
+      26,
+      36
+     ],
+     "fills": [
+      {
+       "type": "rect",
+       "material": "cloth",
+       "at": [
+        1,
+        0
+       ],
+       "size": [
+        10,
+        30
+       ],
+       "radius": 2,
+       "shades": [
+        0,
+        1
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      },
+      {
+       "type": "rect",
+       "material": "cloth",
+       "at": [
+        15,
+        0
+       ],
+       "size": [
+        10,
+        30
+       ],
+       "radius": 2,
+       "shades": [
+        0,
+        1
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      },
+      {
+       "type": "rect",
+       "material": "boot",
+       "at": [
+        0,
+        28
+       ],
+       "size": [
+        12,
+        8
+       ],
+       "radius": 2,
+       "light": [
+        1,
+        -1
+       ]
+      },
+      {
+       "type": "rect",
+       "material": "boot",
+       "at": [
+        14,
+        28
+       ],
+       "size": [
+        12,
+        8
+       ],
+       "radius": 2,
+       "light": [
+        1,
+        -1
+       ]
+      }
+     ]
+    },
+    {
+     "id": "torso",
+     "at": [
+      13,
+      34
+     ],
+     "z": 1,
+     "size": [
+      34,
+      40
+     ],
+     "fills": [
+      {
+       "type": "rect",
+       "material": "cloth",
+       "at": [
+        0,
+        0
+       ],
+       "size": [
+        34,
+        40
+       ],
+       "radius": 7,
+       "light": [
+        1,
+        -1
+       ],
+       "bevel": 4,
+       "texture": {
+        "pattern": "fabric",
+        "scale": 2,
+        "seed": 9,
+        "amount": 0.35
+       }
+      }
+     ]
+    },
+    {
+     "id": "head",
+     "at": [
+      16,
+      6
+     ],
+     "z": 2,
+     "grid": [
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      ".........ew......ew.........",
+      ".........ee......ee.........",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............mmm.............",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................",
+      "............................"
+     ],
+     "fills": [
+      {
+       "type": "ellipse",
+       "material": "skin",
+       "center": [
+        14,
+        15.5
+       ],
+       "radius": [
+        12.5,
+        14
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      },
+      {
+       "type": "polygon",
+       "material": "hair",
+       "light": [
+        1,
+        -1
+       ],
+       "bevel": 2,
+       "points": [
+        [
+         1,
+         15
+        ],
+        [
+         3,
+         6
+        ],
+        [
+         9,
+         1.5
+        ],
+        [
+         19,
+         1.5
+        ],
+        [
+         25,
+         6
+        ],
+        [
+         27,
+         15
+        ],
+        [
+         23,
+         9
+        ],
+        [
+         17,
+         7
+        ],
+        [
+         12,
+         10
+        ],
+        [
+         6,
+         9
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "arm_r",
+     "at": [
+      44,
+      36
+     ],
+     "z": 3,
+     "size": [
+      10,
+      34
+     ],
+     "fills": [
+      {
+       "type": "rect",
+       "material": "cloth",
+       "at": [
+        0,
+        0
+       ],
+       "size": [
+        10,
+        26
+       ],
+       "radius": 3,
+       "light": [
+        1,
+        -1
+       ]
+      }
+     ]
+    },
+    {
+     "id": "hand_r",
+     "at": [
+      44,
+      60
+     ],
+     "z": 3,
+     "size": [
+      10,
+      11
+     ],
+     "fills": [
+      {
+       "type": "ellipse",
+       "material": "skin",
+       "center": [
+        5,
+        6
+       ],
+       "radius": [
+        4.5,
+        5
+       ],
+       "light": [
+        1,
+        -1
+       ]
+      }
+     ]
+    }
+   ],
+   "bones": [
+    {
+     "part": "torso",
+     "pivot": [
+      30,
+      72
+     ]
+    },
+    {
+     "part": "head",
+     "pivot": [
+      30,
+      35
+     ],
+     "parent": "torso"
+    },
+    {
+     "part": "hair_back",
+     "pivot": [
+      30,
+      35
+     ],
+     "parent": "head"
+    },
+    {
+     "part": "arm_r",
+     "pivot": [
+      48,
+      38
+     ],
+     "parent": "torso"
+    },
+    {
+     "part": "hand_r",
+     "pivot": [
+      49,
+      60
+     ],
+     "parent": "arm_r"
+    },
+    {
+     "part": "arm_l",
+     "pivot": [
+      11,
+      38
+     ],
+     "parent": "torso"
+    }
+   ]
+  }
+ ]
+}

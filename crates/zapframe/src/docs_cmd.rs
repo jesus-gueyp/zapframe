@@ -49,6 +49,11 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
         "Fire, embers and a cloth flag in the wind",
         include_str!("../../../examples/scenes/test/fire-embers-flag.json"),
     ),
+    (
+        "painterly",
+        "A full-screen painted backdrop from DSL fills (dithered sky, lit shapes, textured ground) and a rigged character",
+        include_str!("../../../examples/scenes/test/painterly.json"),
+    ),
 ];
 
 /// One `##` section of the guide.

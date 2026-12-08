@@ -37,3 +37,8 @@ scenes/test/walking.json#shadow-n edb197026918614e
 scenes/test/walking.json#street-0 c155bf6ca0fae3f4
 scenes/test/walking.json#street-1 4a1621db356d0d8d
 scenes/test/walking.json#walker 6933b20ee79b5cb3
+scenes/test/painterly.json#ground 0714d4af8cd38d49
+scenes/test/painterly.json#hills 10b60689076edeca
+scenes/test/painterly.json#mountains 22c7ee28b554072d
+scenes/test/painterly.json#sky c113e323482fcb1e
+scenes/test/painterly.json#wanderer ae03854ca3609c43

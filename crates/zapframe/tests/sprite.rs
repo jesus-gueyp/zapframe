@@ -363,3 +363,22 @@ fn check_flags_back_hair_on_the_body_bone_and_its_uncovering_at_the_head_turn() 
         .to_string();
     assert!(msg.starts_with("instance `girl`:"), "{msg}");
 }
+
+#[test]
+fn the_painterly_example_validates_and_every_sprite_checks_clean() {
+    let p =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scenes/test/painterly.json");
+    let (code, v) = zapframe(&[os("validate"), p.as_os_str()]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = zapframe(&[os("sprite"), os("check"), p.as_os_str()]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["warnings"], json!([]), "{v}");
+    let scene: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let sky = &scene["sprites"][0];
+    assert_eq!(
+        sky["size"],
+        json!([540, 620]),
+        "a full-width painted backdrop"
+    );
+    assert!(sky.get("grid").is_none(), "painted from fills alone");
+}

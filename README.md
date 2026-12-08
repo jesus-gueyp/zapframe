@@ -34,6 +34,7 @@ cargo run -p zapframe -- audio --ab my-line.m4a --out out/ab   # one recorded vo
 cargo run -p zapframe -- verify out/m1-skeleton-master.mp4 --profile master
 cargo run -p zapframe -- frame examples/scenes/m1-skeleton.json --at 2 --out frame.png   # one pixel-layer frame as PNG, no draft render needed
 cargo run -p zapframe -- render examples/scenes/test/cat-rig.json --out out   # rigged cat: bones, sway, follow-through, ear twitch, breath
+cargo run -p zapframe -- frame examples/scenes/test/painterly.json --at 1 --out painterly.png   # full-screen backdrop painted with DSL fills (dithered sky, lit shapes, textures) and a rigged character
 cargo run -p zapframe -- sprite preview examples/scenes/test/sprite-dsl.json --sprite robot --out robot.png   # contact sheet: silhouette, dark, light, lit, breath frames
 cargo run -p zapframe -- sprite check examples/scenes/test/sprite-dsl.json   # lint sprites (orphans, materials, colours; parts and details in DSL v1.1)
 cargo run -p zapframe -- sprite import ref.png --scene examples/scenes/m1-skeleton.json --height 40 --materials --out ref.sprite.json --preview ref.cmp.png   # reference image -> DSL sprite (pixelize, palette map, outline, ramps)

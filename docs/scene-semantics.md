@@ -578,7 +578,10 @@ and texture over thousands of cells: too many to place by hand, and a script tha
 the tools. **Fills** are those helpers inside the DSL. A sprite (with `grid` or `size`) or a part has a list of
 `fills`, painted in order (later on top), and then its `grid` is drawn over them: an opaque grid cell replaces the
 fill below it, a `null` cell keeps it. So a figure is a few fills for its forms plus a grid of hand-placed details on
-top, and a background is fills alone:
+top, and a background is fills alone.
+`zapframe examples painterly` is a full-screen scene built this way: a sky of one radial dithered gradient with
+textured clouds, lit polygon mountains, textured tree canopies, a grass, path and rock ground, and a rigged character
+whose head, hair, torso and arms are lit fills under a small grid of eyes and mouth.
 
 ```json
 {
