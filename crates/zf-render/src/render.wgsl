@@ -203,25 +203,27 @@ fn layer_id(b: u32) -> u32 { return (b - D[5]) / LW + 1u; }
 // Whether layer record b shows at pixel (x, y) this frame. Word 23 holds, from bit 8, the DYN slot
 // of the layer's mask (0 when it is always drawn): the pixel shows the layer when its Bayer-8
 // threshold lies in lo..hi (time window fades and opacity, see scene_data.rs). World-stable.
+// One return and no early exit: FXC (DX12) fails on these helpers when they branch out early
+// ("no storage type for block output"). Slot 0 reads DYN[0..2], which always exist, and is ignored.
 fn layer_on(b: u32, x: i32, y: i32) -> bool {
     let s = D[b + 23u] >> 8u;
-    if (s == 0u) { return true; }
     let thr = bayer8(u32(x), u32(y));
-    return thr >= bitcast<f32>(DYN[s]) && thr < bitcast<f32>(DYN[s + 1u]);
+    let inside = thr >= bitcast<f32>(DYN[s]) && thr < bitcast<f32>(DYN[s + 1u]);
+    return s == 0u || inside;
 }
 
 // Share of layer record b's pixels shown this frame, 0 to 1 (1 when it is always drawn).
 fn layer_level(b: u32) -> f32 {
     let s = D[b + 23u] >> 8u;
-    if (s == 0u) { return 1.0; }
-    return max(bitcast<f32>(DYN[s + 1u]) - bitcast<f32>(DYN[s]), 0.0);
+    let level = max(bitcast<f32>(DYN[s + 1u]) - bitcast<f32>(DYN[s]), 0.0);
+    return select(level, 1.0, s == 0u);
 }
 
 // Level of the ambient or directional light record at o: its time window's ramp from the DYN slot
 // in word 10, 1 when it has no window.
 fn flat_light_level(o: u32) -> f32 {
-    if (D[o + 10u] == 0u) { return 1.0; }
-    return bitcast<f32>(DYN[D[o + 10u]]);
+    let s = D[o + 10u];
+    return select(bitcast<f32>(DYN[s]), 1.0, s == 0u);
 }
 
 // March 1 px from p towards the light; an occluder pixel other than p's own casts a shadow, except
