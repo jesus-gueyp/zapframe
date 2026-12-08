@@ -723,10 +723,17 @@ fn bg_layer(b: u32, px: i32, py: i32, c0: vec4<f32>, body: bool) -> vec4<f32> {
     return vec4<f32>(col, dith);
 }
 
+// One level of the Bayer recursion: the 2x2 matrix (0 2 / 3 1) at bit 0 of x and y.
+fn bayer2_bit(x: u32, y: u32) -> u32 {
+    return 2u * ((x ^ y) & 1u) + (y & 1u);
+}
+
 // Bayer 8x8 threshold in (0, 1) at a pixel: world-stable, the same matrix the lit dither uses.
+// Built from bits instead of the BAYER4/BAYER2 tables: FXC's optimiser fails ("no storage type
+// for block output") when those constant arrays are indexed inside the reflection loop.
 fn bayer8(x: u32, y: u32) -> f32 {
-    let m8 = 4.0 * BAYER4[(y & 3u) * 4u + (x & 3u)] + BAYER2[((y >> 2u) & 1u) * 2u + ((x >> 2u) & 1u)];
-    return (m8 + 0.5) / 64.0;
+    let m8 = 16u * bayer2_bit(x, y) + 4u * bayer2_bit(x >> 1u, y >> 1u) + bayer2_bit(x >> 2u, y >> 2u);
+    return (f32(m8) + 0.5) / 64.0;
 }
 
 // Bokeh layer (record b): out-of-focus discs, additive. A disc is solid in its core and fades to
