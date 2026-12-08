@@ -1,5 +1,6 @@
 //! Sprite DSL types. Doc comments here end up in the JSON Schema agents read.
 
+use crate::fill::Fill;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -62,8 +63,18 @@ pub struct Part {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub z: i32,
     /// Rows of equal width, every character a key of the sprite's `legend`. Transparent cells
-    /// never overwrite what is below. With `mirror`, the rows hold only the left half.
+    /// never overwrite what is below. With `mirror`, the rows hold only the left half. May be left
+    /// out when `size` and `fills` paint the part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid: Vec<String>,
+    /// `[width, height]` of the part's canvas in cells (the left half with `mirror`). Needed when
+    /// the part has no `grid`; with a `grid` it must match the grid's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[usize; 2]>,
+    /// Painterly fills (gradients, lit shapes, textures) painted in order before the `grid`, whose
+    /// opaque cells go on top. Coordinates are the part's own cells. See [`Fill`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<Fill>,
     /// Mirror this part's left half to its full width. See [`Mirror`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
@@ -125,9 +136,20 @@ pub struct Sprite {
     /// palette, `"<material>.<shade>"`, or `null` for transparent.
     pub legend: BTreeMap<String, Option<ColorRef>>,
     /// Rows of equal width; every character must be a key of `legend`. With `mirror`, the rows
-    /// hold only the left half. Give exactly one of `grid` and `parts`.
+    /// hold only the left half. Give exactly one of `grid` and `parts` (or `size` with `fills`
+    /// instead of a `grid`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid: Vec<String>,
+    /// `[width, height]` of the sprite's canvas in cells (the left half with `mirror`), at most
+    /// 540x960 (the largest canvas). Needed when the sprite has `fills` and no `grid`; with a
+    /// `grid` it must match the grid's size. Not with `parts` (each part has its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[usize; 2]>,
+    /// Painterly fills (gradients, lit shapes, textures) painted in order before the `grid`, whose
+    /// opaque cells go on top: a full-screen backdrop or the base of a figure without hand-placing
+    /// every cell. Not with `parts` (give each part its own `fills`). See [`Fill`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<Fill>,
     /// Layered named sub-grids composited by `z` instead of one `grid`; see [`Part`]. The
     /// composite is as large as the bounding box of the parts. Anchors, `outline` and `details`
     /// work on the composite. Top-level `mirror` is not allowed with `parts` (use each part's).

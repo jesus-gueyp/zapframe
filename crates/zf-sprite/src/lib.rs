@@ -9,6 +9,7 @@
 
 mod check;
 mod expand;
+mod fill;
 mod import;
 mod model;
 mod rig;
@@ -16,6 +17,10 @@ pub mod video;
 
 pub use check::{CheckReport, MAX_COLORS, MaterialUse, check};
 pub use expand::{Expanded, ExpandedPart, ExpandedVariant, expand, validate};
+pub use fill::{
+    DEFAULT_LIGHT, Dither, Ellipse, Fill, FillStat, Gradient, MAX_POLYGON_POINTS, Noise, Pattern,
+    Polygon, Rect, Texture,
+};
 pub use import::{
     BG_TOLERANCE, Background, COVERAGE_THRESHOLD, Image, ImportOptions, Imported, MAX_HEIGHT,
     OutlineChoice, import, import_set, oklab, subject_mask,
@@ -29,3 +34,7 @@ pub use rig::{
 
 /// Largest width a mirrored sprite may expand to.
 pub const MAX_MIRRORED_WIDTH: usize = 512;
+/// Largest composite of a sprite (its `size`, or its parts' bounding box) in cells: the largest
+/// canvas, 540x960, so one sprite can be a full-screen background.
+pub const MAX_SPRITE_WIDTH: usize = 540;
+pub const MAX_SPRITE_HEIGHT: usize = 960;

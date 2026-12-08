@@ -18,6 +18,10 @@ hand-authoring, pixel-art principles, anatomy and pose guide, lighting guide, QA
 - From a reference video: `zapframe sprite reference refs/<clip> --scene scene.json --out
   sprites/<id>-ref/` for key poses and timing.
 - Library characters: prefer them when they fit (see the guide), and recolour to the palette.
+- Dense or realistic art and full-screen backgrounds: paint gradients, lit shapes and textures with
+  the DSL's `fills` (see "Painterly fills" in the sprite-dsl docs), never with an ad-hoc script, and
+  draw edges and details by hand in the `grid` on top. A reference image can become a backdrop with
+  `sprite import --height 960 --bg none --outline none` (480 on the 270x480 canvas).
 
 QA loop for every sprite, until clean: `zapframe sprite check scene.json`, then
 `zapframe sprite preview scene.json --sprite <id> --out sprites/<id>.png` and look at the

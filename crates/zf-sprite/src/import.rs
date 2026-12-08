@@ -842,6 +842,8 @@ fn import_with(
         id: opts.id.clone(),
         legend,
         grid,
+        size: None,
+        fills: Vec::new(),
         parts: Vec::new(),
         details: Vec::new(),
         occludes_light: false,

@@ -4,7 +4,7 @@
 //! grid uses only 1 of them (cells of `details` keys are exempt from the orphan rule); a defined material that nothing references warns; more than
 //! [`MAX_COLORS`] distinct palette colours warns.
 
-use crate::expand::expand;
+use crate::expand::{Expanded, expand};
 use crate::model::{ColorRef, Sprite};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ pub fn check(sprite: &Sprite, palette: &[String]) -> Result<CheckReport, Vec<Iss
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let materials = material_use(sprite);
+    let materials = material_use(sprite, &e);
 
     let mut warnings = Vec::new();
     if !orphans.is_empty() {
@@ -123,6 +123,7 @@ pub fn check(sprite: &Sprite, palette: &[String]) -> Result<CheckReport, Vec<Iss
             ));
         }
     }
+    fill_lints(sprite, &e, &mut warnings);
     if colors.len() > MAX_COLORS {
         warnings.push(Issue::new(
             "sprite.check.many_colors",
@@ -155,8 +156,78 @@ fn outline_uses(sprite: &Sprite, material: &str) -> bool {
     )
 }
 
-/// Shades each material uses, from the legend characters that appear in the authored grid.
-fn material_use(sprite: &Sprite) -> Vec<MaterialUse> {
+/// Lints of the painterly fills: cut off by the canvas, painting nothing, hidden, or lit from the
+/// other side than the sprite's first lit shape.
+fn fill_lints(sprite: &Sprite, e: &Expanded, warnings: &mut Vec<Issue>) {
+    for f in &e.fills {
+        if f.painted == 0 {
+            warnings.push(Issue::new(
+                "sprite.check.fill_empty",
+                f.path.clone(),
+                format!("{} fill of `{}` paints no cell", f.kind, f.material),
+                "Move or grow it into its canvas (coordinates are cells from the top-left corner of the sprite, or of the part), or remove it.",
+            ));
+            continue;
+        }
+        if f.clipped {
+            warnings.push(Issue::new(
+                "sprite.check.fill_out_of_bounds",
+                f.path.clone(),
+                format!(
+                    "{} fill of `{}` reaches outside its canvas and is cut off",
+                    f.kind, f.material
+                ),
+                "Keep the shape (or `region`) inside the canvas, or enlarge `size`: a cut-off shape loses its outline and shading on that side.",
+            ));
+        }
+        if f.visible == 0 {
+            warnings.push(Issue::new(
+                "sprite.check.fill_hidden",
+                f.path.clone(),
+                format!(
+                    "{} fill of `{}` is entirely covered by later fills or the grid",
+                    f.kind, f.material
+                ),
+                "Remove it, or move it after the fills that cover it (later fills are drawn on top).",
+            ));
+        }
+    }
+    let fills = sprite
+        .fills
+        .iter()
+        .enumerate()
+        .map(|(k, f)| (format!("/fills/{k}"), f))
+        .chain(sprite.parts.iter().enumerate().flat_map(|(i, p)| {
+            p.fills
+                .iter()
+                .enumerate()
+                .map(move |(k, f)| (format!("/parts/{i}/fills/{k}"), f))
+        }));
+    let mut first: Option<(String, [f64; 2])> = None;
+    for (path, f) in fills {
+        let Some(l) = f.light() else {
+            continue;
+        };
+        match &first {
+            None => first = Some((path, l)),
+            Some((fp, fl)) if l[0] * fl[0] + l[1] * fl[1] < 0.0 => {
+                warnings.push(Issue::new(
+                    "sprite.check.fill_light",
+                    format!("{path}/light"),
+                    format!(
+                        "this shape is lit from {l:?}, the opposite side of {fp} (lit from {fl:?})"
+                    ),
+                    "Light every shape of a sprite from the same side, the scene's key light (`light` [-1, -1] is top-left, the default).",
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// Shades each material uses: the legend characters that appear in the authored grids, and the
+/// shades the fills painted.
+fn material_use(sprite: &Sprite, e: &Expanded) -> Vec<MaterialUse> {
     let drawn: BTreeSet<char> = sprite
         .grid
         .iter()
@@ -184,6 +255,9 @@ fn material_use(sprite: &Sprite) -> Vec<MaterialUse> {
                 {
                     shades.insert(shade);
                 }
+            }
+            for f in e.fills.iter().filter(|f| f.material == *name) {
+                shades.extend(f.shades.iter().copied());
             }
             MaterialUse {
                 name: name.clone(),
