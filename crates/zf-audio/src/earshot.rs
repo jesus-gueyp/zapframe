@@ -2,6 +2,7 @@
 //! request so a redraft reuses every sound it already made.
 
 use crate::Stereo;
+use crate::recipes::Recipe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use zf_core::Issue;
@@ -18,6 +19,8 @@ pub struct Request {
     /// JSON pointer of the scene field that asked for it (`/audio/cues/0/want`), for issues; not
     /// part of the cache key.
     pub path: String,
+    /// A shipped recipe to make it from (`earshot make --recipe`) instead of earshot's own words.
+    pub recipe: Option<&'static Recipe>,
 }
 
 /// A made (or cached) sound.
@@ -32,6 +35,9 @@ pub struct Made {
     pub design: String,
     /// Whether it came from the cache.
     pub cached: bool,
+    /// Words of the request earshot did not understand (its `unknown`): the design is then only
+    /// the nearest one it has.
+    pub unknown: Vec<String>,
 }
 
 /// FNV-1a 64: a stable hash (the same on every platform and run).
@@ -41,15 +47,39 @@ fn fnv64(s: &str) -> u64 {
     })
 }
 
-/// The cache file stem of a request.
+/// The cache file stem of a request. A recipe adds its name and a hash of its JSON, so editing a
+/// shipped recipe makes its sounds again; a request without one keeps the key it always had.
 pub fn cache_key(r: &Request) -> String {
-    format!(
-        "{:016x}",
-        fnv64(&format!(
-            "earshot {EARSHOT_PIN}\n{}\n{:.3}\n{}",
-            r.want, r.dur_s, r.seed
-        ))
-    )
+    let mut text = format!(
+        "earshot {EARSHOT_PIN}\n{}\n{:.3}\n{}",
+        r.want, r.dur_s, r.seed
+    );
+    if let Some(recipe) = r.recipe {
+        text.push_str(&format!(
+            "\nrecipe {} {:016x}",
+            recipe.name,
+            fnv64(recipe.json)
+        ));
+    }
+    format!("{:016x}", fnv64(&text))
+}
+
+/// The recipe's file under `cache_dir/recipes`, named by its content so a changed recipe never
+/// reuses an old file; written once (through a temporary name).
+fn recipe_file(cache_dir: &Path, recipe: &Recipe) -> std::io::Result<PathBuf> {
+    let dir = cache_dir.join("recipes");
+    let path = dir.join(format!("{}-{:016x}.json", recipe.name, fnv64(recipe.json)));
+    if !path.is_file() {
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(
+            "{}.{}.partial",
+            recipe.name,
+            std::process::id() as u64 ^ fnv64(&format!("{:?}", std::thread::current().id()))
+        ));
+        std::fs::write(&tmp, recipe.json)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(path)
 }
 
 fn failed(r: &Request, msg: String) -> Issue {
@@ -87,6 +117,14 @@ fn made(meta: &str, sound: Stereo, cached: bool) -> Result<Made, String> {
         peak_s: take["peak_s"].as_f64().unwrap_or(0.0),
         design: v["sound"].as_str().unwrap_or("").to_string(),
         cached,
+        unknown: v["unknown"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|w| w.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -109,8 +147,13 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
     std::fs::create_dir_all(cache_dir).map_err(|e| failed(r, e.to_string()))?;
     // Write under a temporary name, then rename: a crash never leaves a half file in the cache.
     let tmp = cache_dir.join(format!("{key}.partial.wav"));
-    let out = Command::new(bin)
-        .args(["make", &r.want, "--dur", &format!("{:.3}", r.dur_s)])
+    let mut cmd = Command::new(bin);
+    cmd.args(["make", &r.want, "--dur", &format!("{:.3}", r.dur_s)]);
+    if let Some(recipe) = r.recipe {
+        let file = recipe_file(cache_dir, recipe).map_err(|e| failed(r, e.to_string()))?;
+        cmd.arg("--recipe").arg(file);
+    }
+    let out = cmd
         .args(["--seed", &r.seed.to_string(), "--json", "-o"])
         .arg(&tmp)
         .output()
@@ -176,6 +219,7 @@ mod tests {
             dur_s: 0.8,
             seed: 3,
             path: "/audio/cues/0/want".into(),
+            recipe: None,
         }
     }
 
@@ -200,6 +244,11 @@ mod tests {
             cache_key(&e),
             "the path is not part of the key"
         );
+        // Pinned: a request without a recipe keeps the key it had before recipes existed.
+        assert_eq!(cache_key(&a), "69ae84be85066da0");
+        let mut f = a.clone();
+        f.recipe = crate::recipes::RECIPES.first();
+        assert_ne!(cache_key(&a), cache_key(&f), "a recipe changes the key");
     }
 
     #[test]

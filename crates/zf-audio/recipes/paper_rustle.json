@@ -1,0 +1,34 @@
+{
+ "name": "paper_rustle",
+ "says": "sheets of paper rustling and being handled",
+ "built": "Page turns and paper flicks scattered a few a second, each a little higher or lower, with a soft crumple under them.",
+ "kind": "event",
+ "layers": [
+  {
+   "sound": "paper/page",
+   "scatter": {
+    "rate": 3,
+    "dur": 2.0,
+    "pitch": 3,
+    "gain": 6,
+    "pan": 0.4
+   }
+  },
+  {
+   "sound": "flick/paper",
+   "scatter": {
+    "rate": 2,
+    "dur": 2.0,
+    "pitch": 4,
+    "gain": 8,
+    "pan": 0.4
+   },
+   "gain": -4
+  },
+  {
+   "sound": "paper/crumple",
+   "gain": -14,
+   "lowpass": 5000
+  }
+ ]
+}

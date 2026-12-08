@@ -8,6 +8,7 @@ pub mod io;
 pub mod loudness;
 pub mod music;
 pub mod procedural;
+pub mod recipes;
 pub mod soundtrack;
 pub mod voice;
 

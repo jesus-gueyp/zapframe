@@ -1333,7 +1333,7 @@ after 0 and the previous section, before the clip end), `scene.audio.music.cross
 `scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
 `scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
 `audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing`,
-`audio.earshot_failed` and `audio.fallback`.
+`audio.earshot_failed`, `audio.fallback` and `audio.earshot_guess`.
 
 **Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
 report gives the snapped `tempo_bpm`; music with sections crossfades across the seam instead), drones hold whole cycles, and every sound that rings past the end is
@@ -1352,6 +1352,43 @@ fallback is reported: the part's `source` is `procedural (fallback)` and it gets
 at its path (`/audio/ambience/<i>/want`, `/audio/cues/<i>/want`, or `/audio/auto` for the plop and beds),
 so a stand-in is never passed off as earshot's sound; `render` also names them on its `audio:` line. `ZAPFRAME_EARSHOT` points
 to a specific binary, or to a missing path to force the fallback.
+
+**Wording a `want`.** earshot reads the words against its catalogue of recorded designs (`earshot sounds
+--search <word>` lists them); it has no model of meaning, so a word it does not know is dropped and the nearest
+design is used (earshot then reports the words it did not understand, which zapframe passes on as the
+`audio.earshot_guess` warning). Requests that work name **one physical sound**: the thing, what happens to
+it, and the material or place, in plain nouns and verbs.
+
+| Good (earshot 1.0.0's design) | Bad (what earshot 1.0.0 made of it) |
+|---|---|
+| `"a heavy wooden door thud"` (`door/shut`) | `"a dramatic impact"` (`boom/wide`: no object, a generic boom) |
+| `"rain on a tin roof"` (`rain/tin_roof`) | `"cozy rainy mood"` (`rain/window`; "mood" not understood) |
+| `"a ceramic cup set down on a saucer"` (`cup/set`) | `"breakfast"` (`thump/soft`; not understood: a scene, not a sound) |
+| `"a sheet of paper torn in two"` (`paper/rip`) | `"a happy kid"` (`bed/playful`, a music bed: no sound word) |
+| `"night forest with crickets"` (`jungle/night`) | `"a forest at night with an owl, a wolf and a river"` (`jungle/night`; owl and wolf dropped: one bed or cue per sound) |
+| `"a child laughing"` (zapframe's `child_laughter` recipe) | `"a child laughing"` without the recipe (`laugh/person`, an adult; "child" not understood) |
+
+Keep one sound per cue (two cues at nearby times rather than "a knock and then a creak"), give `dur_s` the
+length the sound really has, and prefer words earshot's catalogue uses (`earshot sounds --search`).
+
+**Shipped recipes.** Some everyday sounds are missing from earshot 1.0.0's catalogue: it made an adult's laugh
+for a child's, pouring or a spoon for a sip, a crumpled ball for paper being handled and a busy restaurant for a
+family talking. zapframe ships earshot recipes for them (layers of recorded parts, `earshot recipe --example`):
+when a cue's or ambience's `want` has the words below, it is made with `earshot make "<want>" --recipe
+<recipe> --dur D --seed S` instead (no listening models needed), cached like any other earshot sound (the
+cache key adds the recipe's name and content, so a changed recipe is made again), reported with the detail
+`recipe/<name>`, and it falls back to a procedural sound as before when earshot fails. The first match wins.
+
+| Recipe | Selected by | What it layers |
+|---|---|---|
+| `child_laughter` | a child word (child, kid, toddler, baby, girl, boy, little) and a laugh word (laugh, giggle, chuckle) | a person's laugh raised half an octave, a higher giggle inside it, in a room |
+| `sip` | sip, sips, sipping, sipped, slurp, slurps, slurping | a short slurp (the start of straw bubbles, raised and thinned), a little pour, the cup set down |
+| `paper_rustle` | paper, papers, newspaper, documents, envelope, unless torn, ripped, crumpled, a ball or a card (earshot has those) | page turns and paper flicks scattered a few a second, a soft crumple under them |
+| `family_murmur` | murmur, chatter, conversation, voices, or talking with people, family, friends, guests or a group, unless a restaurant, cafe, bar, pub, cheering, booing or applause (earshot has those) | a busy room's voices with the dish clinks filtered out, a soft group laugh |
+
+So `"a child giggling"`, `"sipping hot tea"`, `"paper rustling on a desk"` and `"a family murmuring at dinner"`
+get the recipes, while `"a person laughing"`, `"water poured into a glass"`, `"a sheet of paper torn in two"`
+and `"a busy restaurant"` go to earshot's own designs. The recipes live in `crates/zf-audio/recipes/`.
 
 **Voice presets.** Every preset starts with a de-noise gate (threshold from the clip's own noise floor) and
 an 80 Hz high-pass. Pitch moves with TD-PSOLA on YIN-tracked pitch marks (consonants pass through); formants

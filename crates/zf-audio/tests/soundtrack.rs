@@ -204,8 +204,9 @@ fn earshot_exit_0_without_a_usable_file_is_a_failure_and_falls_back() {
         );
         assert!(r.warnings.iter().any(|w| w.code == "audio.fallback"));
         assert_eq!(r.data.1.parts[0].source, "procedural (fallback)", "{body}");
+        // Sounds and their results sit at the top of the cache (`recipes/` holds recipe files).
         let cached = std::fs::read_dir(case.path().join("cache"))
-            .map(|d| d.count())
+            .map(|d| d.filter(|e| e.as_ref().unwrap().path().is_file()).count())
             .unwrap_or(0);
         assert_eq!(cached, 0, "{body}: a failed sound is not cached");
     }
@@ -237,4 +238,103 @@ fn a_good_earshot_sound_is_used_then_cached() {
     );
     let again = build(&cue_scene(), &o).unwrap();
     assert_eq!(again.data.1.parts[0].source, "earshot_cache");
+}
+
+#[cfg(unix)]
+fn tone(dir: &Path) -> PathBuf {
+    let p = dir.join("tone.wav");
+    let t: Vec<f32> = (0..9600).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+    io::write_wav(&p, &Stereo::from_mono(&t)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn a_want_earshot_lacks_is_made_from_a_shipped_recipe_and_cached() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let args = dir.path().join("args");
+    let body = format!(
+        "printf '%s\\n' \"$@\" > '{}'\ncp '{}' \"$out\"",
+        args.display(),
+        tone(dir.path()).display()
+    );
+    let meta = r#"{"sound": "recipe/sip", "takes": [{"onset_s": 0.0, "peak_s": 0.1}]}"#;
+    let o = Options {
+        earshot: Some(fake_earshot(dir.path(), &body, meta)),
+        ..opts(dir.path())
+    };
+    // "a sip of tea" is the cue of `cue_scene`.
+    let r = build(&cue_scene(), &o).unwrap();
+    assert!(r.warnings.is_empty(), "{:#?}", r.warnings);
+    assert_eq!(r.data.1.parts[0].detail, "recipe/sip");
+    let called: Vec<String> = std::fs::read_to_string(&args)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let at = called
+        .iter()
+        .position(|a| a == "--recipe")
+        .expect("--recipe passed");
+    let file = PathBuf::from(&called[at + 1]);
+    let sip = zf_audio::recipes::RECIPES
+        .iter()
+        .find(|r| r.name == "sip")
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), sip.json);
+    assert_eq!(called[1], "a sip of tea", "the words still go along");
+    // Cached like any earshot sound.
+    std::fs::remove_file(&args).unwrap();
+    let again = build(&cue_scene(), &o).unwrap();
+    assert_eq!(again.data.1.parts[0].source, "earshot_cache");
+    assert!(!args.exists(), "earshot not called again");
+}
+
+#[cfg(unix)]
+#[test]
+fn words_earshot_did_not_understand_are_a_warning() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let meta =
+        r#"{"sound": "cup/set", "unknown": ["tea"], "takes": [{"onset_s": 0.0, "peak_s": 0.1}]}"#;
+    let o = Options {
+        earshot: Some(fake_earshot(
+            dir.path(),
+            &format!("cp '{}' \"$out\"", tone(dir.path()).display()),
+            meta,
+        )),
+        ..opts(dir.path())
+    };
+    let s = scene(
+        serde_json::json!({
+            "cues": [{ "id": "cup", "want": "a cup of tea", "at_s": 1 }],
+            "auto": { "enabled": false }
+        }),
+        false,
+    );
+    let r = build(&s, &o).unwrap();
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == "audio.earshot_guess")
+        .unwrap_or_else(|| panic!("{:#?}", r.warnings));
+    assert_eq!(w.path, "/audio/cues/0/want");
+    assert!(
+        w.message.contains("tea") && w.message.contains("cup/set"),
+        "{}",
+        w.message
+    );
+    // From the cache too.
+    let again = build(&s, &o).unwrap();
+    assert!(
+        again
+            .warnings
+            .iter()
+            .any(|w| w.code == "audio.earshot_guess")
+    );
 }

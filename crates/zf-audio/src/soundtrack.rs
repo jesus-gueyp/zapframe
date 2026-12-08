@@ -5,6 +5,7 @@ use crate::earshot::{self, Request};
 use crate::events::{AutoKind, events};
 use crate::loudness::{Loudness, normalize};
 use crate::procedural::{self, BedKind};
+use crate::recipes;
 use crate::{Rng, Stereo, db_to_gain, samples};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -182,6 +183,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             dur_s: span.min(120.0),
             seed: scene.seed,
             path: format!("/audio/ambience/{i}/want"),
+            recipe: recipes::for_want(&b.want),
         });
         uses.push(Use::Ambience(i));
     }
@@ -191,6 +193,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             dur_s: q.dur_s,
             seed: scene.seed,
             path: format!("/audio/cues/{i}/want"),
+            recipe: recipes::for_want(&q.want),
         });
         uses.push(Use::Cue(i));
     }
@@ -216,6 +219,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                 dur_s: dur.min(120.0),
                 seed: scene.seed,
                 path: "/audio/auto".into(),
+                recipe: None,
             });
             uses.push(u);
         }
@@ -237,6 +241,28 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             reqs.iter().map(|_| None).collect()
         }
     };
+    for (r, m) in reqs.iter().zip(&made) {
+        if let Some(m) = m
+            && !m.unknown.is_empty()
+            && r.recipe.is_none()
+        {
+            warnings.push(Issue::new(
+                "audio.earshot_guess",
+                r.path.clone(),
+                format!(
+                    "earshot did not understand {} in \"{}\", so it made its nearest design, {}",
+                    m.unknown
+                        .iter()
+                        .map(|w| format!("\"{w}\""))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    r.want,
+                    m.design
+                ),
+                "Name the sound with words earshot knows (`earshot sounds --search <word>`) or a shipped recipe's words; see Audio in `zapframe docs`.",
+            ));
+        }
+    }
     let installed = opts.earshot.is_some();
     // The source of a described sound; a fallback also gets its own warning.
     let mut source = |m: &Option<earshot::Made>, kind: &str, id: &str, path: &str| match m {

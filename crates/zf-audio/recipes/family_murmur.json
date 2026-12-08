@@ -1,0 +1,21 @@
+{
+ "name": "family_murmur",
+ "says": "a few people talking quietly in a room, a family murmur",
+ "built": "A busy restaurant darkened so the dish clinks sink and only the voices remain, with a soft group laugh now and then.",
+ "kind": "ambience",
+ "space": "room",
+ "layers": [
+  {
+   "sound": "cafe/busy",
+   "lowpass": 1600,
+   "highpass": 120,
+   "gain": 0
+  },
+  {
+   "sound": "laugh/crowd",
+   "at": 2.5,
+   "lowpass": 3000,
+   "gain": -14
+  }
+ ]
+}
