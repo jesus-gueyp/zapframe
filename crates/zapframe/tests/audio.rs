@@ -110,6 +110,34 @@ fn audio_command_writes_a_normalized_soundtrack() {
         .map(|p| p["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["music", "cue", "voice"]);
+    // The cue fell back to a procedural sound: its part and a warning say so.
+    assert_eq!(
+        d["soundtrack"]["parts"][1]["source"],
+        "procedural (fallback)"
+    );
+    assert!(
+        warned
+            .iter()
+            .any(|w| w["code"] == "audio.fallback" && w["path"] == "/audio/cues/0/want"),
+        "{v}"
+    );
+    // The human output lists it too.
+    let o = Command::new(env!("CARGO_BIN_EXE_zapframe"))
+        .args([
+            "audio".as_ref(),
+            scene.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ])
+        .env("ZAPFRAME_EARSHOT", "/nonexistent/earshot")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.lines()
+            .any(|l| l.contains("tap") && l.contains("procedural (fallback)")),
+        "{text}"
+    );
 }
 
 #[test]

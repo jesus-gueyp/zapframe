@@ -15,6 +15,9 @@ pub struct Request {
     pub want: String,
     pub dur_s: f64,
     pub seed: u32,
+    /// JSON pointer of the scene field that asked for it (`/audio/cues/0/want`), for issues; not
+    /// part of the cache key.
+    pub path: String,
 }
 
 /// A made (or cached) sound.
@@ -52,33 +55,54 @@ pub fn cache_key(r: &Request) -> String {
 fn failed(r: &Request, msg: String) -> Issue {
     Issue::new(
         "audio.earshot_failed",
-        "",
-        format!("earshot could not make \"{}\": {msg}", r.want),
-        "A procedural sound was used instead. Reword the description, or run `zapframe doctor` to check earshot.",
+        r.path.clone(),
+        format!(
+            "earshot could not make \"{}\" ({:.2} s, seed {}): {msg}",
+            r.want, r.dur_s, r.seed
+        ),
+        "A procedural sound was used instead. Reword the description (see Audio in `zapframe docs`), or run `zapframe doctor` to check earshot.",
     )
 }
 
-/// Make a sound with earshot, or take it from `cache_dir`.
+/// Peak (dBFS) under which a made sound counts as silent.
+pub const SILENT_DBFS: f64 = -60.0;
+
+/// Why a decoded sound is unusable, if it is: empty or silent.
+fn unusable(s: &Stereo) -> Option<String> {
+    if s.is_empty() {
+        return Some("the file it wrote has no samples".into());
+    }
+    let peak = 20.0 * f64::from(s.peak()).max(1e-12).log10();
+    (peak < SILENT_DBFS).then(|| format!("the file it wrote is silent (peak {peak:.0} dBFS)"))
+}
+
+/// A made sound from earshot's JSON result (`meta`) and its decoded file.
+fn made(meta: &str, sound: Stereo, cached: bool) -> Result<Made, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(meta).map_err(|e| format!("its JSON result cannot be read: {e}"))?;
+    let take = &v["takes"][0];
+    Ok(Made {
+        sound,
+        onset_s: take["onset_s"].as_f64().unwrap_or(0.0),
+        peak_s: take["peak_s"].as_f64().unwrap_or(0.0),
+        design: v["sound"].as_str().unwrap_or("").to_string(),
+        cached,
+    })
+}
+
+/// Make a sound with earshot, or take it from `cache_dir`. A run that exits 0 but leaves no file,
+/// a file that does not decode or a silent one is a failure, and nothing is cached; a cached
+/// sound that is no longer usable is made again.
 pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
     let key = cache_key(r);
     let wav = cache_dir.join(format!("{key}.wav"));
     let meta = cache_dir.join(format!("{key}.json"));
-    let read = |cached: bool| -> Result<Made, Issue> {
-        let text = std::fs::read_to_string(&meta).map_err(|e| failed(r, e.to_string()))?;
-        let v: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| failed(r, e.to_string()))?;
-        let take = &v["takes"][0];
-        Ok(Made {
-            sound: crate::io::decode(&wav)?,
-            onset_s: take["onset_s"].as_f64().unwrap_or(0.0),
-            peak_s: take["peak_s"].as_f64().unwrap_or(0.0),
-            design: v["sound"].as_str().unwrap_or("").to_string(),
-            cached,
-        })
-    };
     if wav.is_file()
         && meta.is_file()
-        && let Ok(m) = read(true)
+        && let Ok(text) = std::fs::read_to_string(&meta)
+        && let Ok(sound) = crate::io::decode(&wav)
+        && unusable(&sound).is_none()
+        && let Ok(m) = made(&text, sound, true)
     {
         return Ok(m);
     }
@@ -91,19 +115,36 @@ pub fn make(bin: &Path, cache_dir: &Path, r: &Request) -> Result<Made, Issue> {
         .arg(&tmp)
         .output()
         .map_err(|e| failed(r, e.to_string()))?;
-    if !out.status.success() || !tmp.is_file() {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let last = err
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map_or(String::new(), |l| format!(" ({})", l.trim()));
+    let fail = |msg: String| {
         let _ = std::fs::remove_file(&tmp);
-        let err = String::from_utf8_lossy(&out.stderr);
-        let last = err
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("");
-        return Err(failed(r, format!("exit {}: {last}", out.status)));
+        failed(r, msg)
+    };
+    if !out.status.success() {
+        return Err(fail(format!("exit {}{last}", out.status)));
     }
-    std::fs::write(&meta, &out.stdout).map_err(|e| failed(r, e.to_string()))?;
-    std::fs::rename(&tmp, &wav).map_err(|e| failed(r, e.to_string()))?;
-    read(false)
+    if !tmp.is_file() {
+        return Err(fail(format!("earshot exited 0 but wrote no file{last}")));
+    }
+    let sound = crate::io::decode(&tmp).map_err(|e| {
+        fail(format!(
+            "the file it wrote cannot be decoded: {}",
+            e.message
+        ))
+    })?;
+    if let Some(why) = unusable(&sound) {
+        return Err(fail(why));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let m = made(&text, sound, false).map_err(&fail)?;
+    std::fs::write(&meta, &text).map_err(|e| fail(e.to_string()))?;
+    std::fs::rename(&tmp, &wav).map_err(|e| fail(e.to_string()))?;
+    Ok(m)
 }
 
 /// Make several sounds at once, one thread each (earshot runs single-threaded per call).
@@ -134,6 +175,7 @@ mod tests {
             want: want.into(),
             dur_s: 0.8,
             seed: 3,
+            path: "/audio/cues/0/want".into(),
         }
     }
 
@@ -151,6 +193,13 @@ mod tests {
         for o in [b, c, d] {
             assert_ne!(cache_key(&a), cache_key(&o));
         }
+        let mut e = a.clone();
+        e.path = "/audio/ambience/3/want".into();
+        assert_eq!(
+            cache_key(&a),
+            cache_key(&e),
+            "the path is not part of the key"
+        );
     }
 
     #[test]
@@ -178,5 +227,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = make(Path::new("/nonexistent/earshot"), dir.path(), &req("x")).unwrap_err();
         assert_eq!(e.code, "audio.earshot_failed");
+        assert_eq!(e.path, "/audio/cues/0/want");
+        assert!(
+            e.message.contains("\"x\" (0.80 s, seed 3)"),
+            "{}",
+            e.message
+        );
     }
 }

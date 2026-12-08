@@ -73,10 +73,27 @@ fn full_soundtrack_is_normalized_and_lists_its_parts() {
         .map(|p| (p.id.as_str(), p.kind, p.source))
         .collect();
     assert!(ids.contains(&("music", "music", "procedural")), "{ids:?}");
-    assert!(ids.contains(&("night", "ambience", "procedural")));
-    assert!(ids.contains(&("thud", "cue", "procedural")));
-    assert!(ids.contains(&("auto:drops", "auto", "procedural")));
+    assert!(ids.contains(&("night", "ambience", "procedural (fallback)")));
+    assert!(ids.contains(&("thud", "cue", "procedural (fallback)")));
+    assert!(ids.contains(&("auto:drops", "auto", "procedural (fallback)")));
     assert!(ids.contains(&("line", "voice", "file")));
+    // One warning per part that fell back, at the part's own path.
+    let fell: Vec<&str> = r
+        .warnings
+        .iter()
+        .filter(|w| w.code == "audio.fallback")
+        .map(|w| w.path.as_str())
+        .collect();
+    assert_eq!(
+        fell,
+        [
+            "/audio/ambience/0/want",
+            "/audio/cues/0/want",
+            "/audio/auto"
+        ],
+        "{:#?}",
+        r.warnings
+    );
     assert_eq!(st.tempo_bpm, Some(72.0));
     // Deterministic.
     assert_eq!(build(&s, &opts(dir.path())).unwrap().data.0, mix);
@@ -121,4 +138,103 @@ fn auto_off_and_nothing_else_is_silent() {
         build(&s, &opts(dir.path())).unwrap_err()[0].code,
         "audio.silent"
     );
+}
+
+/// A fake earshot: a shell script whose `make` runs `body` with `$out` set to the `-o` path and
+/// prints `meta` as its JSON result.
+#[cfg(unix)]
+fn fake_earshot(dir: &Path, body: &str, meta: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("earshot");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nout=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-o\" ] && out=\"$a\"; prev=\"$a\"; done\nif [ \"$1\" = make ]; then\n{body}\ncat <<'EOF'\n{meta}\nEOF\nfi\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+const META: &str = r#"{"sound": "fake/tone", "takes": [{"onset_s": 0.0, "peak_s": 0.1}]}"#;
+
+#[cfg(unix)]
+fn cue_scene() -> zf_scene::Scene {
+    scene(
+        serde_json::json!({
+            "cues": [{ "id": "sip", "want": "a sip of tea", "at_s": 1, "dur_s": 0.5 }],
+            "auto": { "enabled": false }
+        }),
+        false,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn earshot_exit_0_without_a_usable_file_is_a_failure_and_falls_back() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let silent = dir.path().join("silent.wav");
+    io::write_wav(&silent, &Stereo::silence(4800)).unwrap();
+    for (body, reason) in [
+        ("true", "wrote no file"),
+        ("printf 'not audio' > \"$out\"", "cannot be decoded"),
+        (&format!("cp '{}' \"$out\"", silent.display()), "is silent"),
+    ] {
+        let case = tempfile::tempdir().unwrap();
+        let o = Options {
+            earshot: Some(fake_earshot(case.path(), body, META)),
+            ..opts(case.path())
+        };
+        let r = build(&cue_scene(), &o).unwrap();
+        let failed = r
+            .warnings
+            .iter()
+            .find(|w| w.code == "audio.earshot_failed")
+            .unwrap_or_else(|| panic!("{body}: {:#?}", r.warnings));
+        assert_eq!(failed.path, "/audio/cues/0/want", "{body}");
+        assert!(
+            failed.message.contains("\"a sip of tea\"") && failed.message.contains(reason),
+            "{body}: {}",
+            failed.message
+        );
+        assert!(r.warnings.iter().any(|w| w.code == "audio.fallback"));
+        assert_eq!(r.data.1.parts[0].source, "procedural (fallback)", "{body}");
+        let cached = std::fs::read_dir(case.path().join("cache"))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(cached, 0, "{body}: a failed sound is not cached");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_good_earshot_sound_is_used_then_cached() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tone = dir.path().join("tone.wav");
+    let t: Vec<f32> = (0..9600).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+    io::write_wav(&tone, &Stereo::from_mono(&t)).unwrap();
+    let o = Options {
+        earshot: Some(fake_earshot(
+            dir.path(),
+            &format!("cp '{}' \"$out\"", tone.display()),
+            META,
+        )),
+        ..opts(dir.path())
+    };
+    let r = build(&cue_scene(), &o).unwrap();
+    assert!(r.warnings.is_empty(), "{:#?}", r.warnings);
+    assert_eq!(
+        (r.data.1.parts[0].source, r.data.1.parts[0].detail.as_str()),
+        ("earshot", "fake/tone")
+    );
+    let again = build(&cue_scene(), &o).unwrap();
+    assert_eq!(again.data.1.parts[0].source, "earshot_cache");
 }

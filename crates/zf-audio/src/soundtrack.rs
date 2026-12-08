@@ -29,7 +29,9 @@ pub struct Part {
     pub id: String,
     /// `music`, `ambience`, `cue`, `auto` or `voice`.
     pub kind: &'static str,
-    /// `procedural`, `earshot`, `earshot_cache` or `file`.
+    /// `procedural` (music and spark crackles, always), `procedural (fallback)` (a described
+    /// sound earshot did not make: not installed or failed; each also has an `audio.fallback`
+    /// warning), `earshot`, `earshot_cache` or `file`.
     pub source: &'static str,
     /// earshot design id, voice preset, music style or event count.
     pub detail: String,
@@ -115,6 +117,30 @@ fn music_detail(m: &zf_scene::Music) -> String {
     d
 }
 
+/// The `source` of a described sound earshot did not make.
+pub const FALLBACK: &str = "procedural (fallback)";
+
+/// The warning of a part that fell back to a procedural sound.
+fn fallback(kind: &str, id: &str, path: &str, installed: bool) -> Issue {
+    let (why, hint) = if installed {
+        (
+            "earshot failed on it (see its audio.earshot_failed warning)",
+            "Reword `want` (see Audio in `zapframe docs`) and build again; the procedural sound only follows a few words of it.",
+        )
+    } else {
+        (
+            "earshot is not installed",
+            "Run `zapframe doctor` and follow the earshot hint for designed sounds.",
+        )
+    };
+    Issue::new(
+        "audio.fallback",
+        path,
+        format!("{kind} `{id}` is a procedural stand-in, not earshot's sound: {why}"),
+        hint,
+    )
+}
+
 /// What a requested sound is for, so its result goes to the right place.
 enum Use {
     Ambience(usize),
@@ -155,6 +181,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             want: b.want.clone(),
             dur_s: span.min(120.0),
             seed: scene.seed,
+            path: format!("/audio/ambience/{i}/want"),
         });
         uses.push(Use::Ambience(i));
     }
@@ -163,6 +190,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             want: q.want.clone(),
             dur_s: q.dur_s,
             seed: scene.seed,
+            path: format!("/audio/cues/{i}/want"),
         });
         uses.push(Use::Cue(i));
     }
@@ -187,6 +215,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                 want: want.to_string(),
                 dur_s: dur.min(120.0),
                 seed: scene.seed,
+                path: "/audio/auto".into(),
             });
             uses.push(u);
         }
@@ -208,10 +237,15 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
             reqs.iter().map(|_| None).collect()
         }
     };
-    let source = |m: &Option<earshot::Made>| match m {
+    let installed = opts.earshot.is_some();
+    // The source of a described sound; a fallback also gets its own warning.
+    let mut source = |m: &Option<earshot::Made>, kind: &str, id: &str, path: &str| match m {
         Some(m) if m.cached => "earshot_cache",
         Some(_) => "earshot",
-        None => "procedural",
+        None => {
+            warnings.push(fallback(kind, id, path, installed));
+            FALLBACK
+        }
     };
     let design = |m: &Option<earshot::Made>, fallback: &str| {
         m.as_ref()
@@ -249,7 +283,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                 parts.push(Part {
                     id: b.id.clone(),
                     kind: "ambience",
-                    source: source(m),
+                    source: source(m, "ambience", &b.id, &format!("/audio/ambience/{i}/want")),
                     detail: design(
                         m,
                         &format!("{:?}", BedKind::from_words(&b.want)).to_lowercase(),
@@ -267,7 +301,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                 parts.push(Part {
                     id: q.id.clone(),
                     kind: "cue",
-                    source: source(m),
+                    source: source(m, "cue", &q.id, &format!("/audio/cues/{i}/want")),
                     detail: design(m, "hit"),
                 });
             }
@@ -283,7 +317,7 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                 parts.push(Part {
                     id: "auto:drops".into(),
                     kind: "auto",
-                    source: source(m),
+                    source: source(m, "auto", "auto:drops", "/audio/auto"),
                     detail: design(m, "plop"),
                 });
             }
@@ -312,10 +346,11 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
                             .collect(),
                     };
                     mix.mix_in(&panned, 0, db_to_gain(audio.auto.gain_db) * e.gain * 0.7);
+                    let id = format!("auto:{}", e.layer);
                     parts.push(Part {
-                        id: format!("auto:{}", e.layer),
+                        source: source(m, "auto", &id, "/audio/auto"),
+                        id,
                         kind: "auto",
-                        source: source(m),
                         detail: design(m, words),
                     });
                 }

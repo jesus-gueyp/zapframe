@@ -379,7 +379,10 @@ pub fn verify(mp4: &Path, profile: Profile, frames: Option<u32>) -> Outcome<Veri
 }
 
 pub fn human(r: &RenderReport) -> String {
-    format!(
+    let audio = r.audio.as_ref().map_or_else(String::new, |a| {
+        format!("\n  {}", crate::audio_cmd::human_line(a))
+    });
+    let text = format!(
         "rendered {} ({} frames, {}) on {} [{}{}]\n  overlay {:.1}s · render+encode {:.1}s · verify {:.1}s · total {:.1}s\n  internal render {:.0} fps · flicker {:.5} · loop seam {}\n  verify: {}\n  report: {}",
         r.output.display(),
         r.frames,
@@ -398,5 +401,6 @@ pub fn human(r: &RenderReport) -> String {
             .map_or("n/a".to_string(), |s| format!("{:.2}x", s.value)),
         r.verify.summary,
         r.report_file.display(),
-    )
+    );
+    format!("{text}{audio}")
 }

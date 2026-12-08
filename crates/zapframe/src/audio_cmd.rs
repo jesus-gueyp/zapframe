@@ -145,7 +145,7 @@ pub fn human(r: &AudioReport) -> String {
     );
     for p in &r.soundtrack.parts {
         s.push_str(&format!(
-            "\n  {:<9} {:<20} {:<14} {}",
+            "\n  {:<9} {:<20} {:<21} {}",
             p.kind, p.id, p.source, p.detail
         ));
     }
@@ -156,6 +156,27 @@ pub fn human_ab(r: &AbReport) -> String {
     let mut s = format!("voice presets on {}:", r.clip.display());
     for t in &r.takes {
         s.push_str(&format!("\n  {:<8} {}", t.preset, t.wav.display()));
+    }
+    s
+}
+
+/// One line on the soundtrack for `render`: loudness, and the parts that fell back to a procedural
+/// sound, if any.
+pub fn human_line(st: &Soundtrack) -> String {
+    let fell: Vec<&str> = st
+        .parts
+        .iter()
+        .filter(|p| p.source == zf_audio::soundtrack::FALLBACK)
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut s = format!(
+        "audio: {} parts, {:.1} LUFS, {:.1} dBTP",
+        st.parts.len(),
+        st.loudness.integrated_lufs,
+        st.loudness.true_peak_dbtp
+    );
+    if !fell.is_empty() {
+        s.push_str(&format!(" · procedural fallback: {}", fell.join(", ")));
     }
     s
 }

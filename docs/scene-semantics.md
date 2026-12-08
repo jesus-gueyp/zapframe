@@ -1332,8 +1332,8 @@ up to 12). Validation codes: `scene.audio.duplicate_id`, `scene.audio.music.root
 after 0 and the previous section, before the clip end), `scene.audio.music.crossfade` (0.1–4),
 `scene.audio.want_empty`, `scene.audio.time`, `scene.audio.cue.dur`, `scene.audio.voice.file`,
 `scene.audio.gain`. At build time: `audio.voice_missing` (the clip file does not exist), `audio.decode`,
-`audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing` and
-`audio.earshot_failed`.
+`audio.silent` (nothing audible to normalize) and the warnings `audio.earshot_missing`,
+`audio.earshot_failed` and `audio.fallback`.
 
 **Loops.** In a looping scene the music tempo snaps so a whole number of 4/4 bars fills the clip (the
 report gives the snapped `tempo_bpm`; music with sections crossfades across the seam instead), drones hold whole cycles, and every sound that rings past the end is
@@ -1342,9 +1342,15 @@ folded back onto the start, so the audio loops with the picture.
 **earshot.** Ambience, cues and the auto plop and beds come from [earshot](https://github.com/Leonxlnx/earshot)
 (`zapframe doctor` installs the pinned 1.0.0 in its own venv), run as `earshot make "<want>" --dur D --seed S`,
 several at once. Results are cached in `<zapframe data dir>/cache/earshot/` by a hash of the earshot version,
-the words, the length and the seed, so a redraft reuses them. Without earshot (or when a request fails) each
-sound falls back to a procedural one picked from the words (fire, rain, water, wind or a room tone; a dark hit
-for thuds and knocks, a bright one otherwise) and the result carries the warning. `ZAPFRAME_EARSHOT` points
+the words, the length and the seed, so a redraft reuses them. A request fails (`audio.earshot_failed`, at the
+`want` that asked for it, with the words, length, seed and the reason) when earshot exits non-zero, and also
+when it exits 0 but wrote no file, a file ffmpeg cannot decode, or a silent one (peak under -60 dBFS);
+nothing of a failed request is cached, and a cached sound that no longer decodes or is silent is made again.
+Without earshot (or when a request fails) each sound falls back to a procedural one picked from the words
+(fire, rain, water, wind or a room tone; a dark hit for thuds and knocks, a bright one otherwise). Every
+fallback is reported: the part's `source` is `procedural (fallback)` and it gets an `audio.fallback` warning
+at its path (`/audio/ambience/<i>/want`, `/audio/cues/<i>/want`, or `/audio/auto` for the plop and beds),
+so a stand-in is never passed off as earshot's sound; `render` also names them on its `audio:` line. `ZAPFRAME_EARSHOT` points
 to a specific binary, or to a missing path to force the fallback.
 
 **Voice presets.** Every preset starts with a de-noise gate (threshold from the clip's own noise floor) and
@@ -1360,8 +1366,8 @@ move independently by resampling and PSOLA back to the target pitch and length.
 | `robot` | monotone 120 Hz, 150 Hz ring modulation, metallic comb, light bitcrush |
 
 **Commands.** `zapframe audio <scene> [--out out]` builds the soundtrack alone into `<out>/<name>.wav` and
-reports its `parts` (`id`, `kind`, `source`: `procedural`, `earshot`, `earshot_cache` or `file`, and a
-detail such as earshot's design id), `loudness` and `tempo_bpm`. `zapframe audio --ab <clip> [--out out]`
+reports its `parts` (`id`, `kind`, `source`: `procedural`, `procedural (fallback)`, `earshot`,
+`earshot_cache` or `file`, and a detail such as earshot's design id), `loudness` and `tempo_bpm`. `zapframe audio --ab <clip> [--out out]`
 runs one recorded clip through every preset into `<out>/<clip>-<preset>.wav`, each normalized to -15 LUFS so
 they compare fairly. `render` and `draft` mux the soundtrack (AAC-LC 48 kHz stereo: 320 kbps master,
 256 kbps social, 128 kbps draft); a draft carries its window's part of the full mix and, in Studio, the draft
