@@ -1,0 +1,24 @@
+{
+ "name": "child_laughter",
+ "says": "a small child laughing",
+ "built": "A person's laugh raised about half an octave so it is small and quick, a second giggle higher and softer inside it, in a room.",
+ "kind": "event",
+ "space": "room",
+ "layers": [
+  {
+   "sound": "laugh/person",
+   "pitch": 6,
+   "highpass": 250,
+   "gain": 0
+  },
+  {
+   "sound": "laugh/person",
+   "pitch": 9,
+   "seed": 2,
+   "at": 0.35,
+   "highpass": 400,
+   "lowpass": 7000,
+   "gain": -9
+  }
+ ]
+}

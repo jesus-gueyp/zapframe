@@ -1,4 +1,5 @@
-//! Environment checks for zapframe: Node, HyperFrames, ffmpeg/ffprobe, Python/uv, earshot and GPU.
+//! Environment checks for zapframe: Node, HyperFrames, ffmpeg/ffprobe, Python/uv, earshot (and
+//! its optional listening extra) and GPU; and the install of that extra.
 //!
 //! [`run`] probes the real machine; [`run_with`] takes an injectable [`Runner`] and [`Env`] so
 //! version parsing and status logic are unit-tested without real tools. Every probe has a
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use zf_core::Issue;
+use zf_core::{Issue, Outcome, Reported};
 
 /// HyperFrames version zapframe is pinned to.
 pub const HYPERFRAMES_VERSION: &str = "0.9.104";
@@ -51,7 +52,8 @@ impl Status {
 /// Result of checking one dependency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Check {
-    /// Stable check id: `node`, `hyperframes`, `ffmpeg`, `ffprobe`, `python3`, `uv`, `earshot`, `gpu`.
+    /// Stable check id: `node`, `hyperframes`, `ffmpeg`, `ffprobe`, `python3`, `uv`, `earshot`,
+    /// `earshot_listen`, `gpu`.
     pub id: String,
     /// Whether a failure of this check makes the doctor report not ok.
     pub required: bool,
@@ -70,6 +72,172 @@ pub struct Check {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DoctorReport {
     pub checks: Vec<Check>,
+    /// What `zapframe doctor --install-listen` installed, when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<ListenInstall>,
+}
+
+/// The pip requirement of earshot's listening extra (torch, transformers, librosa), pinned to the
+/// same earshot release `doctor` installs.
+pub const LISTEN_SPEC: &str = "earshot[listen] @ git+https://github.com/Leonxlnx/earshot@v1.0.0";
+
+/// Python run in earshot's venv to see whether listening works: `listen ok`, or `missing: <names>`.
+pub const LISTEN_PROBE: &str = "import importlib.util as u; m = [n for n in ('torch', 'transformers', 'librosa') if u.find_spec(n) is None]; print('missing: ' + ', '.join(m) if m else 'listen ok')";
+
+/// What `zapframe doctor --install-listen` did.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ListenInstall {
+    /// earshot's venv the extra went into.
+    pub venv: String,
+    /// The install command that ran.
+    pub command: String,
+    /// Size of the venv before and after, and what the install added (MB).
+    pub venv_mb_before: f64,
+    pub venv_mb_after: f64,
+    pub added_mb: f64,
+    /// Whether `earshot doctor --fetch` downloaded the listening models (about 1.1 GB, in
+    /// earshot's model cache, not the venv).
+    pub models_fetched: bool,
+    /// Wall time of the install and the model download (s).
+    pub seconds: f64,
+}
+
+/// Runs long commands (no timeout) and measures folders; tests inject a fake.
+pub trait Exec {
+    /// Run `program args` to the end.
+    fn exec(&self, program: &Path, args: &[&str]) -> Result<CmdOutput, String>;
+    /// Bytes of every file under `path`.
+    fn size(&self, path: &Path) -> u64;
+}
+
+/// Runs commands on the real machine.
+pub struct SystemExec;
+
+impl Exec for SystemExec {
+    fn exec(&self, program: &Path, args: &[&str]) -> Result<CmdOutput, String> {
+        let o = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+        Ok(CmdOutput {
+            success: o.status.success(),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        })
+    }
+
+    fn size(&self, path: &Path) -> u64 {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if !meta.is_dir() {
+            return meta.len();
+        }
+        std::fs::read_dir(path)
+            .map(|d| d.flatten().map(|e| self.size(&e.path())).sum())
+            .unwrap_or(0)
+    }
+}
+
+/// The last non-empty lines of a command's error output, for a message.
+fn tail(o: &CmdOutput) -> String {
+    let text = if o.stderr.trim().is_empty() {
+        &o.stdout
+    } else {
+        &o.stderr
+    };
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(3)..].join(" | ")
+}
+
+/// Install earshot's listening extra into zapframe's own earshot venv with uv, then let earshot
+/// download its listening models.
+pub fn install_listen() -> Outcome<ListenInstall> {
+    install_listen_with(&SystemRunner, &SystemExec, &Env::from_system())
+}
+
+/// [`install_listen`] through `runner` (to find uv and the venv) and `exec` (to run and measure).
+pub fn install_listen_with(r: &dyn Runner, x: &dyn Exec, env: &Env) -> Outcome<ListenInstall> {
+    let venv = env.data_dir.join("earshot/.venv");
+    let (python, earshot) = if env.windows() {
+        (
+            venv.join("Scripts/python.exe"),
+            venv.join("Scripts/earshot.exe"),
+        )
+    } else {
+        (venv.join("bin/python"), venv.join("bin/earshot"))
+    };
+    if !r.exists(&python) {
+        return Err(vec![Issue::new(
+            "doctor.install_listen.no_earshot",
+            venv.display().to_string(),
+            format!(
+                "earshot is not installed in zapframe's venv ({})",
+                venv.display()
+            ),
+            install_hint(&env.os, "earshot", &env.data_dir),
+        )]);
+    }
+    let Some(uv) = r.which("uv") else {
+        return Err(vec![Issue::new(
+            "doctor.install_listen.no_uv",
+            "",
+            "uv is not installed",
+            install_hint(&env.os, "uv", &env.data_dir),
+        )]);
+    };
+    let t0 = Instant::now();
+    let before = x.size(&venv);
+    let py = python.display().to_string();
+    let args = ["pip", "install", "--python", py.as_str(), LISTEN_SPEC];
+    let command = format!("{} {}", uv.display(), args.join(" "));
+    let fail = |msg: String| {
+        vec![Issue::new(
+            "doctor.install_listen.failed",
+            "",
+            msg,
+            format!(
+                "Check the network and free space (about 3 GB), then run again; or by hand: {command}"
+            ),
+        )]
+    };
+    match x.exec(&uv, &args) {
+        Ok(o) if o.success => {}
+        Ok(o) => return Err(fail(format!("the install failed: {}", tail(&o)))),
+        Err(e) => return Err(fail(e)),
+    }
+    let mut warnings = Vec::new();
+    let models_fetched = match x.exec(&earshot, &["doctor", "--fetch", "--json"]) {
+        Ok(o) if o.success => true,
+        other => {
+            let why = match other {
+                Ok(o) => tail(&o),
+                Err(e) => e,
+            };
+            warnings.push(Issue::new(
+                "doctor.install_listen.models",
+                "",
+                format!("the listening extra is installed, but its models could not be fetched: {why}"),
+                format!("earshot downloads them on the first listening call; or run `{} doctor --fetch`.", earshot.display()),
+            ));
+            false
+        }
+    };
+    let after = x.size(&venv);
+    let mb = |b: u64| (b as f64 / f64::from(1u32 << 20) * 10.0).round() / 10.0;
+    Ok(Reported {
+        data: ListenInstall {
+            venv: venv.display().to_string(),
+            command,
+            venv_mb_before: mb(before),
+            venv_mb_after: mb(after),
+            added_mb: mb(after.saturating_sub(before)),
+            models_fetched,
+            seconds: t0.elapsed().as_secs_f64(),
+        },
+        warnings,
+    })
 }
 
 impl DoctorReport {
@@ -142,6 +310,22 @@ impl DoctorReport {
             }
         }
         let mut out = String::new();
+        if let Some(i) = &self.install {
+            let _ = writeln!(
+                out,
+                "installed earshot's listening extra into {} in {:.0}s: +{:.0} MB ({:.0} -> {:.0} MB){}\n",
+                i.venv,
+                i.seconds,
+                i.added_mb,
+                i.venv_mb_before,
+                i.venv_mb_after,
+                if i.models_fetched {
+                    ", models fetched"
+                } else {
+                    ", models not fetched yet"
+                }
+            );
+        }
         for r in std::iter::once(&head).chain(rows.iter()) {
             let line: Vec<String> = r
                 .iter()
@@ -667,6 +851,75 @@ fn check_earshot(r: &dyn Runner, env: &Env) -> Check {
     c
 }
 
+/// The Python beside an earshot binary (its venv's), or inside a venv folder.
+fn earshot_python(earshot: &Path, windows: bool) -> PathBuf {
+    let exe = if windows { "python.exe" } else { "python" };
+    if earshot.file_name().is_some_and(|n| n == ".venv") {
+        earshot
+            .join(if windows { "Scripts" } else { "bin" })
+            .join(exe)
+    } else {
+        earshot.with_file_name(exe)
+    }
+}
+
+/// Whether earshot can listen (`match`, `critique`): its listening extra is installed in the
+/// Python it runs with.
+fn check_listen(r: &dyn Runner, env: &Env, earshot: &Check) -> Check {
+    let mut c = check("earshot_listen", false, Status::Missing);
+    c.required_version = Some("torch, transformers, librosa".into());
+    let install = "listening (`earshot match`, about 2-3 GB: torch, transformers, librosa, and 1.1 GB of models): run `zapframe doctor --install-listen`";
+    let path = match (&earshot.status, &earshot.path) {
+        (Status::Ok | Status::Warn, Some(p)) => earshot_python(Path::new(p), env.windows()),
+        _ => {
+            c.hint = Some(format!(
+                "install earshot first ({}), then {install}",
+                install_hint(&env.os, "earshot", &env.data_dir)
+            ));
+            return c;
+        }
+    };
+    c.path = Some(path.display().to_string());
+    if !r.exists(&path) {
+        c.hint = Some(format!("no Python beside earshot; {install}"));
+        return c;
+    }
+    match r.run(&path, &["-c", LISTEN_PROBE]) {
+        Ok(o) if o.success && o.stdout.trim() == "listen ok" => {
+            c.status = Status::Ok;
+            c.found_version = Some("torch, transformers, librosa".into());
+        }
+        Ok(o) if o.success => {
+            c.found_version = Some(o.stdout.trim().to_string());
+            c.hint = Some(install.to_string());
+        }
+        Ok(o) => {
+            c.status = Status::Error;
+            c.hint = Some(format!("{}; {install}", tail(&o)));
+        }
+        Err(e) => {
+            c.status = Status::Error;
+            c.hint = Some(format!("{e}; {install}"));
+        }
+    }
+    c
+}
+
+/// Whether the earshot zapframe uses can listen. `$ZAPFRAME_EARSHOT_LISTEN` overrides it: `1` or
+/// `0` (tests use it with a fake earshot).
+pub fn earshot_listens() -> bool {
+    if let Some(v) = std::env::var_os("ZAPFRAME_EARSHOT_LISTEN").filter(|v| !v.is_empty()) {
+        return v == "1" || v == "true";
+    }
+    let Some(bin) = find_earshot() else {
+        return false;
+    };
+    let env = Env::from_system();
+    let mut earshot = check("earshot", false, Status::Ok);
+    earshot.path = Some(bin.display().to_string());
+    check_listen(&SystemRunner, &env, &earshot).status == Status::Ok
+}
+
 fn check_gpu(r: &dyn Runner, env: &Env) -> Check {
     let hint = install_hint(&env.os, "gpu", &env.data_dir);
     let mut c = check("gpu", true, Status::Missing);
@@ -716,6 +969,8 @@ pub fn run_with(runner: &dyn Runner, env: &Env) -> DoctorReport {
     } else {
         &["python3"]
     };
+    let earshot = check_earshot(runner, env);
+    let listen = check_listen(runner, env, &earshot);
     let checks = vec![
         simple(
             "node",
@@ -744,10 +999,14 @@ pub fn run_with(runner: &dyn Runner, env: &Env) -> DoctorReport {
             Some(">= 3.10".into()),
         ),
         simple("uv", false, &["uv"], &["--version"], None, None),
-        check_earshot(runner, env),
+        earshot,
+        listen,
         check_gpu(runner, env),
     ];
-    DoctorReport { checks }
+    DoctorReport {
+        checks,
+        install: None,
+    }
 }
 
 #[cfg(test)]
@@ -808,7 +1067,13 @@ mod tests {
                 .tool("python3", "--version", "Python 3.12.4")
                 .tool("uv", "--version", "uv 0.9.3 (Homebrew 2025-10-01)")
                 .tool("earshot", "--version", "earshot 0.1.0")
+                .listen("listen ok")
                 .gpu(GpuProbe::Hardware("Apple M2".into(), "Metal".into()))
+        }
+        /// earshot's Python (beside `/bin/earshot`) answers the listen probe with `answer`.
+        fn listen(mut self, answer: &str) -> Self {
+            self.existing.insert(PathBuf::from("/bin/python"));
+            self.out("python", &format!("-c {LISTEN_PROBE}"), answer)
         }
     }
 
@@ -897,7 +1162,131 @@ mod tests {
             "{:?}",
             r.checks
         );
-        assert_eq!(r.checks.len(), 8);
+        assert_eq!(r.checks.len(), 9);
+    }
+
+    #[test]
+    fn listening_is_reported_by_its_own_optional_check() {
+        let r = run_with(&Fake::healthy(), &env());
+        let c = get(&r, "earshot_listen");
+        assert_eq!((c.status, c.required), (Status::Ok, false));
+        assert_eq!(c.path.as_deref(), Some("/bin/python"));
+
+        let r = run_with(
+            &Fake::healthy().listen("missing: torch, transformers"),
+            &env(),
+        );
+        assert!(r.ok());
+        let c = get(&r, "earshot_listen");
+        assert_eq!(c.status, Status::Missing);
+        assert!(
+            c.hint
+                .as_deref()
+                .unwrap()
+                .contains("zapframe doctor --install-listen"),
+            "{c:?}"
+        );
+        assert_eq!(r.warnings()[0].code, "doctor.earshot_listen.missing");
+
+        let mut no_earshot = Fake::healthy();
+        no_earshot.on_path.remove("earshot");
+        let r = run_with(&no_earshot, &env());
+        let c = get(&r, "earshot_listen");
+        assert_eq!(c.status, Status::Missing);
+        assert!(
+            c.hint.as_deref().unwrap().contains("earshot first"),
+            "{c:?}"
+        );
+    }
+
+    /// Runs nothing: records the commands and reports sizes from a list.
+    struct FakeExec {
+        calls: std::cell::RefCell<Vec<String>>,
+        sizes: std::cell::RefCell<Vec<u64>>,
+        fail: Option<&'static str>,
+    }
+
+    impl FakeExec {
+        fn new(fail: Option<&'static str>) -> Self {
+            FakeExec {
+                calls: Default::default(),
+                sizes: std::cell::RefCell::new(vec![300 << 20, 2_900 << 20]),
+                fail,
+            }
+        }
+    }
+
+    impl Exec for FakeExec {
+        fn exec(&self, program: &Path, args: &[&str]) -> Result<CmdOutput, String> {
+            let line = format!("{} {}", program.display(), args.join(" "));
+            self.calls.borrow_mut().push(line.clone());
+            let failed = self.fail.is_some_and(|f| line.contains(f));
+            Ok(CmdOutput {
+                success: !failed,
+                stdout: "{}".into(),
+                stderr: if failed {
+                    "no space left".into()
+                } else {
+                    String::new()
+                },
+            })
+        }
+        fn size(&self, _path: &Path) -> u64 {
+            self.sizes.borrow_mut().remove(0)
+        }
+    }
+
+    fn managed() -> Fake {
+        let mut f = Fake::healthy();
+        f.existing
+            .insert(PathBuf::from("/data/zapframe/earshot/.venv/bin/python"));
+        f
+    }
+
+    #[test]
+    fn install_listen_adds_the_extra_with_uv_then_fetches_the_models() {
+        let x = FakeExec::new(None);
+        let r = install_listen_with(&managed(), &x, &env()).unwrap();
+        let calls = x.calls.borrow();
+        assert_eq!(
+            calls[0],
+            format!(
+                "/bin/uv pip install --python /data/zapframe/earshot/.venv/bin/python {LISTEN_SPEC}"
+            )
+        );
+        assert_eq!(
+            calls[1],
+            "/data/zapframe/earshot/.venv/bin/earshot doctor --fetch --json"
+        );
+        let d = &r.data;
+        assert_eq!(
+            (d.venv_mb_before, d.venv_mb_after, d.added_mb),
+            (300.0, 2900.0, 2600.0)
+        );
+        assert!(d.models_fetched && d.seconds >= 0.0);
+        assert!(r.warnings.is_empty());
+    }
+
+    #[test]
+    fn install_listen_fails_with_codes_and_hints() {
+        // No managed earshot venv.
+        let e = install_listen_with(&Fake::healthy(), &FakeExec::new(None), &env()).unwrap_err();
+        assert_eq!(e[0].code, "doctor.install_listen.no_earshot");
+        assert!(e[0].hint.contains("uv venv"), "{}", e[0].hint);
+        // No uv.
+        let mut f = managed();
+        f.on_path.remove("uv");
+        let e = install_listen_with(&f, &FakeExec::new(None), &env()).unwrap_err();
+        assert_eq!(e[0].code, "doctor.install_listen.no_uv");
+        // uv fails.
+        let e = install_listen_with(&managed(), &FakeExec::new(Some("pip install")), &env())
+            .unwrap_err();
+        assert_eq!(e[0].code, "doctor.install_listen.failed");
+        assert!(e[0].message.contains("no space left"), "{}", e[0].message);
+        // The models cannot be fetched: installed, with a warning.
+        let r = install_listen_with(&managed(), &FakeExec::new(Some("--fetch")), &env()).unwrap();
+        assert!(!r.data.models_fetched);
+        assert_eq!(r.warnings[0].code, "doctor.install_listen.models");
     }
 
     #[test]
@@ -1076,7 +1465,7 @@ mod tests {
         assert_eq!(uv["required"], false);
         let h = r.human();
         let lines: Vec<&str> = h.lines().collect();
-        assert_eq!(lines.len(), 9);
+        assert_eq!(lines.len(), 10);
         let col = lines[0].find("status").unwrap();
         assert!(lines.iter().all(|l| l.len() > col));
     }

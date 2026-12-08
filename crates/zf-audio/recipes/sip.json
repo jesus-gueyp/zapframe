@@ -1,0 +1,38 @@
+{
+ "name": "sip",
+ "says": "a person sipping a hot drink from a cup",
+ "built": "A short slurp of air and liquid: the first breath of straw bubbles, raised and thinned, with a little pour under it, then the cup set down softly.",
+ "kind": "event",
+ "space": "booth",
+ "layers": [
+  {
+   "sound": "straw/bubbles",
+   "cut": [
+    0,
+    0.45
+   ],
+   "pitch": 7,
+   "highpass": 900,
+   "lowpass": 6000,
+   "fade_out": 0.1,
+   "gain": 0
+  },
+  {
+   "sound": "water/pour",
+   "cut": [
+    0.3,
+    0.7
+   ],
+   "pitch": 4,
+   "lowpass": 2500,
+   "fade_in": 0.05,
+   "fade_out": 0.1,
+   "gain": -10
+  },
+  {
+   "sound": "cup/set",
+   "at": 0.9,
+   "gain": -12
+  }
+ ]
+}

@@ -26,12 +26,14 @@ pub fn mix(
     if scene.audio.is_none() {
         return Ok(None);
     }
+    let earshot = zf_doctor::find_earshot();
     let opts = Options {
         scene_dir: scene_path
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
         cache_dir: zf_audio::earshot::default_cache_dir(),
-        earshot: zf_doctor::find_earshot(),
+        listen: earshot.is_some() && zf_doctor::earshot_listens(),
+        earshot,
     };
     build(scene, &opts).map(Some)
 }
@@ -144,10 +146,21 @@ pub fn human(r: &AudioReport) -> String {
         r.soundtrack.seconds
     );
     for p in &r.soundtrack.parts {
-        s.push_str(&format!(
-            "\n  {:<9} {:<20} {:<14} {}",
-            p.kind, p.id, p.source, p.detail
-        ));
+        let lv = &p.levels;
+        let onset = lv
+            .onset_s
+            .map_or_else(|| "-".to_string(), |t| format!("{t:.2}s"));
+        let mut line = format!(
+            "\n  {:<9} {:<20} {:<21} {:<22} peak {:>4.0} dBFS  onset {onset}",
+            p.kind, p.id, p.source, p.detail, lv.peak_dbfs
+        );
+        if !lv.silences.is_empty() {
+            line.push_str(&format!("  silences {}", lv.silences.len()));
+        }
+        if let Some(h) = &p.listen {
+            line.push_str(&format!("  heard: {} (z {:.1})", h.verdict, h.z));
+        }
+        s.push_str(&line);
     }
     s
 }
@@ -156,6 +169,27 @@ pub fn human_ab(r: &AbReport) -> String {
     let mut s = format!("voice presets on {}:", r.clip.display());
     for t in &r.takes {
         s.push_str(&format!("\n  {:<8} {}", t.preset, t.wav.display()));
+    }
+    s
+}
+
+/// One line on the soundtrack for `render`: loudness, and the parts that fell back to a procedural
+/// sound, if any.
+pub fn human_line(st: &Soundtrack) -> String {
+    let fell: Vec<&str> = st
+        .parts
+        .iter()
+        .filter(|p| p.source == zf_audio::soundtrack::FALLBACK)
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut s = format!(
+        "audio: {} parts, {:.1} LUFS, {:.1} dBTP",
+        st.parts.len(),
+        st.loudness.integrated_lufs,
+        st.loudness.true_peak_dbtp
+    );
+    if !fell.is_empty() {
+        s.push_str(&format!(" · procedural fallback: {}", fell.join(", ")));
     }
     s
 }

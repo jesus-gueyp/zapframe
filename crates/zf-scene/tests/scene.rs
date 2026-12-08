@@ -1019,6 +1019,99 @@ fn audio_rules_report_code_and_path() {
 }
 
 #[test]
+fn music_sections_parse_and_inherit_unset_fields() {
+    let v = with_audio(json!({
+        "music": {
+            "style": "ambient", "root": "C", "mode": "major", "crossfade_s": 0.5,
+            "sections": [{ "start_s": 2, "style": "chiptune", "mode": "minor", "gain_db": -12 }]
+        }
+    }));
+    assert!(errors(&v).is_empty(), "{:#?}", errors(&v));
+    let m = parse_str(&v.to_string())
+        .unwrap()
+        .data
+        .audio
+        .unwrap()
+        .music
+        .unwrap();
+    assert_eq!(m.crossfade_s, Some(0.5));
+    let s = &m.sections[0];
+    assert_eq!(s.start_s, 2.0);
+    assert_eq!(s.style, Some(zf_scene::MusicStyle::Chiptune));
+    assert_eq!((s.root.as_deref(), s.tempo_bpm), (None, None));
+    let e = m.section_music(0);
+    assert_eq!(e.style, zf_scene::MusicStyle::Chiptune);
+    assert_eq!(
+        (e.root.as_str(), e.mode, e.gain_db),
+        ("C", zf_scene::Mode::Minor, -12.0)
+    );
+    assert!(e.sections.is_empty());
+    // Music without sections serializes as before: no `sections` or `crossfade_s` keys.
+    let plain = with_audio(json!({ "music": { "style": "ambient" } }));
+    let m = parse_str(&plain.to_string())
+        .unwrap()
+        .data
+        .audio
+        .unwrap()
+        .music
+        .unwrap();
+    let out = serde_json::to_value(&m).unwrap();
+    assert!(
+        out.get("sections").is_none() && out.get("crossfade_s").is_none(),
+        "{out}"
+    );
+}
+
+#[test]
+fn music_section_rules_report_code_and_path() {
+    let v = with_audio(json!({
+        "music": {
+            "crossfade_s": 9,
+            "sections": [
+                { "start_s": 0 },
+                { "start_s": 3, "root": "H", "tempo_bpm": 10, "gain_db": 5 },
+                { "start_s": 2 },
+                { "start_s": 99 }
+            ]
+        }
+    }));
+    let e = errors(&v);
+    find(
+        &e,
+        "scene.audio.music.crossfade",
+        "/audio/music/crossfade_s",
+    );
+    find(
+        &e,
+        "scene.audio.music.section.start",
+        "/audio/music/sections/0/start_s",
+    );
+    find(&e, "scene.audio.music.root", "/audio/music/sections/1/root");
+    find(
+        &e,
+        "scene.audio.music.tempo",
+        "/audio/music/sections/1/tempo_bpm",
+    );
+    find(&e, "scene.audio.gain", "/audio/music/sections/1/gain_db");
+    find(
+        &e,
+        "scene.audio.music.section.start",
+        "/audio/music/sections/2/start_s",
+    );
+    find(
+        &e,
+        "scene.audio.music.section.start",
+        "/audio/music/sections/3/start_s",
+    );
+    let hint = &e
+        .iter()
+        .find(|i| i.path == "/audio/music/sections/2/start_s")
+        .unwrap()
+        .hint;
+    assert!(hint.contains("increasing"), "{hint}");
+}
+
+#[test]
 fn audio_unknown_preset_is_an_unknown_value() {
     let v = with_audio(json!({
         "voice": [{ "id": "v", "file": "a.wav", "at_s": 0, "preset": "chipmunk" }]

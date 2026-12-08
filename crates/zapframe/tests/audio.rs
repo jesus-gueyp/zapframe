@@ -110,6 +110,34 @@ fn audio_command_writes_a_normalized_soundtrack() {
         .map(|p| p["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["music", "cue", "voice"]);
+    // The cue fell back to a procedural sound: its part and a warning say so.
+    assert_eq!(
+        d["soundtrack"]["parts"][1]["source"],
+        "procedural (fallback)"
+    );
+    assert!(
+        warned
+            .iter()
+            .any(|w| w["code"] == "audio.fallback" && w["path"] == "/audio/cues/0/want"),
+        "{v}"
+    );
+    // The human output lists it too.
+    let o = Command::new(env!("CARGO_BIN_EXE_zapframe"))
+        .args([
+            "audio".as_ref(),
+            scene.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ])
+        .env("ZAPFRAME_EARSHOT", "/nonexistent/earshot")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        text.lines()
+            .any(|l| l.contains("tap") && l.contains("procedural (fallback)")),
+        "{text}"
+    );
 }
 
 #[test]
@@ -210,4 +238,61 @@ fn draft_of_a_scene_with_audio_carries_the_window_of_the_mix() {
         .unwrap();
     let dur: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap();
     assert!((dur - 2.0).abs() < 0.05, "{dur}");
+}
+
+/// With `ZAPFRAME_EARSHOT_LISTEN=1` every earshot sound is matched against its words; a fake
+/// earshot stands in (no listening models needed).
+#[cfg(unix)]
+#[test]
+fn audio_command_listens_to_earshot_sounds_when_listening_is_available() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tone = voice_clip(dir.path());
+    let fake = dir.path().join("earshot");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nout=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-o\" ] && out=\"$a\"; prev=\"$a\"; done\n\
+             if [ \"$1\" = make ]; then cp '{}' \"$out\"; echo '{{\"sound\": \"door/shut\", \"takes\": [{{\"onset_s\": 0, \"peak_s\": 0.1}}]}}'; fi\n\
+             if [ \"$1\" = match ]; then echo '{{\"z\": 0.4, \"verdict\": \"no match\", \"closest_vocab\": [{{\"term\": \"a buzzing voice\"}}]}}'; fi\n",
+            tone.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let scene = scene_file(
+        dir.path(),
+        serde_json::json!({ "cues": [{ "id": "door", "want": "a heavy wooden door thud", "at_s": 1 }] }),
+    );
+    let out = dir.path().join("out");
+    let o = Command::new(env!("CARGO_BIN_EXE_zapframe"))
+        .args([
+            "--json".as_ref(),
+            "audio".as_ref(),
+            scene.as_os_str(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ])
+        .env("ZAPFRAME_EARSHOT", &fake)
+        .env("ZAPFRAME_EARSHOT_LISTEN", "1")
+        .env("ZAPFRAME_HOME", dir.path().join("home"))
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{v}");
+    let part = &v["data"]["soundtrack"]["parts"][0];
+    assert_eq!(part["source"], "earshot", "{v}");
+    assert_eq!(part["listen"]["verdict"], "no match");
+    assert!(part["levels"]["peak_dbfs"].is_number(), "{part}");
+    assert!(
+        v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "audio.listen.mismatch" && w["path"] == "/audio/cues/0/want"),
+        "{v}"
+    );
 }

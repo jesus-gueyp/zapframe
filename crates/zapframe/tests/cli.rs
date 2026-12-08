@@ -79,10 +79,26 @@ fn doctor_reports_every_check() {
         "python3",
         "uv",
         "earshot",
+        "earshot_listen",
         "gpu",
     ] {
         assert!(ids.contains(&id), "doctor is missing check `{id}`: {ids:?}");
     }
+}
+
+#[test]
+fn install_listen_without_earshot_fails_with_a_code_and_installs_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_zapframe"))
+        .args(["--json", "doctor", "--install-listen"])
+        .env("ZAPFRAME_HOME", home.path())
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(1), "{v}");
+    assert_envelope(&v);
+    assert_eq!(v["errors"][0]["code"], "doctor.install_listen.no_earshot");
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]
