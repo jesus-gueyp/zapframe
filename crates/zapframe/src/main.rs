@@ -12,8 +12,11 @@ mod audio_cmd;
 mod docs_cmd;
 mod draft_cmd;
 mod frame_cmd;
+mod hook_cmd;
 mod mcp_cmd;
+mod package_cmd;
 mod project_cmd;
+mod publish_cmd;
 mod reference_cmd;
 mod render_cmd;
 mod sprite_cmd;
@@ -42,6 +45,11 @@ enum Command {
         /// earshot sound of a soundtrack is checked against its `want` with `earshot match`.
         #[arg(long)]
         install_listen: bool,
+        /// Instead of the dependencies, print the dated network rules the social pack uses
+        /// (upload pages, text limits, AI-label rules, sources) and warn when they are older than
+        /// 90 days.
+        #[arg(long)]
+        network_rules: bool,
     },
     /// Print the JSON Schema of a zapframe format.
     Schema {
@@ -168,6 +176,47 @@ enum Command {
         /// Expected frame count of the output file; defaults to `output_frames` in the sibling `.report.json`.
         #[arg(long)]
         frames: Option<u32>,
+    },
+    /// Measure the hook of an exported video: what changes, moves and sounds in its first 1.5 s,
+    /// and whether the hook text sits inside every network's safe zone.
+    HookReport {
+        /// The exported MP4 (the social profile is what viewers see).
+        video: PathBuf,
+        /// The scene, to locate the hook text and check it against the safe zones.
+        #[arg(long)]
+        scene: Option<PathBuf>,
+    },
+    /// Write the social pack: per network, the agent's es/en texts (validated against the
+    /// network's limits), the reach strategy, the labelling rule, the cover frame and the hook report.
+    Package {
+        /// The project folder (holds `.zapframe/project.json`).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// The texts the agent wrote (`zapframe schema copy`).
+        #[arg(long)]
+        copy: PathBuf,
+        /// A network to pack (repeatable): tiktok, instagram_reels, youtube_shorts,
+        /// facebook_reels. Default: the networks in the copy file.
+        #[arg(long = "network")]
+        networks: Vec<String>,
+        /// Output folder; default `<dir>/out/package`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Assisted publishing: write one local page per network with the video path, the texts to
+    /// paste (copy buttons) and the upload link. Nothing is uploaded or clicked for you.
+    PublishAssist {
+        /// The pack folder written by `zapframe package`.
+        #[arg(long, default_value = "out/package")]
+        package: PathBuf,
+        /// A network to publish to (repeatable); default every network in the pack.
+        #[arg(long = "network")]
+        networks: Vec<String>,
+        /// Also open the pages and upload pages in a browser on a temporary profile, and delete
+        /// the profile when the browser closes (waits until then). In T3 Code, open the upload
+        /// pages in the side panel instead.
+        #[arg(long)]
+        open: bool,
     },
 }
 
@@ -333,6 +382,8 @@ enum SchemaName {
     Project,
     Doctor,
     Envelope,
+    /// The texts the agent writes for `zapframe package`.
+    Copy,
 }
 
 fn emit<T: Serialize>(json: bool, env: &Envelope<T>, human: impl FnOnce(&T) -> String) -> ExitCode {
@@ -411,7 +462,24 @@ fn main() -> ExitCode {
         Err(e) => return usage_error(&e),
     };
     match cli.command {
-        Command::Doctor { install_listen } => {
+        Command::Doctor {
+            network_rules: true,
+            ..
+        } => {
+            let r = zf_social::networks::rules(zf_social::networks::today_days());
+            let env = Envelope::with_data(true, r.data, Vec::new(), r.warnings);
+            emit(cli.json, &env, |d| {
+                let mut s = format!(
+                    "network rules checked {} ({} days ago; stale after {}):\n",
+                    d.checked, d.age_days, d.stale_after_days
+                );
+                for n in &d.networks {
+                    s.push_str(&format!("  {:<16} {}\n", n.id, n.upload_url));
+                }
+                s.trim_end().to_string()
+            })
+        }
+        Command::Doctor { install_listen, .. } => {
             let mut install = None;
             let mut warnings = Vec::new();
             if install_listen {
@@ -450,6 +518,7 @@ fn main() -> ExitCode {
                     serde_json::to_value(schemars::schema_for!(zf_doctor::DoctorReport))
                         .expect("schema")
                 }
+                SchemaName::Copy => zf_social::copy::schema(),
                 SchemaName::Envelope => {
                     serde_json::to_value(schemars::schema_for!(Envelope<serde_json::Value>))
                         .expect("schema")
@@ -638,6 +707,37 @@ fn main() -> ExitCode {
             emit(cli.json, &env, |v| {
                 format!("{}: {}", v.file.display(), v.summary)
             })
+        }
+        Command::HookReport { video, scene } => {
+            let env = Envelope::from_outcome(hook_cmd::hook_report(&video, scene.as_deref()));
+            emit(cli.json, &env, hook_cmd::human)
+        }
+        Command::Package {
+            dir,
+            copy,
+            networks,
+            out,
+        } => {
+            let env = Envelope::from_outcome(package_cmd::package(package_cmd::PackageArgs {
+                dir: &dir,
+                copy: &copy,
+                networks: &networks,
+                out: out.as_deref(),
+            }));
+            emit(cli.json, &env, package_cmd::human)
+        }
+        Command::PublishAssist {
+            package,
+            networks,
+            open,
+        } => {
+            let env =
+                Envelope::from_outcome(publish_cmd::publish_assist(publish_cmd::PublishArgs {
+                    package: &package,
+                    networks: &networks,
+                    open,
+                }));
+            emit(cli.json, &env, publish_cmd::human)
         }
     }
 }

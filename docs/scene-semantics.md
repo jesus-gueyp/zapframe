@@ -1683,3 +1683,63 @@ negative or longer than half the window), `scene.opacity.range` (an opacity or a
 the colour codes for `/fade/color`. `examples/scenes/test/scene-cut.json` (`zapframe examples scene-cut`)
 cuts from a campfire night to a dawn meadow with a 1 s dissolve, each with its own lights, under a fade in
 from and out to black.
+
+## Social pack and publishing
+
+After the export, `zapframe package` writes one pack per network: TikTok (`tiktok`), Instagram
+Reels (`instagram_reels`), YouTube Shorts (`youtube_shorts`) and Facebook Reels (`facebook_reels`).
+zapframe has no language model (ADR 0001): the agent writes the texts in a copy file and zapframe
+checks them, adds what is deterministic and writes the files.
+
+### The copy file
+
+`zapframe schema copy` is the exact format. Per network, `es` and `en` texts, each with a
+`description` (no hashtags) and `hashtags` (`#` followed by letters, digits or `_`); YouTube also
+needs a `title`. `hook` holds the hook strategist's `score` (0-10) and `rationale`; `cover_s` picks
+the cover frame (default: when the hook text appears, else 0.5 s).
+
+```json
+{
+  "networks": {
+    "youtube_shorts": {
+      "es": { "title": "Una Navidad distinta", "description": "Lo que importa no se envuelve.", "hashtags": ["#navidad", "#pixelart"] },
+      "en": { "title": "A different Christmas", "description": "What matters can't be wrapped.", "hashtags": ["#christmas", "#pixelart"] }
+    }
+  },
+  "hook": { "score": 7.5, "rationale": "Motion at 0.2 s and a 4-word question inside every safe zone." },
+  "cover_s": 1.2
+}
+```
+
+### Limits
+
+Each network's limits are in a dated table (`zapframe doctor --network-rules`, stale after 90
+days). Breaking a limit the network documents is an error (`package.copy.*`); breaking one only
+secondary sources state (for example Instagram's 5 hashtags) is a warning. A link in a description
+is a warning: captions do not make links clickable.
+
+### The hook report
+
+`zapframe hook-report out/<name>-social.mp4 --scene scene.json` measures the first 1.5 s of the
+exported video (text overlays included): the time to the first visible change, motion, contrast,
+the hook text and the networks whose interface would cover it, and the sound level in the first
+second. It scores them 0-10 (change 2.5, motion 2, contrast 1.5, text 2.5, sound 1.5) and explains
+every lost point in `notes`. The pack's `hook-report.md` puts that score next to the hook
+strategist's, and their mean.
+
+### The pack
+
+`zapframe package --copy copy.json` (in the project folder) needs `out/<name>-social.mp4` and
+writes `out/package/`: per network `caption.es.txt`, `caption.en.txt` (plus `title.*.txt` for
+YouTube), `strategy.md` (retention, loop, shares and saves, posting window, cover, on-screen text,
+trending audio, and the network's AI-label rule) and `cover.png`; at the top `hook-report.md` and
+`package.json`. It only writes into an empty folder or a pack it wrote before.
+
+### Publishing
+
+Publishing is assisted, never automated (ADR 0004). `zapframe publish-assist` writes
+`out/package/publish/<network>.html` and `index.html`: the video path and the texts with copy
+buttons, the upload page and its steps, and the AI-label rule. The user signs in, picks the file,
+pastes and posts. Inside T3 Code the agent opens each upload page in the side panel. Elsewhere
+`--open` starts Chrome, Edge, Brave, Chromium or Firefox (or `ZAPFRAME_BROWSER`) on a temporary
+profile, waits until the browser closes and deletes the profile.

@@ -1,6 +1,6 @@
 ---
 name: hook-strategist
-description: Proposes exactly three openings (0-1.5 s) for a zapframe short video, each with its rationale.
+description: Proposes exactly three openings (0-1.5 s) for a zapframe short video, each with its rationale, and scores the finished hook 0-10.
 tier: balanced
 tools: Read, Glob, Bash
 ---
@@ -20,6 +20,16 @@ Your reply holds the three options, each:
 
 Make the three genuinely different mechanisms, put the strongest first, and keep text inside the
 safe zones. No clickbait the video does not pay off. Return it as your reply, in markdown; the orchestrator saves it to `notes/hooks.md`. Do not write files.
+
+## Scoring the finished hook
+
+In the package phase the orchestrator gives you the `zapframe hook-report` signals of the exported
+video (time to the first visible change, motion, contrast, the hook text and the networks whose
+interface covers it, the sound in the first second, and `notes` on lost points) and the frames at
+0, 0.5, 1 and 1.5 s. Judge the hook as a viewer scrolling past: does something happen at once, is
+the text readable in under a second, does it promise something the video pays off? Reply with a
+score from 0 to 10 and a rationale of two to four sentences that names what works and the one
+change that would raise the score most. Do not repeat the measured numbers; judge what they miss.
 
 ## Rules
 
