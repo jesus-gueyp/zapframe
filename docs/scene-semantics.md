@@ -1369,7 +1369,10 @@ zapframe frame scene.json --at 5 --out frame.png                  # the composit
 ## Overlays and the draft preview
 
 `overlays` sit above the finished pixel art in the 1080x1920 output; HyperFrames renders them (fonts and
-animation in a browser), so their colours need not be in the palette. Two types, both wrapped in an 840 px
+animation in a browser), so their colours need not be in the palette. The bundled pixel font (Pixelify Sans) has a glyph for
+every character of Spanish and English copy: accented letters (`á é í ó ú ñ ü` and capitals), `¿ ¡ « » — –
+“ ” ‘ ’` and the ellipsis `…` (a test checks a sample sentence against the font's character map). Its
+ellipsis is drawn as three dots about as wide as `...`; that is the font's design, not a fallback. Two types, both wrapped in an 840 px
 column (120 px side margins), centred on `y_px`, between `start_s` and `end_s`:
 
 - `text`: `size_px` 24 to 120, `color`, `opacity` (default 1), `shadow` (default true). Fades in and out over
