@@ -4,7 +4,10 @@ Turn a human message into a short vertical pixel-art video for Reels, Shorts and
 Your AI agent (Claude Code, Codex, OpenCode, Pi) orchestrates; zapframe is the engine:
 rendering, simulation, audio, HyperFrames composition, export and the social package.
 
-Status: M5 audio (seeded ambient and chiptune music, earshot ambience and cues, sounds triggered by the
+Status: M6 orchestration (`zapframe agents install` puts the `zapframe` skill and eight role subagents into
+Claude Code, Codex, OpenCode and Pi; `zapframe mcp` serves every command as an MCP tool; a phase state machine,
+grilling question bank and review loop in `.zapframe/project.json`; `zapframe delegate` for runtimes without
+subagents). Built on M5 audio (seeded ambient and chiptune music, earshot ambience and cues, sounds triggered by the
 scene's drops, sparks, fire and rain, voice FX presets for the user's own recordings, and a mix normalized to
 -15 LUFS with a -1.5 dBTP limiter, muxed into `render` and `draft`). Built on M4 HyperFrames bridge (`zapframe draft`: a 60 fps draft in seconds, served in HyperFrames Studio
 and opened in the T3 Code side panel; `hook` titles with four entrances; safe-zone warnings and guides for
@@ -50,5 +53,31 @@ fails `render` and, through that report, `verify`.
 panel. Text overlays and `hook` titles, the safe zones and the draft project are described in
 [docs/scene-semantics.md](docs/scene-semantics.md#overlays-and-the-draft-preview); the `audio` block,
 the voice presets and the loudness checks in [docs/scene-semantics.md](docs/scene-semantics.md#audio).
+
+## From your agent
+
+```sh
+cargo install --path crates/zapframe     # puts `zapframe` on your PATH
+zapframe agents install                  # skills, subagents and the MCP server for every detected runtime
+zapframe agents status                   # what is installed, and whether you edited it
+```
+
+Then ask your agent for a video ("make a zapframe video about ..."). The `zapframe` skill runs the
+phases: analysis subagents, grilling with multiple-choice questions, drafts in the loop, the build
+roles (scene author, sprite artist, animator, sound designer), QA, and a review loop until you approve.
+Progress lives in `.zapframe/project.json` (`zapframe project status`), so any session can resume.
+
+| Runtime | Skill | Subagents | MCP | Tested |
+|---|---|---|---|---|
+| Claude Code | `~/.claude/skills/zapframe` | `~/.claude/agents/zapframe-*.md` | `claude mcp add --scope user` | yes |
+| Codex | `~/.agents/skills/zapframe` | `~/.codex/agents/zapframe-*.toml` | `~/.codex/config.toml` | not yet |
+| OpenCode | `~/.config/opencode/skills/zapframe` | `~/.config/opencode/agents/zapframe-*.md` | `opencode.json` | not yet |
+| Pi | `~/.agents/skills/zapframe` | none: `zapframe delegate <role>` | `~/.pi/agent/mcp.json` | not yet |
+
+Only Claude Code has been tested end to end; the other runtimes are generated from the same sources
+and are open to contributions. Models per tier (fast, balanced, deep) can be set in
+`~/.config/zapframe/tiers.toml`. `zapframe agents uninstall` removes only what zapframe wrote and
+restores the config files it edited. `zapframe docs` and `zapframe examples` ship the scene guide
+and example scenes inside the binary, so the agent can read them from any folder.
 
 License: MIT.

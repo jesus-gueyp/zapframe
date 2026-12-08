@@ -7,9 +7,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use zf_core::{Envelope, Issue};
 
+mod agents_cmd;
 mod audio_cmd;
+mod docs_cmd;
 mod draft_cmd;
 mod frame_cmd;
+mod mcp_cmd;
+mod project_cmd;
 mod reference_cmd;
 mod render_cmd;
 mod sprite_cmd;
@@ -39,6 +43,34 @@ enum Command {
     },
     /// Validate a scene file.
     Validate { scene: PathBuf },
+    /// Track a project's phases, grilling answers and review feedback (`.zapframe/project.json`).
+    Project {
+        #[command(subcommand)]
+        command: project_cmd::ProjectCommand,
+    },
+    /// Read the scene guide (shipped in the binary): the topic list, or one topic's text.
+    Docs {
+        /// A topic, or a word from a topic or subsection title (e.g. `audio`, `safe zones`).
+        topic: Option<String>,
+    },
+    /// List the example scenes, or write one to start from.
+    Examples {
+        name: Option<String>,
+        /// Where to write the example (default `<name>.json`); never overwrites.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// List the grilling question bank.
+    Questions(project_cmd::QuestionsArgs),
+    /// Install, check or remove zapframe's skills and subagents in each agent runtime.
+    Agents {
+        #[command(subcommand)]
+        command: agents_cmd::AgentsCommand,
+    },
+    /// Run one zapframe role headlessly in an agent runtime (for runtimes without subagents).
+    Delegate(agents_cmd::DelegateArgs),
+    /// Serve the CLI operations as MCP tools over stdio.
+    Mcp(mcp_cmd::McpArgs),
     /// Create a project (`.zapframe/project.json`) in a directory; reopening is idempotent.
     Init {
         #[arg(default_value = ".")]
@@ -395,6 +427,19 @@ fn main() -> ExitCode {
             let env = Envelope::from_outcome(zf_scene::load_and_validate(&scene));
             emit(cli.json, &env, |s| format!("valid scene: {}", s.name))
         }
+        Command::Project { command } => project_cmd::run(cli.json, command),
+        Command::Docs { topic } => {
+            let env = Envelope::from_outcome(docs_cmd::docs(topic.as_deref()));
+            emit(cli.json, &env, docs_cmd::human_docs)
+        }
+        Command::Examples { name, out } => {
+            let env = Envelope::from_outcome(docs_cmd::examples(name.as_deref(), out.as_deref()));
+            emit(cli.json, &env, docs_cmd::human_examples)
+        }
+        Command::Questions(args) => project_cmd::questions(cli.json, args),
+        Command::Agents { command } => agents_cmd::run(cli.json, command),
+        Command::Delegate(args) => agents_cmd::delegate(cli.json, args),
+        Command::Mcp(args) => mcp_cmd::run(args),
         Command::Init { dir, name } => {
             let env = Envelope::from_outcome(zf_project::init(&dir, name.as_deref()));
             emit(cli.json, &env, |p| format!("project ready: {}", p.name))
