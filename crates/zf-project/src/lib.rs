@@ -245,6 +245,11 @@ fn validate_name(name: &str) -> Result<(), Issue> {
     Ok(())
 }
 
+/// The project root of a `.zapframe/project.json` path.
+fn root_of(file: &Path) -> &Path {
+    file.parent().and_then(Path::parent).unwrap_or(file)
+}
+
 fn corrupt(file: &Path, pointer: &str, detail: String) -> Issue {
     let path = if pointer.is_empty() {
         file.display().to_string()
@@ -272,8 +277,9 @@ fn read_project(file: &Path) -> Result<Project, Issue> {
             Issue::new(
                 "project.not_found",
                 file.display().to_string(),
-                format!("{} does not exist", file.display()),
-                "run `zapframe init <dir>` to create the project first",
+                format!("no zapframe project in {}", root_of(file).display()),
+                "run the command from the project folder or pass `--dir <project>`; \
+                 `zapframe init <dir>` creates a new one",
             )
         } else {
             io_issue(file, "read the project file", &e)
@@ -642,7 +648,14 @@ mod tests {
     #[test]
     fn load_missing_is_not_found() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(load(tmp.path()).unwrap_err()[0].code, "project.not_found");
+        let e = &load(tmp.path()).unwrap_err()[0];
+        assert_eq!(e.code, "project.not_found");
+        // Says where it looked and how to point elsewhere.
+        assert!(
+            e.message
+                .contains(&absolute(tmp.path()).unwrap().display().to_string())
+        );
+        assert!(e.hint.contains("--dir"));
     }
 
     #[test]

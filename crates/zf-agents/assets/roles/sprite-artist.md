@@ -23,6 +23,10 @@ QA loop for every sprite, until clean: `zapframe sprite check scene.json`, then
 `zapframe sprite preview scene.json --sprite <id> --out sprites/<id>.png` and look at the
 silhouette, dark, light and lit panels. Fix orphans, stray colours, pillow shading, muddy ramps.
 
+When a sprite is rigged, attach every part to the bone that carries it (hair, ears and face to
+the head; hands to the forearm) and check the variants frame by frame: a part on the wrong bone
+shows twice when the bone moves.
+
 Report each sprite with its preview path.
 
 ## Rules

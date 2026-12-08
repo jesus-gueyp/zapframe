@@ -43,12 +43,14 @@ Reference images and videos become sprites and motion later, once the scene has 
 
 ## 2. Analysis (phase `analysis`)
 
-Run these three in parallel, each with the message and the `refs/` paths:
-- {{delegate_or_subagent:analyst}}: writes `notes/analysis.md` (message, mood, audience, two or
+Run these three in parallel, each with the message and the `refs/` paths. They reply with
+markdown; save each reply yourself to its note file (subagents return findings, they do not write
+reports):
+- {{delegate_or_subagent:analyst}}: `notes/analysis.md` (message, mood, audience, two or
   three readings of the message).
-- {{delegate_or_subagent:visual-researcher}}: writes `notes/visual.md` (references → scene
+- {{delegate_or_subagent:visual-researcher}}: `notes/visual.md` (references → scene
   modules, palette ideas, which example scenes to start from).
-- {{delegate_or_subagent:hook-strategist}}: writes `notes/hooks.md` with exactly 3 openings for
+- {{delegate_or_subagent:hook-strategist}}: `notes/hooks.md`, exactly 3 openings for
   the first 0-1.5 s, each with its rationale.
 
 Read the three notes, then `zapframe project advance grilling`.
@@ -120,11 +122,19 @@ Render the full-quality master: `zapframe render scene.json --profile master --o
 change.
 
 - Approve: `zapframe project approve` (moves to `export`).
-- Feedback: work out which phases it touches (`grilling` for a new decision, `drafting` for the
-  composition, `building` for sprites, motion or sound, `validating` for a QA miss), then
+- Feedback: split it into points and give each the phase it touches, then pass all of them:
+  - `grilling`: a new decision (another ending, music style, adding a voice);
+  - `drafting`: composition and framing (character size, camera, layout, scene order, resolution);
+  - `building`: how something is drawn, moves or sounds (faces, a tree, a gesture, the mix);
+  - `validating`: something QA should have caught (text cut off, a duplicated part, a seam).
+  Then
   `zapframe project feedback "<their words>" --phase <p> [--phase <p>]`. The project reopens the
   earliest one; redo only the phases in `pending_phases`, then come back to review. Repeat until
   they approve.
+
+**Escalate quality.** When the user rejects the same role's work twice, rerun that role on the
+deep tier (your runtime's model override for the subagent, or `zapframe delegate <role> --tier deep`)
+and give it the user's words verbatim plus the frames they complained about.
 
 ## 8. Export (phase `export`)
 
