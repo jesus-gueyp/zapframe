@@ -1,7 +1,8 @@
 //! EBU R128 loudness (the `ebur128` crate) and the final normalization: gain to -15 LUFS, then a
 //! look-ahead true-peak limiter that keeps 4x-oversampled peaks at or below -1.5 dBTP. The AAC
-//! encode can raise true peaks a little, so the ceiling sits 0.5 dB under the -1 dBTP that
-//! `verify` checks on the delivered file.
+//! encode raises sharp transients (chiptune drums, procedural crackles) by up to ~2 dB, so
+//! [`aac_safe`] encodes the mix, measures the decoded true peak and lowers the ceiling until the
+//! delivered file stays under the -1 dBTP that `verify` checks.
 
 use crate::{SR, Stereo, db_to_gain};
 use ebur128::{EbuR128, Mode};
@@ -61,6 +62,74 @@ pub fn normalize(s: &mut Stereo) -> Result<Loudness, Issue> {
         }
     }
     Ok(l)
+}
+
+/// Bitrate of the AAC round trip in [`aac_safe`]: the social profile, the lowest bitrate whose
+/// file `verify` checks for true peak (the master's 320 kbps overshoots less).
+pub const AAC_CHECK_KBPS: u32 = 256;
+/// Highest true peak accepted after the AAC round trip (0.2 dB under `verify`'s -1 dBTP).
+pub const AAC_MAX_DBTP: f64 = -1.2;
+
+/// True peak of `s` after an AAC encode and decode at [`AAC_CHECK_KBPS`]; `None` without ffmpeg.
+fn aac_true_peak(s: &Stereo) -> Result<Option<f64>, Issue> {
+    let Ok(ffmpeg) = zf_export::find_ffmpeg() else {
+        return Ok(None);
+    };
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("zapframe-aac-{}-{id}", std::process::id()));
+    let fail = |m: String| {
+        Issue::new(
+            "audio.aac_check",
+            "/audio",
+            format!("cannot check the mix after AAC encoding: {m}"),
+            "Run `zapframe doctor` to check ffmpeg.",
+        )
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
+    let (wav, m4a) = (dir.join("mix.wav"), dir.join("mix.m4a"));
+    let run = || -> Result<f64, Issue> {
+        crate::io::write_wav(&wav, s).map_err(|e| fail(e.to_string()))?;
+        let out = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&wav)
+            .args([
+                "-c:a",
+                "aac",
+                "-b:a",
+                &format!("{AAC_CHECK_KBPS}k"),
+                "-ar",
+                "48000",
+            ])
+            .arg(&m4a)
+            .output()
+            .map_err(|e| fail(e.to_string()))?;
+        if !out.status.success() {
+            return Err(fail(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Ok(measure(&crate::io::decode(&m4a)?).true_peak_dbtp)
+    };
+    let r = run();
+    let _ = std::fs::remove_dir_all(&dir);
+    r.map(Some)
+}
+
+/// Lower the limiter ceiling until the mix survives AAC encoding under [`AAC_MAX_DBTP`]; returns
+/// the final loudness. Without ffmpeg the mix is left as [`normalize`] made it.
+pub fn aac_safe(s: &mut Stereo) -> Result<Loudness, Issue> {
+    let mut ceiling = CEILING_DBTP;
+    for _ in 0..4 {
+        match aac_true_peak(s)? {
+            Some(tp) if tp > AAC_MAX_DBTP => {
+                ceiling -= tp - AAC_MAX_DBTP + 0.1;
+                limit(s, ceiling);
+            }
+            _ => break,
+        }
+    }
+    Ok(measure(s))
 }
 
 /// Taps per side of the 4x interpolation filter.
@@ -218,5 +287,28 @@ mod tests {
     fn silence_cannot_be_normalized() {
         let mut s = Stereo::silence(48_000);
         assert_eq!(normalize(&mut s).unwrap_err().code, "audio.silent");
+    }
+
+    #[test]
+    fn harsh_transients_stay_under_the_ceiling_after_aac() {
+        if zf_export::find_ffmpeg().is_err() {
+            return;
+        }
+        // Chiptune-like pulse bursts: the case where AAC overshoots the limiter most.
+        let n = SR as usize * 4;
+        let m: Vec<f32> = (0..n)
+            .map(|i| {
+                let burst = (i / 2400) % 4 == 0;
+                let sq = if (i / 40) % 2 == 0 { 1.0 } else { -1.0 };
+                if burst { sq } else { sq * 0.1 }
+            })
+            .collect();
+        let mut s = Stereo::from_mono(&m);
+        normalize(&mut s).unwrap();
+        aac_safe(&mut s).unwrap();
+        let tp = aac_true_peak(&s).unwrap().unwrap();
+        assert!(tp <= AAC_MAX_DBTP + 0.05, "true peak after AAC {tp}");
+        let l = measure(&s).integrated_lufs;
+        assert!((-16.0..=-14.0).contains(&l), "loudness {l}");
     }
 }

@@ -521,7 +521,8 @@ pub fn build(scene: &Scene, opts: &Options) -> Outcome<(Stereo, Soundtrack)> {
 
     mix.fit(len, looped);
     let before = loudness_of(&mix).integrated_lufs;
-    let loudness = normalize(&mut mix).map_err(|e| vec![e])?;
+    normalize(&mut mix).map_err(|e| vec![e])?;
+    let loudness = crate::loudness::aac_safe(&mut mix).map_err(|e| vec![e])?;
     debug_assert_eq!(mix.len(), len);
     // 6. Every part's levels in the delivered mix, and the parts QA should look at.
     let norm_db = if before.is_finite() {
