@@ -29,10 +29,8 @@ zf-mcp.workspace = true
 blake3 = "1"
 png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tempfile = "3"
 
 [[bin]]
 name = "zapframe"
 path = "src/main.rs"
-
-[dev-dependencies]
-tempfile = "3"

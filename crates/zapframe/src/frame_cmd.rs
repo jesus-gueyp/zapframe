@@ -87,9 +87,19 @@ pub fn frame(args: FrameArgs<'_>) -> Outcome<FrameReport> {
     let mut full = vec![0u8; FRAME_BYTES];
     renderer.render_frame(n, &mut full).map_err(|e| vec![e])?;
     if let Some(bin) = hyperframes {
-        let work = std::env::temp_dir().join(format!("zapframe-frame-{}", std::process::id()));
-        let shot = zf_hyperframes::snapshot_overlay(&scene, &work, &bin, f64::from(n) / fps);
-        let _ = std::fs::remove_dir_all(&work);
+        // A fresh private directory (random name, mode 0700), removed when it drops.
+        let work = tempfile::Builder::new()
+            .prefix("zapframe-frame-")
+            .tempdir()
+            .map_err(|e| {
+                vec![issue(
+                    "frame.io",
+                    std::env::temp_dir().display().to_string(),
+                    format!("cannot create a work directory for the overlay snapshot: {e}"),
+                    "check that the system temp directory is writable",
+                )]
+            })?;
+        let shot = zf_hyperframes::snapshot_overlay(&scene, work.path(), &bin, f64::from(n) / fps);
         if let Some(ov) = shot?.data {
             over(&mut full, &ov);
         }
