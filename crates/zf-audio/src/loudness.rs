@@ -75,9 +75,6 @@ fn aac_true_peak(s: &Stereo) -> Result<Option<f64>, Issue> {
     let Ok(ffmpeg) = zf_export::find_ffmpeg() else {
         return Ok(None);
     };
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("zapframe-aac-{}-{id}", std::process::id()));
     let fail = |m: String| {
         Issue::new(
             "audio.aac_check",
@@ -86,8 +83,12 @@ fn aac_true_peak(s: &Stereo) -> Result<Option<f64>, Issue> {
             "Run `zapframe doctor` to check ffmpeg.",
         )
     };
-    std::fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
-    let (wav, m4a) = (dir.join("mix.wav"), dir.join("mix.m4a"));
+    // A private directory with a random name (mode 0700), removed when dropped.
+    let dir = tempfile::Builder::new()
+        .prefix("zapframe-aac-")
+        .tempdir()
+        .map_err(|e| fail(e.to_string()))?;
+    let (wav, m4a) = (dir.path().join("mix.wav"), dir.path().join("mix.m4a"));
     let run = || -> Result<f64, Issue> {
         crate::io::write_wav(&wav, s).map_err(|e| fail(e.to_string()))?;
         let out = std::process::Command::new(&ffmpeg)
@@ -111,9 +112,7 @@ fn aac_true_peak(s: &Stereo) -> Result<Option<f64>, Issue> {
         }
         Ok(measure(&crate::io::decode(&m4a)?).true_peak_dbtp)
     };
-    let r = run();
-    let _ = std::fs::remove_dir_all(&dir);
-    r.map(Some)
+    run().map(Some)
 }
 
 /// Lower the limiter ceiling until the mix survives AAC encoding under [`AAC_MAX_DBTP`]; returns
